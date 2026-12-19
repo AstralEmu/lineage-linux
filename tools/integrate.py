@@ -25,6 +25,7 @@ is unusable.
 """
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -46,6 +47,14 @@ EXTRA = Path("vendor/extra")
 PRODUCT = EXTRA / "linux/product.mk"
 BOARD = EXTRA / "BoardConfigExtra.mk"
 INHERIT = "$(call inherit-product-if-exists, vendor/extra/linux/product.mk)"
+# LineageOS inherits vendor/extra/product.mk from vendor/lineage/config/common.mk;
+# other AOSP-based ROMs do not, so when no makefile the product build reads includes
+# it, the inherit is added to the device product makefile instead.
+INHERIT_PRODUCT = "$(call inherit-product-if-exists, vendor/extra/product.mk)"
+PRODUCT_INCLUDE = "vendor/extra/product.mk"
+PRODUCT_BEGIN = "# >>> linux (product): written by tools/integrate.py, re-run it instead of editing this block"
+PRODUCT_END = "# <<< linux (product)"
+LOCAL_DIR_MK = re.compile(r"\$\(LOCAL_DIR\)/([^\s:]+\.mk)")
 BEGIN = "# >>> linux: written by tools/integrate.py, re-run it instead of editing this block"
 END = "# <<< linux"
 ROM_ZIP = re.compile(r"^lineage-[^-]+-[0-9]{8}-[A-Za-z]+-[A-Za-z0-9_-]+\.zip$")
@@ -246,6 +255,94 @@ def board_text(current, lines):
     return body
 
 
+def makefile_includes(path):
+    """True when an active (uncommented) makefile line includes vendor/extra/product.mk."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(
+        PRODUCT_INCLUDE in line
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    )
+
+
+def device_product_makefiles(tree, device=None):
+    """The existing product makefiles listed by device/*/*/AndroidProducts.mk.
+
+    The tree's device is the directory carrying AndroidProducts.mk; when several
+    do, device (the caller's device input) picks the one it names, and the
+    selection is refused otherwise.
+    """
+    tree = Path(tree)
+    devices = {
+        apmk.parent.name: apmk.parent
+        for apmk in sorted(tree.glob("device/*/*/AndroidProducts.mk"))
+    }
+    if device and device in devices:
+        devices = {device: devices[device]}
+    if len(devices) > 1:
+        raise IntegrationError(
+            f"{tree}: several devices carry an AndroidProducts.mk "
+            f"({', '.join(sorted(devices))}): pass --device or add "
+            f"'{INHERIT_PRODUCT}' to the device product makefile manually"
+        )
+    listed = []
+    for folder in devices.values():
+        for line in (
+            (folder / "AndroidProducts.mk")
+            .read_text(encoding="utf-8", errors="replace")
+            .splitlines()
+        ):
+            if line.lstrip().startswith("#"):
+                continue
+            for name in LOCAL_DIR_MK.findall(line):
+                if name.startswith("/") or ".." in Path(name).parts:
+                    continue
+                target = folder / name
+                if target.is_file() and target not in listed:
+                    listed.append(target)
+    return sorted(listed)
+
+
+def product_inherit_state(tree, device=None):
+    """(included, product makefiles): whether a makefile the product build reads
+    already includes vendor/extra/product.mk, and the device product makefiles
+    that carry or must receive the inherit."""
+    tree = Path(tree)
+    configs = [
+        path
+        for config in sorted(tree.glob("vendor/*/config"))
+        for path in sorted(config.rglob("*.mk"))
+    ]
+    if any(makefile_includes(path) for path in configs):
+        return True, []
+    makefiles = device_product_makefiles(tree, device)
+    if any(makefile_includes(path) for path in makefiles):
+        return True, makefiles
+    if not makefiles:
+        raise IntegrationError(
+            f"no device product makefile found in {tree} "
+            f"(device/*/*/AndroidProducts.mk) and no vendor/*/config makefile "
+            f"includes {PRODUCT_INCLUDE}: add '{INHERIT_PRODUCT}' to your device "
+            "product makefile manually"
+        )
+    return False, makefiles
+
+
+def product_inherit_text(current):
+    """The product makefile with this repository's inherit block at its end."""
+    block = f"{PRODUCT_BEGIN}\n{INHERIT_PRODUCT}\n{PRODUCT_END}\n"
+    if PRODUCT_BEGIN in current:
+        head, rest = current.split(PRODUCT_BEGIN, 1)
+        tail = rest.split(PRODUCT_END, 1)[1] if PRODUCT_END in rest else ""
+        return head + block + tail.lstrip("\n")
+    if not current:
+        return block
+    return current + ("" if current.endswith("\n") else "\n") + "\n" + block
+
+
 def ensure(path, text):
     """Write text when the file differs; return True when it was written."""
     try:
@@ -295,7 +392,7 @@ def apply_patches(tree, contract, patches, names):
         patchset.apply_set(dest, files)
 
 
-def install(tree, contract, patches, names):
+def install(tree, contract, patches, names, device=None):
     tree = Path(tree)
     if not (tree / ".repo").is_dir():
         raise IntegrationError(f"{tree}: not a synced tree (no .repo)")
@@ -315,6 +412,13 @@ def install(tree, contract, patches, names):
             + INHERIT
             + "\n",
         )
+    included, product_makefiles = product_inherit_state(tree, device)
+    wired = []
+    if not included:
+        for path in product_makefiles:
+            text = path.read_text(encoding="utf-8")
+            ensure(path, product_inherit_text(text))
+            wired.append(path.relative_to(tree).as_posix())
     lines = []
     if FRAGMENT.exists():
         _, configs = kernel_configs(tree, contract)
@@ -332,10 +436,10 @@ def install(tree, contract, patches, names):
         board,
         board_text(board.read_text(encoding="utf-8") if board.exists() else "", lines),
     )
-    return packages
+    return packages, wired
 
 
-def verify(tree, contract, patches, names):
+def verify(tree, contract, patches, names, device=None):
     """Every difference between the tree and what apply writes, in reading order."""
     tree = Path(tree)
     problems = []
@@ -363,6 +467,20 @@ def verify(tree, contract, patches, names):
             problems.append(f"{EXTRA / 'product.mk'}: does not inherit {PRODUCT}")
     except OSError:
         problems.append(f"{EXTRA / 'product.mk'}: missing")
+    try:
+        included, product_makefiles = product_inherit_state(tree, device)
+    except IntegrationError as error:
+        problems.append(str(error))
+    else:
+        if not included:
+            names_of = ", ".join(
+                path.relative_to(tree).as_posix() for path in product_makefiles
+            )
+            problems.append(
+                f"no makefile the product build reads includes {PRODUCT_INCLUDE} "
+                f"(vendor/*/config or {names_of}): re-run apply to add "
+                f"'{INHERIT_PRODUCT}' to the device product makefile"
+            )
     try:
         board = (tree / BOARD).read_text(encoding="utf-8")
     except OSError:
@@ -483,6 +601,12 @@ def main(argv=None):
         sub = commands.add_parser(name, parents=[common])
         sub.add_argument("tree")
         sub.add_argument("--source", action="append", required=True)
+        sub.add_argument(
+            "--device",
+            default="",
+            help="device codename (default: ASTRALOID_DEVICE or DEVICE env, "
+            "else the one device/*/*/AndroidProducts.mk of the tree)",
+        )
     out = commands.add_parser("check-output", parents=[common])
     out.add_argument("product_out")
     out.add_argument("--tree", required=True)
@@ -502,11 +626,27 @@ def main(argv=None):
                 f"no source named {', '.join(missing)} in {args.contract}"
             )
         if args.command == "apply":
-            packages = install(args.tree, contract, Path(args.patches), args.source)
+            device = (
+                args.device
+                or os.environ.get("ASTRALOID_DEVICE")
+                or os.environ.get("DEVICE")
+            )
+            packages, wired = install(
+                args.tree, contract, Path(args.patches), args.source, device or None
+            )
             print(f"apply: {args.tree}: {', '.join(packages)}")
+            for relative in wired:
+                print(f"apply: product inherit added to {relative}")
             return 0
         if args.command == "verify":
-            problems = verify(args.tree, contract, Path(args.patches), args.source)
+            device = (
+                args.device
+                or os.environ.get("ASTRALOID_DEVICE")
+                or os.environ.get("DEVICE")
+            )
+            problems = verify(
+                args.tree, contract, Path(args.patches), args.source, device or None
+            )
         else:
             problems = check_output(args.tree, args.product_out, contract, args.source)
     except (IntegrationError, projects.ProjectError) as error:

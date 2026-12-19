@@ -72,6 +72,12 @@ class Fixture(unittest.TestCase):
         (device / "BoardConfigCommon.mk").write_text(
             "TARGET_KERNEL_SOURCE := kernel/k\n", encoding="utf-8"
         )
+        (device / "AndroidProducts.mk").write_text(
+            "PRODUCT_MAKEFILES := $(LOCAL_DIR)/aosp_board.mk\n", encoding="utf-8"
+        )
+        (device / "aosp_board.mk").write_text(
+            "PRODUCT_NAME := aosp_board\n", encoding="utf-8"
+        )
         (self.tree / "kernel/k/arch/arm64/configs").mkdir(parents=True)
         app = self.source("apps/App", APP_BP, {"README.md": "app\n"})
         daemon = self.source("apps/Daemon", CONTAINERD_BP, {"README.md": "daemon\n"})

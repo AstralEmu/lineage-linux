@@ -80,6 +80,15 @@ class Fixture(unittest.TestCase):
         (device / "BoardConfigCommon.mk").write_text(
             "TARGET_KERNEL_SOURCE := kernel/k\n", encoding="utf-8"
         )
+        (device / "AndroidProducts.mk").write_text(
+            "PRODUCT_MAKEFILES := \\\n    $(LOCAL_DIR)/aosp_board.mk\n",
+            encoding="utf-8",
+        )
+        (device / "aosp_board.mk").write_text(
+            "# device product of a ROM that does not inherit vendor/extra\n"
+            "$(call inherit-product, device/vendor/board/device.mk)\n",
+            encoding="utf-8",
+        )
         (self.tree / "kernel/k/arch/arm64/configs").mkdir(parents=True)
         extra = self.tree / "vendor/extra"
         extra.mkdir(parents=True)
@@ -297,6 +306,24 @@ class ApplyTest(Fixture):
             integrate.INHERIT,
             (self.tree / "vendor/extra/product.mk").read_text(encoding="utf-8"),
         )
+        self.assertIn(
+            "device/vendor/board/aosp_board.mk",
+            out,
+            "apply reports the product makefile it wired",
+        )
+        product = (self.tree / "device/vendor/board/aosp_board.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "$(call inherit-product, device/vendor/board/device.mk)\n\n"
+            + integrate.PRODUCT_BEGIN
+            + "\n"
+            + integrate.INHERIT_PRODUCT
+            + "\n"
+            + integrate.PRODUCT_END
+            + "\n",
+            product,
+        )
         board = (self.tree / integrate.BOARD).read_text(encoding="utf-8")
         self.assertIn("TARGET_BOOTANIMATION := x", board)
         self.assertIn("TARGET_KERNEL_CONFIG += container.config", board)
@@ -510,6 +537,17 @@ class VerifyTest(Fixture):
         self.assertEqual(code, 1)
         self.assertIn("git rev-parse HEAD", err)
 
+    def test_a_tree_without_the_product_inherit_is_reported(self):
+        product = self.tree / "device/vendor/board/aosp_board.mk"
+        product.write_text(
+            product.read_text(encoding="utf-8").split(integrate.PRODUCT_BEGIN)[0],
+            encoding="utf-8",
+        )
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("no makefile the product build reads includes", err)
+        self.assertIn("device/vendor/board/aosp_board.mk", err)
+
     def test_a_change_no_patch_makes_is_reported(self):
         with (self.tree / "apps/App/Android.bp").open("a", encoding="utf-8") as handle:
             handle.write("// edited\n")
@@ -522,6 +560,12 @@ class VerifyTest(Fixture):
         with mock.patch.object(integrate, "FRAGMENT", missing):
             code, _, err = self.verify()
         self.assertEqual((code, err), (0, ""), err)
+
+    def test_a_removed_device_product_makefile_is_reported(self):
+        shutil.rmtree(self.tree / "device/vendor/board")
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("no device product makefile found", err)
 
     def test_verify_refuses_a_source_without_blueprint(self):
         shutil.rmtree(self.tree / "apps/App")
@@ -548,6 +592,161 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(
             integrate.board_text("", ["A := 1"]), integrate.board_block(["A := 1"])
         )
+
+
+class ProductInheritTest(Fixture):
+    def device_file(self):
+        return self.tree / "device/vendor/board/aosp_board.mk"
+
+    def test_a_non_lineage_rom_gets_the_inherit_block(self):
+        code, out, err = self.apply()
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn(
+            "apply: product inherit added to device/vendor/board/aosp_board.mk", out
+        )
+        text = self.device_file().read_text(encoding="utf-8")
+        self.assertIn(integrate.PRODUCT_BEGIN, text)
+        self.assertIn(integrate.INHERIT_PRODUCT, text)
+        self.assertTrue(text.endswith(integrate.PRODUCT_END + "\n"))
+        code, _, err = self.verify()
+        self.assertEqual((code, err), (0, ""), err)
+        code, out, err = self.apply()
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertNotIn("product inherit added", out)
+        self.assertEqual(text, self.device_file().read_text(encoding="utf-8"))
+
+    def test_a_lineage_tree_including_the_file_keeps_its_device_makefile_untouched(
+        self,
+    ):
+        lineage = self.tree / "vendor/lineage/config"
+        lineage.mkdir(parents=True)
+        (lineage / "common.mk").write_text(
+            "$(call inherit-product-if-exists, vendor/extra/product.mk)\n",
+            encoding="utf-8",
+        )
+        before = self.device_file().read_bytes()
+        code, out, err = self.apply()
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertNotIn("product inherit added", out)
+        self.assertEqual(before, self.device_file().read_bytes())
+        self.assertEqual(self.verify()[0], 0)
+
+    def test_a_device_makefile_that_already_inherits_is_untouched(self):
+        original = "# mine\n$(call inherit-product, vendor/extra/product.mk)\n"
+        self.device_file().write_text(original, encoding="utf-8")
+        code, out, err = self.apply()
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertNotIn("product inherit added", out)
+        self.assertEqual(original, self.device_file().read_text(encoding="utf-8"))
+
+    def test_a_commented_inherit_does_not_count(self):
+        self.device_file().write_text(
+            "# $(call inherit-product-if-exists, vendor/extra/product.mk)\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.apply()
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("product inherit added", out)
+        self.assertIn(
+            integrate.INHERIT_PRODUCT + "\n",
+            self.device_file().read_text(encoding="utf-8"),
+        )
+
+    def test_no_device_product_makefile_is_refused(self):
+        shutil.rmtree(self.tree / "device/vendor/board")
+        code, _, err = self.apply()
+        self.assertEqual(code, 2)
+        self.assertIn("no device product makefile found", err)
+        self.assertIn("manually", err)
+
+    def test_several_devices_need_the_device_argument(self):
+        other = self.tree / "device/other/two"
+        other.mkdir(parents=True)
+        (other / "AndroidProducts.mk").write_text(
+            "PRODUCT_MAKEFILES := $(LOCAL_DIR)/two.mk\n", encoding="utf-8"
+        )
+        (other / "two.mk").write_text("PRODUCT_NAME := two\n", encoding="utf-8")
+        code, _, err = self.apply()
+        self.assertEqual(code, 2)
+        self.assertIn("several devices", err)
+        code, _, err = self.call(
+            "apply",
+            str(self.tree),
+            "--source",
+            "App",
+            "--source",
+            "Daemon",
+            "--device",
+            "missing",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("several devices", err)
+        code, out, err = self.call(
+            "apply",
+            str(self.tree),
+            "--source",
+            "App",
+            "--source",
+            "Daemon",
+            "--device",
+            "two",
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("device/other/two/two.mk", out)
+        self.assertNotIn(
+            integrate.PRODUCT_BEGIN, self.device_file().read_text(encoding="utf-8")
+        )
+        code, _, err = self.call(
+            "verify",
+            str(self.tree),
+            "--source",
+            "App",
+            "--source",
+            "Daemon",
+            "--device",
+            "two",
+        )
+        self.assertEqual((code, err), (0, ""), err)
+
+    def test_device_product_listing_edges_are_ignored(self):
+        board = self.tree / "device/vendor/board"
+        (board / "AndroidProducts.mk").write_text(
+            "# $(LOCAL_DIR)/missing.mk\n"
+            "PRODUCT_MAKEFILES := $(LOCAL_DIR)//absolute.mk \\\n"
+            "    $(LOCAL_DIR)/../escape.mk \\\n"
+            "    $(LOCAL_DIR)/absent.mk \\\n"
+            "    $(LOCAL_DIR)/aosp_board.mk $(LOCAL_DIR)/aosp_board.mk\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            integrate.device_product_makefiles(self.tree), [board / "aosp_board.mk"]
+        )
+
+    def test_a_missing_makefile_includes_nothing(self):
+        self.assertFalse(integrate.makefile_includes(self.tree / "absent.mk"))
+
+    def test_the_product_block_replaces_itself_and_handles_edges(self):
+        block = (
+            f"{integrate.PRODUCT_BEGIN}\n{integrate.INHERIT_PRODUCT}\n"
+            f"{integrate.PRODUCT_END}\n"
+        )
+        self.assertEqual(integrate.product_inherit_text(""), block)
+        self.assertEqual(integrate.product_inherit_text("A := 1"), "A := 1\n\n" + block)
+        self.assertEqual(
+            integrate.product_inherit_text("A := 1\n"), "A := 1\n\n" + block
+        )
+        old = (
+            "A := 1\n"
+            + integrate.PRODUCT_BEGIN
+            + "\nold\n"
+            + integrate.PRODUCT_END
+            + "\nB := 2\n"
+        )
+        self.assertEqual(
+            integrate.product_inherit_text(old), "A := 1\n" + block + "B := 2\n"
+        )
+        broken = "A := 1\n" + integrate.PRODUCT_BEGIN + "\nold\n"
+        self.assertEqual(integrate.product_inherit_text(broken), "A := 1\n" + block)
 
 
 class KernelConfigTest(unittest.TestCase):

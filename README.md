@@ -24,6 +24,17 @@ Your own LineageOS device tree stays as it is: the integration only adds
 the product fragment, the board settings and the kernel fragment. It does not
 add any device manifest and does not need the Astraloid overlay.
 
+It also works on any AOSP-based custom ROM, not only LineageOS. `tools/integrate.py`
+looks for `vendor/extra/product.mk` in the `vendor/*/config` makefiles and in the
+device product makefile listed by `device/*/*/AndroidProducts.mk`; when none
+already includes it (as LineageOS does in `vendor/lineage/config/common.mk`), it
+appends a marked block with
+`$(call inherit-product-if-exists, vendor/extra/product.mk)` to that device
+product makefile, leaving the rest of the file and of the tree untouched. When a
+tree carries several devices, pass `--device <codename>` to `apply` and
+`verify` (or set `ASTRALOID_DEVICE`); when no device product makefile is found,
+the command stops and asks for the inherit line to be added by hand.
+
 Requirements on the runner: `repo`, `git` and `python3`. The sync of the
 selected projects and the build need the usual LineageOS environment.
 
