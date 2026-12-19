@@ -1,0 +1,81 @@
+diff --git a/native/tests/harness.cc b/native/tests/harness.cc
+index 774b02e..0c5a863 100644
+--- a/native/tests/harness.cc
++++ b/native/tests/harness.cc
+@@ -219,6 +219,27 @@ void onModifiers(void* data, wl_keyboard*, uint32_t, uint32_t depressed, uint32_
+ void onRepeat(void* data, wl_keyboard*, int32_t rate, int32_t) { static_cast<Events*>(data)->repeatRate = rate; }
+ const wl_keyboard_listener kKeyboard = {onKeymap, onKeyEnter, onKeyLeave, onKey, onModifiers, onRepeat};
+ 
++// touch
++std::string fixedText(wl_fixed_t value) {
++    char text[32];
++    snprintf(text, sizeof text, "%.2f", wl_fixed_to_double(value));
++    return text;
++}
++void onTouchDown(void* data, wl_touch*, uint32_t, uint32_t, wl_surface* surface, int32_t id, wl_fixed_t x, wl_fixed_t y) {
++    auto* e = static_cast<Events*>(data);
++    e->touchSurface = surface;
++    e->log.push_back("touch-down " + std::to_string(id) + " " + fixedText(x) + " " + fixedText(y));
++}
++void onTouchUp(void* data, wl_touch*, uint32_t, uint32_t, int32_t id) {
++    static_cast<Events*>(data)->log.push_back("touch-up " + std::to_string(id));
++}
++void onTouchMotion(void* data, wl_touch*, uint32_t, int32_t id, wl_fixed_t x, wl_fixed_t y) {
++    static_cast<Events*>(data)->log.push_back("touch-motion " + std::to_string(id) + " " + fixedText(x) + " " + fixedText(y));
++}
++void onTouchFrame(void* data, wl_touch*) { static_cast<Events*>(data)->log.push_back("touch-frame"); }
++void onTouchCancel(void* data, wl_touch*) { static_cast<Events*>(data)->log.push_back("touch-cancel"); }
++const wl_touch_listener kTouch = {onTouchDown, onTouchUp, onTouchMotion, onTouchFrame, onTouchCancel};
++
+ }  // namespace
+ 
+ TestClient::TestClient(pcwl::Server& s) : server(s) {
+@@ -342,6 +363,15 @@ wl_pointer* TestClient::pointer() {
+     return pointer_;
+ }
+ 
++wl_touch* TestClient::touch() {
++    if (!touch_) {
++        touch_ = wl_seat_get_touch(seat);
++        wl_touch_add_listener(touch_, &kTouch, &events);
++        roundtrip();
++    }
++    return touch_;
++}
++
+ wl_keyboard* TestClient::keyboard() {
+     if (!keyboard_) {
+         keyboard_ = wl_seat_get_keyboard(seat);
+diff --git a/native/tests/harness.hh b/native/tests/harness.hh
+index 11eeba8..f1f7921 100644
+--- a/native/tests/harness.hh
++++ b/native/tests/harness.hh
+@@ -76,10 +76,11 @@ struct ClientWindow {
+ };
+ 
+ struct Events {
+-    std::vector<std::string> log;  // pointer and keyboard events, in order
++    std::vector<std::string> log;  // pointer, keyboard and touch events, in order
+     double x = 0, y = 0;
+     wl_surface* pointerSurface = nullptr;
+     wl_surface* keyboardSurface = nullptr;
++    wl_surface* touchSurface = nullptr;
+     int keymapFd = -1;
+     uint32_t keymapSize = 0;
+     uint32_t mods = 0;
+@@ -123,6 +124,7 @@ public:
+     void watchSurface(wl_surface* surface);
+     wl_pointer* pointer();
+     wl_keyboard* keyboard();
++    wl_touch* touch();
+ 
+     pcwl::Server& server;
+     wl_display* display = nullptr;
+@@ -150,6 +152,7 @@ public:
+ private:
+     wl_pointer* pointer_ = nullptr;
+     wl_keyboard* keyboard_ = nullptr;
++    wl_touch* touch_ = nullptr;
+ };
+ 
+ // The last window the scene learned about.
