@@ -13,6 +13,7 @@ Usage: audio-fragment.py <session.c> <container> <container audio dir> <output>
 The template is a fixed shape: adjacent string literals, with AUDIO_OUT_SUFFIX and
 AUDIO_IN_SUFFIX between them. Anything else is refused rather than guessed at.
 """
+
 import pathlib
 import re
 import sys
@@ -45,7 +46,7 @@ def main(argv):
         raise SystemExit("usage: audio-fragment.py <session.c> <container> <dir> <out>")
     source = pathlib.Path(argv[1]).read_text(encoding="utf-8")
     try:
-        block = source[source.index(START):source.index(END)]
+        block = source[source.index(START) : source.index(END)]
     except ValueError:
         raise SystemExit("audio-fragment: " + START + " is gone from " + argv[1])
     parts = []
@@ -56,7 +57,9 @@ def main(argv):
             parts.append(SUFFIX[match.group(2)])
     template = "".join(parts)
     if template.count("%s") != 4:
-        raise SystemExit("audio-fragment: the template no longer takes two paths and two names")
+        raise SystemExit(
+            "audio-fragment: the template no longer takes two paths and two names"
+        )
     text = template % (argv[3], argv[2], argv[3], argv[2])
     path = pathlib.Path(argv[4])
     path.parent.mkdir(parents=True, exist_ok=True)
