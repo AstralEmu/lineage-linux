@@ -178,9 +178,20 @@ sed -i '/    sendTouchDown(added, hit, timeMs);/d' "${work}/red-touch/native/wl/
 grep -Fq 'sendTouchDown(added, hit, timeMs);' "${work}/red-touch/native/wl/seat.cc" \
     && die 'the red copy still sends the touch down'
 cp "${here}/test_wl_touch.cc" "${work}/red-touch/native/tests/test_wl_touch.cc"
-make -C "${work}/red-touch/native" -j"$(nproc 2>/dev/null || echo 2)" build/test_wl_touch >/dev/null \
-    || die 'the red touch test does not build'
-if red=$("${work}/red-touch/native/build/test_wl_touch" 2>&1); then die 'the touch checks pass without wl_touch.down'; fi
+if host_native; then
+    make -C "${work}/red-touch/native" -j"$(nproc 2>/dev/null || echo 2)" build/test_wl_touch >/dev/null \
+        || die 'the red touch test does not build'
+    if red=$("${work}/red-touch/native/build/test_wl_touch" 2>&1); then
+        die 'the touch checks pass without wl_touch.down'
+    fi
+else
+    jobs=$(nproc 2>/dev/null || echo 2)
+    container "make -C /work/red-touch/native -j${jobs} build/test_wl_touch >/dev/null" \
+        || die 'the red touch test does not build in tests/Containerfile.l9'
+    if red=$(container '/work/red-touch/native/build/test_wl_touch' 2>&1); then
+        die 'the touch checks pass without wl_touch.down'
+    fi
+fi
 grep -Fq 'FAIL fingersReachWlTouchInTheSurfaceSLogicalCoordinates' <<<"${red}" \
     || die "the red touch run failed on another check: ${red}"
 say 'red: the wl_touch down event'
