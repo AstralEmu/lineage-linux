@@ -97,7 +97,7 @@ jobs:
           if [ -d "$tree/.repo" ]; then
               exit 0
           fi
-          mkdir -p "$tree"
+          mkdir -p "$tree" "$home/home"
           engine=${CONTAINER_ENGINE:-podman}
           image=${ASTRALOID_BUILD_IMAGE:-localhost/astraloid-build:latest}
           args=(--rm --init --name "$BUILD_CONTAINER-sync")
@@ -105,7 +105,8 @@ jobs:
               args+=(--userns=keep-id --http-proxy=false)
           fi
           args+=(--security-opt label=disable
-              -v "$GITHUB_WORKSPACE:/repo:ro" -v "$tree:/tree"
+              -v "$GITHUB_WORKSPACE:/repo:ro" -v "$tree:/tree" -v "$home/home:/home/build"
+              -e HOME=/home/build
               -e ASTRALOID_BRANCH="${ASTRALOID_BRANCH:?ASTRALOID_BRANCH is not set}"
               -e LINUX_SOURCES="$LINUX_SOURCES")
           "$engine" run -i "${args[@]}" "$image" bash -l -s <<'SCRIPT'
