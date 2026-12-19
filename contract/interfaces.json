@@ -22,6 +22,24 @@
       "path": "external/zstd"
     }
   },
+  "modules": [
+    {
+      "name": "linux",
+      "description": "Linux application stack: the PcWayland compositor, the PcTerminal container daemon, the zstd it needs and the container kernel fragment",
+      "sources": [
+        "PcWayland",
+        "PcTerminal",
+        "zstd"
+      ],
+      "patches": "modules/linux/patches",
+      "files": [
+        "modules/linux/README.md",
+        "modules/linux/manifest.xml",
+        "modules/linux/overlay/BoardConfigExtra.mk",
+        "modules/linux/overlay/kernel/container.config"
+      ]
+    }
+  ],
   "interfaces": [
     {
       "id": "daemon-socket",

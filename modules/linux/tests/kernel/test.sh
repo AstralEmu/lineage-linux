@@ -8,7 +8,7 @@
 # replayed twice, without and with the fragment, and must turn the six options
 # on without turning anything into a module.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
 TMPDIR=${TMPDIR:-$HOME/.cache/astraloid/tmp}
 mkdir -p "$TMPDIR"
 export TMPDIR
@@ -19,8 +19,8 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 has() { grep -Fq -- "$2" "$1" || die "$3: missing '$2' in $1"; }
 lacks() { ! grep -Fq -- "$2" "$1" || die "$3: unexpected '$2' in $1"; }
 
-fragment=$root/overlay/kernel/container.config
-[ -f "$fragment" ] || die "overlay/kernel/container.config is missing"
+fragment=$root/modules/linux/overlay/kernel/container.config
+[ -f "$fragment" ] || die "modules/linux/overlay/kernel/container.config is missing"
 for want in CONFIG_USER_NS=y CONFIG_PID_NS=y CONFIG_SYSVIPC=y CONFIG_IPC_NS=y \
         CONFIG_CGROUP_PIDS=y CONFIG_SECURITY_LANDLOCK=y; do
     has "$fragment" "$want" "container.config"
@@ -48,9 +48,9 @@ fi
 
 # The name, not a path: TARGET_KERNEL_CONFIG resolves it under the kernel configs
 # directory, where the helper installs the fragment. A path (_EXT) would bypass it.
-has "$root/overlay/BoardConfigExtra.mk" \
+has "$root/modules/linux/overlay/BoardConfigExtra.mk" \
     'TARGET_KERNEL_CONFIG += container.config' 'BoardConfigExtra.mk'
-lacks "$root/overlay/BoardConfigExtra.mk" 'TARGET_KERNEL_CONFIG_EXT' \
+lacks "$root/modules/linux/overlay/BoardConfigExtra.mk" 'TARGET_KERNEL_CONFIG_EXT' \
     'BoardConfigExtra.mk (a path skips the install into the kernel tree)'
 
 # The install helper writes the fragment where the appended name resolves, for a

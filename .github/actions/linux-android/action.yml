@@ -1,18 +1,27 @@
 # SPDX-License-Identifier: Apache-2.0
 name: Linux Android
 description: >-
-  Add the Linux Android stack (PcWayland compositor, PcTerminal container daemon
-  and the zstd it needs) to a LineageOS tree the caller already synced. Only
-  .repo/local_manifests/linux.xml is added to the tree's manifests: the caller's
-  own device manifest stays as it is. Run it after repo sync and before the build.
+  Add one extension module of this repository (default: linux, the PcWayland
+  compositor, the PcTerminal container daemon and the zstd it needs) to a
+  LineageOS tree the caller already synced. Only the module's files and its
+  manifest .repo/local_manifests/<module>.xml are added: the caller's own device
+  manifest stays as it is. Run it after repo sync and before the build.
 inputs:
   tree:
     description: Path of the LineageOS tree the caller synced (it must hold .repo)
     required: true
-  sources:
-    description: Space-separated names of the contract sources to integrate
+  module:
+    description: >-
+      Extension module to install, as declared under modules in
+      contract/interfaces.json (see README, Extension modules)
     required: false
-    default: PcWayland PcTerminal zstd
+    default: linux
+  sources:
+    description: >-
+      Space-separated names of the contract sources to integrate; empty
+      installs every source of the module
+    required: false
+    default: ''
   repository:
     description: >-
       Repository (owner/name) of lineage-linux to take the tools from; empty
@@ -66,13 +75,13 @@ runs:
         persist-credentials: false
         sparse-checkout: |
           tools
-          patches
           contract
-          overlay
+          modules
     - name: Integrate the Linux Android stack into the tree
       shell: bash
       env:
         LINUX_ANDROID_TREE: ${{ inputs.tree }}
+        LINUX_ANDROID_MODULE: ${{ inputs.module }}
         LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
         LINUX_ANDROID_LOCAL_PATH: ${{ inputs.local_path }}
         LINUX_ANDROID_REPOSITORY: ${{ inputs.repository }}

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Add the Linux Android stack to a LineageOS tree a caller already synced.
+"""Add a module of the contract to a LineageOS tree a caller already synced.
 
 Run by the composite action .github/actions/linux-android and by the reusable
 workflow .github/workflows/integrate.yml. The tree keeps the caller's own
-device manifest: this only adds .repo/local_manifests/linux.xml to
+device manifest: this only adds .repo/local_manifests/<module>.xml to
 .repo/local_manifests.
 
   1. Restore earlier patches of the chosen sources when every source path is
@@ -12,15 +12,17 @@ device manifest: this only adds .repo/local_manifests/linux.xml to
      modified worktree.
   2. Write the local manifest of the chosen sources (local_manifest.py).
   3. repo sync the projects of that manifest (--no-sync skips it).
-  4. integrate.py apply, then verify (--no-verify skips the check).
+  4. integrate.py apply --module, then verify --module (--no-verify skips the
+     check), so only that module's files, patches and manifest are installed.
 
-The tools run directly on the runner (--engine host, the default: the runner
-or the caller's job container), or inside a container of the caller's engine
-(podman or docker) built from --image; the tree and the stack are mounted at
-/tree and /stack, and the host's repo script is mounted into the container for
-the sync.
+The module comes from the contract (default: linux); --sources restricts the
+module, or names the sources of a contract without modules. The tools run
+directly on the runner (--engine host, the default: the runner or the caller's
+job container), or inside a container of the caller's engine (podman or docker)
+built from --image; the tree and the stack are mounted at /tree and /stack, and
+the host's repo script is mounted into the container for the sync.
 
-  use_linux_android.py --tree DIR --stack DIR [--sources "A B C"]
+  use_linux_android.py --tree DIR --stack DIR [--module NAME] [--sources "A B C"]
       [--engine host|podman|docker] [--image IMAGE] [--no-sync] [--no-verify]
 """
 
@@ -33,11 +35,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-DEFAULT_SOURCES = "PcWayland PcTerminal zstd"
+import module_registry as modules
+
 DEFAULT_IMAGE = "python:3.12"
 ENGINES = ("host", "podman", "docker")
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
-MANIFEST = Path(".repo/local_manifests/linux.xml")
 SYNC_ARGS = [
     "sync",
     "-c",
@@ -83,6 +85,30 @@ def contract_paths(stack, names):
             )
         paths.append(entry["path"])
     return paths
+
+
+def selection(stack, module, sources):
+    """(source names, module patches directory or None) for a run."""
+    if not NAME.match(module):
+        raise StackError(f"bad module name: {module}")
+    contract_file = Path(stack) / "contract/interfaces.json"
+    try:
+        declared = modules.load(contract_file)
+    except modules.ModuleError as error:
+        raise StackError(str(error)) from error
+    if not declared:
+        if not sources or not sources.strip():
+            raise StackError(
+                f"{contract_file}: the contract declares no modules; pass --sources"
+            )
+        return source_names(sources), None
+    try:
+        chosen = modules.get(declared, module)
+    except modules.ModuleError as error:
+        raise StackError(str(error)) from error
+    if sources and sources.strip():
+        return source_names(sources), chosen["patches"]
+    return list(chosen["sources"]), chosen["patches"]
 
 
 class Runner:
@@ -174,7 +200,8 @@ def stack_dir(stack):
 def run(
     tree,
     stack,
-    sources,
+    sources=None,
+    module=modules.DEFAULT,
     engine="host",
     image=DEFAULT_IMAGE,
     sync=True,
@@ -189,18 +216,25 @@ def run(
         raise StackError(f"engine must be one of {', '.join(ENGINES)}: {engine}")
     if not (tree / ".repo").is_dir():
         raise StackError(f"{tree}: not a synced LineageOS tree (no .repo)")
-    names = source_names(sources)
+    names, patches = selection(stack, module, sources or "")
     paths = contract_paths(stack, names)
     py = python or sys.executable
     runner = Runner(engine, image, tree, stack)
     source_args = []
     for name in names:
         source_args += ["--source", name]
+    if patches is not None:
+        choose = ["--module", module]
+    else:
+        choose = source_args
 
     present = all(
         (tree / path).exists() and (tree / path / ".git").exists() for path in paths
     )
-    with_patches = [name for name in names if (stack / "patches" / name).is_dir()]
+    patch_dirs = [patches] if patches is not None else [stack / "patches"]
+    with_patches = [
+        name for name in names if any((d / name).is_dir() for d in patch_dirs)
+    ]
     if present and with_patches:
         restore_args = [
             py,
@@ -217,21 +251,19 @@ def run(
         [
             py,
             str(stack / "tools/local_manifest.py"),
-            *source_args,
+            *choose,
             "--output",
-            str(tree / MANIFEST),
+            str(tree / f".repo/local_manifests/{module}.xml"),
         ]
     )
     if sync:
         runner.run(["repo", *SYNC_ARGS, *paths], cwd=tree, needs_repo=True)
-    runner.run(
-        [py, str(stack / "tools/integrate.py"), "apply", str(tree), *source_args]
-    )
+    runner.run([py, str(stack / "tools/integrate.py"), "apply", str(tree), *choose])
     if verify:
         runner.run(
-            [py, str(stack / "tools/integrate.py"), "verify", str(tree), *source_args]
+            [py, str(stack / "tools/integrate.py"), "verify", str(tree), *choose]
         )
-    out(f"use_linux_android: {tree}: {', '.join(names)}")
+    out(f"use_linux_android: {tree}: {module}: {', '.join(names)}")
 
 
 def main(argv=None):
@@ -239,7 +271,10 @@ def main(argv=None):
     parser.add_argument("--tree", default=os.environ.get("LINUX_ANDROID_TREE", ""))
     parser.add_argument("--stack", default=os.environ.get("LINUX_ANDROID_STACK", ""))
     parser.add_argument(
-        "--sources", default=os.environ.get("LINUX_ANDROID_SOURCES", DEFAULT_SOURCES)
+        "--module", default=os.environ.get("LINUX_ANDROID_MODULE", modules.DEFAULT)
+    )
+    parser.add_argument(
+        "--sources", default=os.environ.get("LINUX_ANDROID_SOURCES", "")
     )
     parser.add_argument(
         "--engine", default=os.environ.get("LINUX_ANDROID_ENGINE", "host")
@@ -258,6 +293,7 @@ def main(argv=None):
             args.tree,
             args.stack,
             args.sources,
+            module=args.module,
             engine=args.engine,
             image=args.image,
             sync=not args.no_sync,

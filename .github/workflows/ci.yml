@@ -30,7 +30,7 @@ jobs:
       - name: the container kernel fragment
         run: |
           python3 tools/kernel_config.py check
-          bash tests/kernel/test.sh
+          bash modules/linux/tests/kernel/test.sh
 
   pins:
     name: patch sets and local manifest against the pins
@@ -53,12 +53,12 @@ jobs:
       - name: the local manifest matches the contract
         run: python3 tools/local_manifest.py --check
       - name: one launcher icon and task per Linux app (L11)
-        run: L11_CACHE="$RUNNER_TEMP/l11-pins" bash tests/l11/test.sh
+        run: L11_CACHE="$RUNNER_TEMP/l11-pins" bash modules/linux/tests/l11/test.sh
       - name: the Adreno importer of the compositor (L14)
-        run: bash tests/l14/test.sh
+        run: bash modules/linux/tests/l14/test.sh
       - name: the host tools of the input suite (wayland headers, C compiler)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libwayland-bin libxkbcommon-dev
       - name: touch, keyboard, gamepad and the second screen reach the container (L9)
-        run: L9_CACHE="$RUNNER_TEMP/l9-pins" bash tests/l9/test.sh
+        run: L9_CACHE="$RUNNER_TEMP/l9-pins" bash modules/linux/tests/l9/test.sh
       - name: Turnip on KGSL renders in the chroot (L1)
         run: bash tests/gpu.sh
