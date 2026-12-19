@@ -258,6 +258,13 @@ class WorkflowTest(unittest.TestCase):
         restore = self.connected.index('tools/patchset.py restore --tree "$tree"')
         self.assertLess(restore, sync)
 
+    def test_connected_build_step_hands_the_sources_to_the_engine_shim(self):
+        # connected-engine.sh refuses an empty LINEAGE_SOURCES; the job holds the list
+        # under LINUX_SOURCES, so a bare "export LINEAGE_SOURCES" exported nothing.
+        self.assertIn("LINUX_SOURCES: PcWayland PcTerminal zstd", self.connected)
+        self.assertIn('export LINEAGE_SOURCES="$LINUX_SOURCES"', self.connected)
+        self.assertNotIn("export LINEAGE_SOURCES\n", self.connected)
+
     def test_connected_build_passes_the_read_only_job_token(self):
         self.assertIn("GITHUB_TOKEN: ${{ github.token }}", self.connected)
         self.assertIn("permissions:\n  contents: read\n", self.text)

@@ -480,7 +480,8 @@ jobs:
           touch "$home/build-start"
           real=${CONTAINER_ENGINE:-}
           export LINEAGE_REPO="$GITHUB_WORKSPACE"
-          export LINEAGE_SOURCES
+          # tools/connected-engine.sh reads the source list from LINEAGE_SOURCES.
+          export LINEAGE_SOURCES="$LINUX_SOURCES"
           [ -z "$real" ] || export REAL_CONTAINER_ENGINE="$real"
           # tools/connected-engine.sh completes Astraloid's prepare container: the
           # Linux stack is applied after apply_overlay and before the compile phase.
