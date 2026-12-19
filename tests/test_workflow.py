@@ -274,8 +274,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("build_container_name", self.connected)
         self.assertIn("astraloid/astraloid stop", self.connected)
 
-    def test_connected_collects_images_and_the_new_zip(self):
-        self.assertIn('images=("$out"/*.img)', self.connected)
+    def test_connected_collects_the_flashable_images_and_the_new_zip(self):
+        # Only the five flashable images: every *.img of out/ is several GB
+        # more (system, product, system_ext, ...) and made the upload slow.
+        for job in (self.standalone, self.connected):
+            self.assertIn("for image in boot dtbo vbmeta vendor_boot recovery; do", job)
+            self.assertNotIn("*.img", job)
         self.assertIn('"$zip" -nt "$home/build-start"', self.connected)
         self.assertIn("name: rom", self.connected)
         self.assertIn("path: dist/", self.connected)
