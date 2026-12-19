@@ -1,0 +1,404 @@
+{
+  "version": 1,
+  "sources": {
+    "PcWayland": {
+      "url": "https://github.com/mateusseiboth/android_packages_apps_PcWayland",
+      "commit": "ed9ac8043cd8c9abccc63d61d66c808ace64f299"
+    },
+    "PcTerminal": {
+      "url": "https://github.com/mateusseiboth/android_packages_apps_PcTerminal",
+      "commit": "9c69fe94cb76698167b580dd24d7a0bc4f7ccd4d"
+    },
+    "Launcher3": {
+      "url": "https://github.com/mateusseiboth/android_packages_apps_Launcher3",
+      "commit": "0d4b98ed5b7e2119c4b4d27f319302d39945be09"
+    }
+  },
+  "interfaces": [
+    {
+      "id": "daemon-socket",
+      "values": {
+        "socket": "pc-containerd"
+      },
+      "evidence": [
+        {
+          "source": "PcTerminal",
+          "file": "containerd/pc-containerd.rc",
+          "pattern": "^\\s*socket {socket} stream 0666 root system$"
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/DaemonConnection.kt",
+          "pattern": "SOCKET = \"{socket}\""
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/sepolicy/private/file_contexts",
+          "pattern": "^/dev/socket/{socket}\\s"
+        }
+      ]
+    },
+    {
+      "id": "daemon-protocol",
+      "values": {
+        "version": 1
+      },
+      "evidence": [
+        {
+          "source": "PcTerminal",
+          "file": "containerd/PROTOCOL.md",
+          "pattern": "^# pc-containerd protocol \\(version {version}\\)$"
+        }
+      ]
+    },
+    {
+      "id": "runtime-dir",
+      "values": {
+        "host": "/data/misc/pc-wayland",
+        "guest": "/run/pc-wayland",
+        "display": "wayland-0"
+      },
+      "evidence": [
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/sysops_linux.c",
+          "pattern": "\"{host}\""
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/mounts.c",
+          "pattern": "\"{guest}\""
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/runtime.c",
+          "pattern": "\"WAYLAND_DISPLAY\", \"{guest}/{display}\""
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/CompositorService.kt",
+          "pattern": "SOCKET_ROOT = \"{host}\""
+        },
+        {
+          "source": "PcWayland",
+          "file": "native/android/compositor.cc",
+          "pattern": "openListeningSocket\\(dir, \"{display}\"\\)"
+        }
+      ]
+    },
+    {
+      "id": "bridge-socket",
+      "values": {
+        "version": 1,
+        "name": "bridge",
+        "guest": "/run/pc-wayland"
+      },
+      "evidence": [
+        {
+          "source": "PcWayland",
+          "file": "BRIDGE.md",
+          "pattern": "^# The container bridge \\(version {version}\\)$"
+        },
+        {
+          "source": "PcWayland",
+          "file": "BRIDGE.md",
+          "pattern": "{guest}/{name}"
+        }
+      ]
+    },
+    {
+      "id": "cgroup",
+      "values": {
+        "parent": "pc-containers"
+      },
+      "evidence": [
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/cgroup.c",
+          "pattern": "\"%s/{parent}/u%u-%s\""
+        },
+        {
+          "source": "PcWayland",
+          "file": "BRIDGE.md",
+          "pattern": "/sys/fs/cgroup/{parent}/u<user>-<name>"
+        }
+      ]
+    },
+    {
+      "id": "container-uids",
+      "values": {
+        "base": "2000000000",
+        "span": "65536"
+      },
+      "evidence": [
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/ids.h",
+          "pattern": "HOST_ID_START {base}u"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/ids.h",
+          "pattern": "CONTAINER_ID_COUNT {span}u"
+        },
+        {
+          "source": "PcWayland",
+          "file": "BRIDGE.md",
+          "pattern": "{base} \\+ user \\* 100000"
+        }
+      ]
+    },
+    {
+      "id": "x11-bundle",
+      "values": {
+        "host": "/system_ext/pc-x11",
+        "guest": "/run/pc-x11"
+      },
+      "evidence": [
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/sysops_linux.c",
+          "pattern": "\"{host}\""
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/session.c",
+          "pattern": "BUNDLE_ROOT \"{guest}\""
+        }
+      ]
+    },
+    {
+      "id": "launcher-shortcuts",
+      "values": {
+        "package": "org.lineageos.pcwayland",
+        "category": "org.lineageos.pcwayland.category.LINUX_APP",
+        "keywords": "keywords",
+        "categories": "categories",
+        "action_ids": "action_ids",
+        "action_names": "action_names",
+        "uninstall": "can_uninstall"
+      },
+      "evidence": [
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
+          "pattern": "CATEGORY_LINUX_APP = \"{category}\""
+        },
+        {
+          "source": "PcWayland",
+          "file": "AndroidManifest.xml",
+          "pattern": "package=\"{package}\""
+        },
+        {
+          "source": "Launcher3",
+          "file": "src/com/android/launcher3/model/LinuxApps.kt",
+          "pattern": "PACKAGE = \"{package}\""
+        },
+        {
+          "source": "Launcher3",
+          "file": "src/com/android/launcher3/model/LinuxApps.kt",
+          "pattern": "CATEGORY = \"{category}\""
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
+          "pattern": "EXTRA_KEYWORDS = \"{keywords}\""
+        },
+        {
+          "source": "Launcher3",
+          "file": "src/com/android/launcher3/model/LinuxApps.kt",
+          "pattern": "EXTRA_KEYWORDS = \"{keywords}\""
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
+          "pattern": "EXTRA_CATEGORIES = \"{categories}\""
+        },
+        {
+          "source": "Launcher3",
+          "file": "src/com/android/launcher3/model/LinuxApps.kt",
+          "pattern": "EXTRA_CATEGORIES = \"{categories}\""
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
+          "pattern": "EXTRA_ACTION_IDS = \"{action_ids}\""
+        },
+        {
+          "source": "Launcher3",
+          "file": "src/com/android/launcher3/model/LinuxApps.kt",
+          "pattern": "EXTRA_ACTION_IDS = \"{action_ids}\""
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
+          "pattern": "EXTRA_ACTION_NAMES = \"{action_names}\""
+        },
+        {
+          "source": "Launcher3",
+          "file": "src/com/android/launcher3/model/LinuxApps.kt",
+          "pattern": "EXTRA_ACTION_NAMES = \"{action_names}\""
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
+          "pattern": "EXTRA_CAN_UNINSTALL = \"{uninstall}\""
+        },
+        {
+          "source": "Launcher3",
+          "file": "src/com/android/launcher3/model/LinuxApps.kt",
+          "pattern": "EXTRA_CAN_UNINSTALL = \"{uninstall}\""
+        }
+      ]
+    },
+    {
+      "id": "launcher-task-identity",
+      "values": {
+        "prefix": "org.lineageos.pcwayland.app:"
+      },
+      "evidence": [
+        {
+          "source": "Launcher3",
+          "file": "src/com/android/launcher3/model/LinuxApps.kt",
+          "pattern": "TASK_PREFIX = \"{prefix}\""
+        },
+        {
+          "source": "PcWayland",
+          "file": "README.md",
+          "pattern": "{prefix}"
+        }
+      ]
+    },
+    {
+      "id": "terminal-run",
+      "values": {
+        "action": "org.lineageos.pcterminal.action.RUN",
+        "permission": "org.lineageos.pcterminal.permission.RUN"
+      },
+      "evidence": [
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/LaunchActivity.kt",
+          "pattern": "ACTION_RUN = \"{action}\""
+        },
+        {
+          "source": "PcWayland",
+          "file": "AndroidManifest.xml",
+          "pattern": "uses-permission android:name=\"{permission}\""
+        },
+        {
+          "source": "PcTerminal",
+          "file": "AndroidManifest.xml",
+          "pattern": "{permission}"
+        }
+      ]
+    },
+    {
+      "id": "patch-hook",
+      "values": {
+        "extra": "vendor/extra"
+      },
+      "evidence": [
+        {
+          "source": "tree",
+          "file": "vendor/lineage/config/common.mk",
+          "pattern": "inherit-product-if-exists, {extra}/product\\.mk"
+        },
+        {
+          "source": "tree",
+          "file": "build/make/core/board_config.mk",
+          "pattern": "^-include {extra}/BoardConfigExtra\\.mk"
+        }
+      ]
+    }
+  ],
+  "porting": [
+    {
+      "id": "L6-images-amd64",
+      "source": "PcTerminal",
+      "file": "core/src/org/lineageos/pcterminal/core/ImageIndex.kt",
+      "pattern": "ARCH = \"amd64\""
+    },
+    {
+      "id": "L7-musl-loader-x86",
+      "source": "PcTerminal",
+      "file": "containerd/src/settings.c",
+      "pattern": "ld-musl-x86_64"
+    },
+    {
+      "id": "L7-bundle-loader-x86",
+      "source": "PcWayland",
+      "file": "x11/build_in_container.sh",
+      "pattern": "ld-linux-x86-64"
+    },
+    {
+      "id": "L8-freeform-move",
+      "source": "PcWayland",
+      "file": "src/org/lineageos/pcwayland/TaskBounds.kt",
+      "pattern": "\\.moveTaskTo\\("
+    },
+    {
+      "id": "L8-launch-bounds",
+      "source": "PcWayland",
+      "file": "src/org/lineageos/pcwayland/WindowHub.kt",
+      "pattern": "setLaunchBounds"
+    },
+    {
+      "id": "L8-dmabuf-unconditional",
+      "source": "PcWayland",
+      "file": "native/wl/server.cc",
+      "pattern": "^\\s*dmabuf_ = std::make_unique<Dmabuf>"
+    }
+  ],
+  "tree": [
+    {
+      "id": "board-lineage",
+      "file": "vendor/lineage/config/BoardConfigLineage.mk",
+      "pattern": "include vendor/lineage/config/BoardConfigSoong\\.mk"
+    },
+    {
+      "id": "dep-libwayland",
+      "file": "external/wayland/Android.bp",
+      "pattern": "name: \"libwayland_server\""
+    },
+    {
+      "id": "dep-scanner",
+      "file": "external/wayland/Android.bp",
+      "pattern": "name: \"wayland_scanner\""
+    },
+    {
+      "id": "dep-xkbcommon",
+      "file": "external/libxkbcommon/Android.bp",
+      "pattern": "name: \"libxkbcommon\""
+    },
+    {
+      "id": "dep-libffi",
+      "file": "external/libffi/Android.bp",
+      "pattern": "name: \"libffi\""
+    },
+    {
+      "id": "dep-zstd",
+      "file": "external/zstd/Android.bp",
+      "pattern": "name: \"libzstd\""
+    },
+    {
+      "id": "dep-xz",
+      "file": "external/xz-java/Android.bp",
+      "pattern": "name: \"xz-java\""
+    },
+    {
+      "id": "dep-minigbm",
+      "file": "external/minigbm/cros_gralloc/cros_gralloc_handle.h"
+    },
+    {
+      "id": "perm-shortcuts",
+      "file": "frameworks/base/core/res/AndroidManifest.xml",
+      "pattern": "android.permission.UNLIMITED_SHORTCUTS_API_CALLS"
+    },
+    {
+      "id": "launcher3-needs-patch",
+      "file": "packages/apps/Launcher3/src/com/android/launcher3/model/LinuxApps.kt",
+      "present": false
+    }
+  ]
+}
