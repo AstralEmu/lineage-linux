@@ -9,6 +9,18 @@ trap 'rm -rf "$work"' EXIT
 die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 shellcheck "$root"/gpu/*.sh "$0"
+
+# The namespace helper is freestanding aarch64 code: it has no library to link,
+# so the host cross-build is its compile check.
+if command -v clang >/dev/null 2>&1; then
+    clang --target=aarch64-linux-gnu -ffreestanding -nostdlib -static -O2 \
+        -fno-stack-protector -fuse-ld=lld -Wall -Wextra -Werror \
+        -o "$work/mountns" "$root/gpu/mountns.c"
+    case $(file -b "$work/mountns") in
+        *aarch64*) ;;
+        *) die "mountns is not an aarch64 binary" ;;
+    esac
+fi
 engine=
 for candidate in podman docker; do
     command -v "$candidate" >/dev/null && { engine=$candidate; break; }

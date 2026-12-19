@@ -42,6 +42,9 @@ if ! adb shell test -f "$dir/rootfs.ready"; then
     adb shell "rm -rf '$root' && mkdir -p '$root' && tar -xf '$dir/rootfs.tar' -C '$root' && rm '$dir/rootfs.tar' && touch '$dir/rootfs.ready'"
     rm "$out/rootfs.tar"
 fi
+clang --target=aarch64-linux-gnu -ffreestanding -nostdlib -static -O2 \
+    -fno-stack-protector -fuse-ld=lld -Wall -Wextra -Werror \
+    -o "$out/mountns" "$here/mountns.c"
 for f in device-chroot.sh build-and-run.sh vk-offscreen.c triangle.vert triangle.frag; do
     adb push "$here/$f" "$dir/src/$f" >/dev/null
 done
@@ -64,6 +67,8 @@ while read -r server; do
     printf 'nameserver %s\n' "$server"
 done <<< "$dns" > "$out/resolv.conf"
 adb push "$out/resolv.conf" "$root/etc/resolv.conf" >/dev/null
+adb push "$out/mountns" "$dir/src/mountns" >/dev/null
+adb shell "cp '$dir/src/mountns' '$root/opt/l1/' && chmod 755 '$dir/src/mountns'"
 
 # APT's unprivileged user has no network group on Android.
 in_chroot apt-get -o APT::Sandbox::User=root -qq update
