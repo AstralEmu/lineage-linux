@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Linux Android
+description: >-
+  Add the Linux Android stack (PcWayland compositor, PcTerminal container daemon
+  and the zstd it needs) to a LineageOS tree the caller already synced. Only
+  .repo/local_manifests/linux.xml is added to the tree's manifests: the caller's
+  own device manifest stays as it is. Run it after repo sync and before the build.
+inputs:
+  tree:
+    description: Path of the LineageOS tree the caller synced (it must hold .repo)
+    required: true
+  sources:
+    description: Space-separated names of the contract sources to integrate
+    required: false
+    default: PcWayland PcTerminal zstd
+  repository:
+    description: >-
+      Repository (owner/name) of lineage-linux to take the tools from; empty
+      uses the repository this action came from
+    required: false
+    default: ''
+  ref:
+    description: >-
+      Branch, tag or commit of that repository; empty uses the ref this action
+      came from
+    required: false
+    default: ''
+  local_path:
+    description: >-
+      Existing checkout of lineage-linux to take the tools from; empty uses the
+      checkout of this action, or checks out repository/ref when either is set
+    required: false
+    default: ''
+  engine:
+    description: >-
+      host runs the tools directly on the runner (or in the caller's job
+      container); podman or docker runs them in a container from image
+    required: false
+    default: host
+  image:
+    description: >-
+      Container image for engine podman or docker (python3 and git are needed;
+      the host's repo script is mounted into it for the sync)
+    required: false
+    default: python:3.12
+  verify:
+    description: Run tools/integrate.py verify after apply
+    required: false
+    default: 'true'
+  sync:
+    description: >-
+      Run repo sync for the selected projects before apply (set false when the
+      caller synced them already)
+    required: false
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Check out the lineage-linux tools of another repository or ref
+      if: inputs.local_path == '' && (inputs.repository != '' || inputs.ref != '')
+      uses: actions/checkout@v7
+      with:
+        repository: ${{ inputs.repository || github.action_repository || 'AstralEmu/lineage-linux' }}
+        ref: ${{ inputs.ref || github.action_ref || 'flow' }}
+        path: .linux-android-stack
+        persist-credentials: false
+        sparse-checkout: |
+          tools
+          patches
+          contract
+          overlay
+    - name: Integrate the Linux Android stack into the tree
+      shell: bash
+      env:
+        LINUX_ANDROID_TREE: ${{ inputs.tree }}
+        LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
+        LINUX_ANDROID_LOCAL_PATH: ${{ inputs.local_path }}
+        LINUX_ANDROID_REPOSITORY: ${{ inputs.repository }}
+        LINUX_ANDROID_REF: ${{ inputs.ref }}
+        LINUX_ANDROID_ENGINE: ${{ inputs.engine }}
+        LINUX_ANDROID_IMAGE: ${{ inputs.image }}
+        LINUX_ANDROID_VERIFY: ${{ inputs.verify }}
+        LINUX_ANDROID_SYNC: ${{ inputs.sync }}
+        LINUX_ANDROID_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        stack=${LINUX_ANDROID_LOCAL_PATH:-}
+        if [ -z "$stack" ]; then
+            if [ -n "$LINUX_ANDROID_REPOSITORY" ] || [ -n "$LINUX_ANDROID_REF" ]; then
+                stack="$GITHUB_WORKSPACE/.linux-android-stack"
+            else
+                # GitHub checks out the whole repository of a composite action:
+                # ../../.. from .github/actions/linux-android is its root.
+                stack=$(cd "$LINUX_ANDROID_ACTION_PATH/../../.." && pwd)
+            fi
+        fi
+        args=(--stack "$stack" --engine "$LINUX_ANDROID_ENGINE" --image "$LINUX_ANDROID_IMAGE")
+        case "$LINUX_ANDROID_SYNC" in
+            true|True|TRUE|1|yes) ;;
+            *) args+=(--no-sync) ;;
+        esac
+        case "$LINUX_ANDROID_VERIFY" in
+            true|True|TRUE|1|yes) ;;
+            *) args+=(--no-verify) ;;
+        esac
+        python3 "$stack/tools/use_linux_android.py" "${args[@]}"
+    - name: Remove the tools checked out from another repository or ref
+      if: always() && inputs.local_path == '' && (inputs.repository != '' || inputs.ref != '')
+      shell: bash
+      run: rm -rf "$GITHUB_WORKSPACE/.linux-android-stack"

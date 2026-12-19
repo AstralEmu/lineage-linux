@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: Apache-2.0
+name: integrate
+# Reusable workflow for LineageOS builders: a full job that syncs a LineageOS
+# tree, adds the Linux Android stack of this repository (PcWayland compositor,
+# PcTerminal container daemon and the zstd it needs) and optionally builds the
+# ROM. The caller's device comes from LineageOS's own roomservice (breakfast).
+# Call it from a workflow:
+#
+#   jobs:
+#     rom:
+#       uses: AstralEmu/lineage-linux/.github/workflows/integrate.yml@flow
+#       with:
+#         device: mydevice
+#
+# On a self-hosted runner with an existing tree, pass tree: /path/to/tree. The
+# tools need repo, git and python3 on the runner; the build needs the LineageOS
+# build environment. A fork or another source repository can be named with
+# stack_repository and stack_ref.
+on:
+  workflow_call:
+    inputs:
+      device:
+        description: Device codename, as LineageOS roomservice knows it
+        required: true
+        type: string
+      branch:
+        description: LineageOS branch to initialize the tree with
+        required: false
+        type: string
+        default: lineage-24.0
+      variant:
+        description: Build variant
+        required: false
+        type: string
+        default: userdebug
+      sources:
+        description: Space-separated names of the contract sources to integrate
+        required: false
+        type: string
+        default: PcWayland PcTerminal zstd
+      manifest_url:
+        description: Manifest repository for repo init
+        required: false
+        type: string
+        default: https://github.com/LineageOS/android.git
+      tree:
+        description: Directory of the LineageOS tree (relative to the workspace or absolute)
+        required: false
+        type: string
+        default: lineage
+      build:
+        description: Build the ROM after the integration (breakfast and m bacon)
+        required: false
+        type: boolean
+        default: false
+      runs_on:
+        description: JSON list of runner labels
+        required: false
+        type: string
+        default: '["self-hosted","linux","x64"]'
+      stack_repository:
+        description: Repository (owner/name) holding the lineage-linux tools
+        required: false
+        type: string
+        default: AstralEmu/lineage-linux
+      stack_ref:
+        description: Branch, tag or commit of that repository
+        required: false
+        type: string
+        default: flow
+permissions:
+  contents: read
+jobs:
+  integrate:
+    name: Linux Android integration
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 1440
+    env:
+      LINUX_ANDROID_TREE: ${{ inputs.tree }}
+      LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
+      LINUX_ANDROID_DEVICE: ${{ inputs.device }}
+      LINUX_ANDROID_BRANCH: ${{ inputs.branch }}
+      LINUX_ANDROID_VARIANT: ${{ inputs.variant }}
+      LINUX_ANDROID_MANIFEST_URL: ${{ inputs.manifest_url }}
+    steps:
+      - name: Check out the Linux Android stack
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.stack_repository }}
+          ref: ${{ inputs.stack_ref }}
+          path: .linux-android-stack
+          persist-credentials: false
+          sparse-checkout: |
+            tools
+            patches
+            contract
+            overlay
+      - name: Initialize and sync the LineageOS tree
+        run: |
+          set -euo pipefail
+          tree="$LINUX_ANDROID_TREE"
+          case "$tree" in
+              /*) ;;
+              *) tree="$GITHUB_WORKSPACE/$tree"; echo "LINUX_ANDROID_TREE=$tree" >> "$GITHUB_ENV" ;;
+          esac
+          mkdir -p "$tree"
+          cd "$tree"
+          if [ ! -d .repo/manifests ]; then
+              repo init -u "$LINUX_ANDROID_MANIFEST_URL" -b "$LINUX_ANDROID_BRANCH" \
+                  --git-lfs --depth=1 --no-clone-bundle
+          fi
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --fail-fast \
+              --retry-fetches=3 --force-sync -j"$(nproc)"
+      - name: Fetch the device tree and its dependencies
+        run: |
+          set -euo pipefail
+          cd "$LINUX_ANDROID_TREE"
+          set +e
+          # shellcheck source=/dev/null
+          source build/envsetup.sh
+          breakfast "$LINUX_ANDROID_DEVICE" "$LINUX_ANDROID_VARIANT"
+          rc=$?
+          set -e
+          if [ "$rc" != 0 ]; then
+              echo "::error::breakfast $LINUX_ANDROID_DEVICE $LINUX_ANDROID_VARIANT failed"
+              exit 1
+          fi
+      - name: Add the Linux Android stack to the tree
+        run: |
+          set -euo pipefail
+          python3 .linux-android-stack/tools/use_linux_android.py \
+              --tree "$LINUX_ANDROID_TREE" --stack .linux-android-stack \
+              --sources "$LINUX_ANDROID_SOURCES"
+      - name: Build the ROM
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          cd "$LINUX_ANDROID_TREE"
+          set +e
+          # shellcheck source=/dev/null
+          source build/envsetup.sh
+          breakfast "$LINUX_ANDROID_DEVICE" "$LINUX_ANDROID_VARIANT"
+          rc=$?
+          set -e
+          if [ "$rc" != 0 ]; then
+              echo "::error::breakfast $LINUX_ANDROID_DEVICE $LINUX_ANDROID_VARIANT failed"
+              exit 1
+          fi
+          m -j"$(nproc)" bacon
+      - name: Upload the ROM zip
+        if: inputs.build
+        uses: actions/upload-artifact@v4
+        with:
+          name: rom
+          path: ${{ env.LINUX_ANDROID_TREE }}/out/target/product/${{ inputs.device }}/*.zip
+          compression-level: 0
