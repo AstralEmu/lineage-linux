@@ -37,7 +37,7 @@ pkgdesc="FEX x86-64 emulator, glibc build for the Steam Linux Runtime"
 url="https://fex-emu.com"
 arch="aarch64"
 license="MIT"
-depends=""
+depends="steam-runtime-arm64"
 makedepends=""
 options="!check !strip !tracedeps"
 

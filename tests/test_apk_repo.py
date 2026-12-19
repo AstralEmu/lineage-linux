@@ -11,6 +11,7 @@ import gzip
 import hashlib
 import importlib.util
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -574,6 +575,7 @@ class RecipeTest(unittest.TestCase):
             "/usr/share/steam/compatibilitytools.d/fex-emu",
             "FEXCompatTool",
             "emulator.json",
+            'depends="steam-runtime-arm64"',
         ):
             self.assertIn(needle, text)
 
@@ -594,6 +596,70 @@ class RecipeTest(unittest.TestCase):
         ).read_text()
         self.assertIn("/lib/ld-linux-aarch64.so.1", post)
         self.assertIn("/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1", post)
+
+    def test_runtime_package_symlinks_point_inside_the_packaged_runtime(self):
+        libs = (
+            "ld-linux-aarch64.so.1",
+            "libc.so.6",
+            "libm.so.6",
+            "libpthread.so.0",
+            "libdl.so.2",
+            "librt.so.1",
+            "libgcc_s.so.1",
+        )
+        versioned = "libstdc++.so.6.0.33"
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            srcdir = work / "src"
+            src = srcdir / "SteamLinuxRuntime_4-arm64"
+            platform = (
+                src
+                / "steamrt4_platform_4.0.20261209.273066"
+                / "files"
+                / "lib"
+                / "aarch64-linux-gnu"
+            )
+            platform.mkdir(parents=True)
+            (src / "run").write_text("#!/bin/sh\n")
+            (src / "toolmanifest.vdf").write_text('"manifest" {}\n')
+            for lib in libs:
+                (platform / lib).write_text("library\n")
+            (platform / versioned).write_text("library\n")
+            pkgdir = work / "pkg"
+            env = dict(os.environ)
+            env.update(
+                srcdir=str(srcdir),
+                pkgdir=str(pkgdir),
+                APKBUILD=str(REPO_DIR / "steam-runtime-arm64" / "APKBUILD"),
+            )
+            result = subprocess.run(
+                ["/bin/sh", "-c", '. "$APKBUILD"\npackage\n'],
+                env=env,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            links = pkgdir / "usr" / "lib" / "aarch64-linux-gnu"
+            expected = {**{lib: lib for lib in libs}, "libstdc++.so.6": versioned}
+            for name, actual in expected.items():
+                link = links / name
+                self.assertTrue(link.is_symlink(), f"{name} was not created")
+                target = os.path.normpath(
+                    os.path.join(str(link.parent), os.readlink(link))
+                )
+                packaged = (
+                    pkgdir
+                    / "usr"
+                    / "share"
+                    / "steam"
+                    / "compatibilitytools.d"
+                    / "SteamLinuxRuntime_4-arm64"
+                    / platform.relative_to(src)
+                    / actual
+                )
+                self.assertEqual(target, str(packaged), name)
+                self.assertTrue(link.exists(), f"{name} is a dangling symlink")
 
     def test_steam_recipe_matches_hashes_and_does_not_ship_the_client(self):
         text = (REPO_DIR / "steam" / "APKBUILD").read_text()

@@ -47,7 +47,7 @@ package() {
 	done
 	[ -n "$platform" ] || die "no steamrt4_platform_* directory in the runtime"
 	local libsrc="$base/$platform/lib/aarch64-linux-gnu"
-	local rel="../../../share/steam/compatibilitytools.d/SteamLinuxRuntime_4-arm64/$platform/lib/aarch64-linux-gnu"
+	local rel="../../share/steam/compatibilitytools.d/SteamLinuxRuntime_4-arm64/$platform/lib/aarch64-linux-gnu"
 	local libdir="$pkgdir/usr/lib/aarch64-linux-gnu"
 	install -d "$libdir"
 	local lib actual found

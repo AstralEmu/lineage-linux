@@ -2,9 +2,9 @@
 # steam: wrapper that runs Valve's Steam client through FEX on the arm64
 # postmarketOS rootfs.
 #
-# What rolls: Valve publishes the steam-launcher version in its stable archive
-# listing; apkrepo.py resolve takes the newest steam-launcher_<version>_amd64.deb
-# as pkgver and writes the resolved block below at build time. The Steam client
+# What rolls: Valve publishes the Steam archive listing; apkrepo.py resolve
+# takes the newest steam_<version>.tar.gz version as pkgver and writes the
+# resolved block below at build time. The Steam client
 # itself is NOT redistributed: the post-install script downloads the launcher
 # from Valve (steam_latest.deb) at install time and the user accepts the Steam
 # Subscriber Agreement when starting Steam.
