@@ -1,0 +1,10 @@
+# Host test environment of the arm64 port of pc-containerd: a native toolchain, the
+# aarch64 cross toolchain with its C library, zstd for both architectures, and the
+# user-mode emulator that runs the aarch64 test binaries.
+ARG IMAGE=docker.io/library/debian:stable-slim
+FROM ${IMAGE}
+RUN dpkg --add-architecture arm64 && apt-get update && apt-get install -y --no-install-recommends \
+    clang lld gcc make zstd libzstd-dev \
+    gcc-aarch64-linux-gnu libc6-dev-arm64-cross libc6:arm64 libzstd1:arm64 libzstd-dev:arm64 \
+    qemu-user-static file python3 git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*

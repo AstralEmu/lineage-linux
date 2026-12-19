@@ -1,0 +1,1060 @@
+diff --git a/README.md b/README.md
+index 2d54453..ba0547e 100644
+--- a/README.md
++++ b/README.md
+@@ -155,12 +155,16 @@ One `ASurfaceTransaction` per frame of a window, with every surface of its tree
+ `ASurfaceControl` (created with `ASurfaceControl_create`, parent first):
+ 
+ - **linux-dmabuf** (only when Android asks for it, `ServerConfig.isDmabufOffered`, from
+-  `ro.pcwayland.dmabuf_import`): the client's dmabuf is wrapped, not copied. It needs an importer that
+-  accepts the buffers the container's GPU makes; until a device proves one, the compositor offers
+-  `wl_shm` only and every client buffer is copied, which a device without a proven importer can show. `native/core/gralloc_handle.cc` builds
+-  minigbm's `cros_gralloc_handle` around the plane fds (plus a zero-filled metadata memfd; ids in a
+-  range of their own per user so they never meet the allocator's), and `AHardwareBuffer_createFromHandle`
+-  clones it. The buffer's implicit GPU fence is exported (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`) as the
++  `ro.pcwayland.dmabuf_import`): the client's dmabuf goes to SurfaceFlinger without a CPU copy, in one
++  of two ways. `native/core/gralloc_handle.cc` builds minigbm's `cros_gralloc_handle` around the plane
++  fds (plus a zero-filled metadata memfd; ids in a range of their own per user so they never meet the
++  allocator's) and `AHardwareBuffer_createFromHandle` clones it: no copy at all, where the gralloc takes
++  a foreign handle. A gralloc that refuses it (the Thor's does) takes the other way: `native/core/vulkan_copy.cc`
++  decides which linear buffers the GPU can import, `native/android/vulkan_copy.cc` imports the dma-buf
++  as a `VK_IMAGE_TILING_LINEAR` image and copies it with the GPU into an `AHardwareBuffer` the compositor
++  allocates through the gralloc, one GPU copy per client frame and none through the CPU. A tiled or
++  two-plane buffer is refused there (it needs `VK_EXT_image_drm_format_modifier`, which Adreno lacks), so
++  a device that has proved neither way keeps `wl_shm` and the compositor copies. The buffer's implicit GPU fence is exported (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`) as the
+   acquire fence. The `wl_buffer` is released when SurfaceFlinger's release fence for it signals
+   (`ASurfaceTransaction_setBufferWithRelease`).
+ - **YUV (NV12, P010)**: offered only with the modifiers the GPU's EGL lists for them (external-only ones
+diff --git a/native/android/importer.cc b/native/android/importer.cc
+index 377d5a8..1497df1 100644
+--- a/native/android/importer.cc
++++ b/native/android/importer.cc
+@@ -14,7 +14,9 @@
+ #include <cstddef>
+ #include <cstring>
+ 
++#include "android/vulkan_copy.h"
+ #include "core/formats.h"
++#include "core/vulkan_copy.h"
+ #include "wl/buffer.h"
+ 
+ namespace pcwl {
+@@ -73,8 +75,65 @@ bool isSampleable(AHardwareBuffer* buffer) {
+     return true;
+ }
+ 
++// The foreign handle the gralloc accepted: it aliases the client's memory, so every frame is ready
++// as soon as the client's GPU work is.
++class WrappedDmabuf : public DmabufPresentation {
++public:
++    WrappedDmabuf(AHardwareBuffer* buffer, const Buffer& source) : buffer_(buffer), source_(source) {}
++    ~WrappedDmabuf() override { AHardwareBuffer_release(buffer_); }
++
++    AHardwareBuffer* prepare(int* acquireFence) override {
++        *acquireFence = exportReadFence(source_);
++        return buffer_;
++    }
++
++private:
++    AHardwareBuffer* buffer_;
++    const Buffer& source_;
++};
++
++// The fallback the console proved (L2): the gralloc refuses a foreign handle, so the client's
++// dma-buf is imported with the GPU and copied into an Android buffer the gralloc owns. One copy per
++// client frame, none through the CPU.
++class CopiedDmabuf : public DmabufPresentation {
++public:
++    CopiedDmabuf(std::unique_ptr<VulkanCopyTarget> target, const Buffer& source)
++        : target_(std::move(target)), source_(source) {}
++
++    AHardwareBuffer* prepare(int* acquireFence) override {
++        // The copy waits for the client's GPU work itself: SurfaceFlinger has nothing to wait for.
++        *acquireFence = -1;
++        int fence = exportReadFence(source_);
++        bool isCopied = target_->copy(fence);
++        if (fence >= 0) close(fence);
++        return isCopied ? target_->buffer() : nullptr;
++    }
++
++private:
++    std::unique_ptr<VulkanCopyTarget> target_;
++    const Buffer& source_;
++};
++
+ }  // namespace
+ 
++std::unique_ptr<DmabufPresentation> presentDmabuf(const Buffer& buffer, BufferIds& ids) {
++    if (AHardwareBuffer* wrapped = importDmabuf(buffer, ids)) {
++        return std::make_unique<WrappedDmabuf>(wrapped, buffer);
++    }
++    VulkanCopyProblem why = VulkanCopyProblem::None;
++    std::optional<VulkanCopyPlan> plan = planVulkanCopy(buffer.dmabuf(), &why);
++    if (!plan) {
++        // The gralloc refused the handle and the GPU cannot take this layout either: the client
++        // keeps the wl_shm path (DmabufOffer gates linux-dmabuf on a device whose importer is proven).
++        ALOGW("dmabuf %dx%d format 0x%x: neither gralloc nor the GPU importer takes it (%s)",
++              buffer.width(), buffer.height(), buffer.drmFormat(), vulkanCopyProblemName(why));
++        return nullptr;
++    }
++    std::unique_ptr<VulkanCopyTarget> target = VulkanCopyTarget::create(*plan);
++    if (!target) return nullptr;
++    return std::make_unique<CopiedDmabuf>(std::move(target), buffer);
++}
++
+ AHardwareBuffer* importDmabuf(const Buffer& buffer, BufferIds& ids) {
+     auto info = findFormat(buffer.drmFormat());
+     if (!info) return nullptr;
+diff --git a/native/android/importer.h b/native/android/importer.h
+index 281c1a5..6ae47fa 100644
+--- a/native/android/importer.h
++++ b/native/android/importer.h
+@@ -4,6 +4,8 @@
+ 
+ #include <android/hardware_buffer.h>
+ 
++#include <memory>
++
+ #include "core/gralloc_handle.h"
+ #include "core/region.h"
+ 
+@@ -14,6 +16,21 @@ class Buffer;
+ // Wraps the client's dmabuf; nullptr when the gralloc refuses it. The caller releases the result.
+ AHardwareBuffer* importDmabuf(const Buffer& buffer, BufferIds& ids);
+ 
++// What a client dmabuf became for SurfaceFlinger, kept for the life of the wl_buffer: the foreign
++// handle the gralloc accepted, or the Android buffer the GPU copies each frame into.
++class DmabufPresentation {
++public:
++    virtual ~DmabufPresentation() = default;
++    // Prepares this frame and returns the buffer to show with the fence SurfaceFlinger waits on in
++    // *acquireFence (-1: already complete, the caller then owns nothing). nullptr when this frame
++    // cannot be shown, which the compositor shows as nothing rather than as a stale picture.
++    virtual AHardwareBuffer* prepare(int* acquireFence) = 0;
++};
++
++// The presentation of this buffer: wrapped when the gralloc takes a foreign handle, else copied
++// through the GPU (core/vulkan_copy.h). nullptr when neither path can show it.
++std::unique_ptr<DmabufPresentation> presentDmabuf(const Buffer& buffer, BufferIds& ids);
++
+ // The GPU work the client queued on the dmabuf, as a sync_file fence for SurfaceFlinger (-1: none).
+ int exportReadFence(const Buffer& buffer);
+ 
+diff --git a/native/android/presenter.cc b/native/android/presenter.cc
+index 7e4a9ed..9e23c71 100644
+--- a/native/android/presenter.cc
++++ b/native/android/presenter.cc
+@@ -265,19 +265,28 @@ void Presenter::setShmBuffer(ASurfaceTransaction* t, Node& node, const NodeState
+ void Presenter::setDmabuf(ASurfaceTransaction* t, Node& node, const NodeState& state) {
+     Buffer* buffer = state.buffer;
+     if (!buffer->sceneData) {
+-        AHardwareBuffer* imported = importDmabuf(*buffer, bufferIds_);
+-        if (!imported) return;
+-        buffer->sceneData = std::shared_ptr<void>(imported, [](void* b) {
+-            AHardwareBuffer_release(static_cast<AHardwareBuffer*>(b));
++        // Wrapped when the gralloc takes the foreign handle, else imported and copied by the GPU into
++        // a buffer the gralloc owns. The presentation outlives the frame: it holds what the next
++        // frames of this buffer reuse.
++        std::unique_ptr<DmabufPresentation> presentation = presentDmabuf(*buffer, bufferIds_);
++        if (!presentation) return;
++        buffer->sceneData = std::shared_ptr<void>(presentation.release(), [](void* kept) {
++            delete static_cast<DmabufPresentation*>(kept);
+         });
+     }
+-    auto* hardwareBuffer = static_cast<AHardwareBuffer*>(buffer->sceneData.get());
++    auto* presentation = static_cast<DmabufPresentation*>(buffer->sceneData.get());
++    int acquireFence = -1;
++    AHardwareBuffer* hardwareBuffer = presentation->prepare(&acquireFence);
++    if (!hardwareBuffer) {
++        if (acquireFence >= 0) close(acquireFence);
++        return;
++    }
+     buffer->lock();
+     auto* context = new ReleaseContext{queue_, nullptr};
+     context->onRelease = [queue = queue_, this, buffer](int releaseFence) {
+         queue->post([this, buffer, releaseFence] { afterFence(releaseFence, [buffer] { buffer->unlock(); }); });
+     };
+-    ASurfaceTransaction_setBufferWithRelease(t, node.content, hardwareBuffer, exportReadFence(*buffer), context,
++    ASurfaceTransaction_setBufferWithRelease(t, node.content, hardwareBuffer, acquireFence, context,
+                                              onBufferReleased);
+ }
+ 
+diff --git a/native/android/vulkan_copy.cc b/native/android/vulkan_copy.cc
+new file mode 100644
+index 0000000..7f1304a
+--- /dev/null
++++ b/native/android/vulkan_copy.cc
+@@ -0,0 +1,503 @@
++#include "android/vulkan_copy.h"
++
++#include <log/log.h>
++#include <poll.h>
++#include <unistd.h>
++#include <vulkan/vulkan.h>
++
++#include <cstring>
++
++namespace pcwl {
++namespace {
++
++// The VkFormat numbers core/vulkan_copy.h states, checked against the real enum here: the policy
++// file builds on the host, where there is no Vulkan header, and must not drift.
++static_assert(kVkFormatR5g6b5UnormPack16 == VK_FORMAT_R5G6B5_UNORM_PACK16);
++static_assert(kVkFormatR8g8b8a8Unorm == VK_FORMAT_R8G8B8A8_UNORM);
++static_assert(kVkFormatB8g8r8a8Unorm == VK_FORMAT_B8G8R8A8_UNORM);
++static_assert(kVkFormatA2b10g10r10UnormPack32 == VK_FORMAT_A2B10G10R10_UNORM_PACK32);
++static_assert(kVkFormatR16g16b16a16Sfloat == VK_FORMAT_R16G16B16A16_SFLOAT);
++
++constexpr uint64_t kWaitTimeoutNs = 1000000000ull;  // a client frame this late is not shown
++constexpr int kMaxLoggedFailures = 5;
++
++// The device stays for the life of the compositor: the first real GPU that imports a dma-buf and
++// takes an AHardwareBuffer. A CPU device is skipped; its copy would only ever be system memory.
++struct Driver {
++    VkPhysicalDevice physical = VK_NULL_HANDLE;
++    VkDevice device = VK_NULL_HANDLE;
++    VkQueue queue = VK_NULL_HANDLE;
++    uint32_t queueFamily = 0;
++    VkCommandPool pool = VK_NULL_HANDLE;
++    VkFence fence = VK_NULL_HANDLE;
++    PFN_vkGetMemoryFdPropertiesKHR getMemoryFdProperties = nullptr;
++    PFN_vkGetAndroidHardwareBufferPropertiesANDROID getBufferProperties = nullptr;
++    bool isDmaBufAdvertised = false;
++    bool isTried = false;
++    bool isReady = false;
++};
++
++Driver& driver() {
++    static Driver instance;
++    return instance;
++}
++
++// Logs a failure unless the device has already filled the log with them: a compositor at 60 Hz
++// would otherwise write one line per frame.
++void fail(const char* what, VkResult result) {
++    static int logged = 0;
++    if (logged < kMaxLoggedFailures) {
++        ALOGW("vulkan importer: %s (VkResult %d)%s", what, int(result),
++              ++logged == kMaxLoggedFailures ? "; further failures are not logged" : "");
++    }
++}
++
++bool hasExtension(const VkExtensionProperties* list, uint32_t count, const char* name) {
++    for (uint32_t i = 0; i < count; i++) {
++        if (std::strcmp(list[i].extensionName, name) == 0) return true;
++    }
++    return false;
++}
++
++bool startDriver(Driver& d) {
++    VkApplicationInfo app = {
++        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
++        .apiVersion = VK_API_VERSION_1_1,
++    };
++    VkInstance instance = VK_NULL_HANDLE;
++    VkInstanceCreateInfo instanceInfo = {
++        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
++        .pApplicationInfo = &app,
++    };
++    if (vkCreateInstance(&instanceInfo, nullptr, &instance) != VK_SUCCESS) {
++        ALOGW("vulkan importer: no Vulkan instance; client buffers keep the copy path");
++        return false;
++    }
++    uint32_t count = 8;
++    VkPhysicalDevice devices[8];
++    VkResult result = vkEnumeratePhysicalDevices(instance, &count, devices);
++    if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
++        vkDestroyInstance(instance, nullptr);
++        return false;
++    }
++    for (uint32_t i = 0; i < count && !d.isReady; i++) {
++        VkPhysicalDeviceProperties properties;
++        vkGetPhysicalDeviceProperties(devices[i], &properties);
++        if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
++        uint32_t extensionCount = 0;
++        if (vkEnumerateDeviceExtensionProperties(devices[i], nullptr, &extensionCount, nullptr) !=
++            VK_SUCCESS) {
++            continue;
++        }
++        VkExtensionProperties* extensions = new VkExtensionProperties[extensionCount ? extensionCount : 1];
++        if (vkEnumerateDeviceExtensionProperties(devices[i], nullptr, &extensionCount, extensions) !=
++            VK_SUCCESS) {
++            delete[] extensions;
++            continue;
++        }
++        bool hasFd = hasExtension(extensions, extensionCount, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
++        bool hasAndroid = hasExtension(extensions, extensionCount,
++                                       VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME);
++        bool advertisesDmaBuf = hasExtension(extensions, extensionCount,
++                                             VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
++        delete[] extensions;
++        if (!hasFd || !hasAndroid) continue;
++        uint32_t families = 8;
++        VkQueueFamilyProperties familyInfo[8];
++        vkGetPhysicalDeviceQueueFamilyProperties(devices[i], &families, familyInfo);
++        bool hasQueue = false;
++        for (uint32_t f = 0; f < families; f++) {
++            if (familyInfo[f].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_TRANSFER_BIT)) {
++                d.queueFamily = f;
++                hasQueue = true;
++                break;
++            }
++        }
++        if (!hasQueue) continue;
++        const char* wanted[2] = {
++            VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
++            VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
++        };
++        float priority = 1.0f;
++        VkDeviceQueueCreateInfo queueInfo = {
++            .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
++            .queueFamilyIndex = d.queueFamily,
++            .queueCount = 1,
++            .pQueuePriorities = &priority,
++        };
++        VkDeviceCreateInfo deviceInfo = {
++            .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
++            .queueCreateInfoCount = 1,
++            .pQueueCreateInfos = &queueInfo,
++            .enabledExtensionCount = 2,
++            .ppEnabledExtensionNames = wanted,
++        };
++        if (vkCreateDevice(devices[i], &deviceInfo, nullptr, &d.device) != VK_SUCCESS) continue;
++        d.physical = devices[i];
++        d.isDmaBufAdvertised = advertisesDmaBuf;
++        vkGetDeviceQueue(d.device, d.queueFamily, 0, &d.queue);
++        d.getMemoryFdProperties = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(
++            vkGetDeviceProcAddr(d.device, "vkGetMemoryFdPropertiesKHR"));
++        d.getBufferProperties = reinterpret_cast<PFN_vkGetAndroidHardwareBufferPropertiesANDROID>(
++            vkGetDeviceProcAddr(d.device, "vkGetAndroidHardwareBufferPropertiesANDROID"));
++        VkCommandPoolCreateInfo poolInfo = {
++            .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
++            .queueFamilyIndex = d.queueFamily,
++        };
++        VkFenceCreateInfo fenceInfo = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++        d.isReady = d.getMemoryFdProperties != nullptr && d.getBufferProperties != nullptr &&
++                    vkCreateCommandPool(d.device, &poolInfo, nullptr, &d.pool) == VK_SUCCESS &&
++                    vkCreateFence(d.device, &fenceInfo, nullptr, &d.fence) == VK_SUCCESS;
++        if (!d.isReady) {
++            ALOGW("vulkan importer: %s has no dma-buf import entry point", properties.deviceName);
++        } else {
++            // Adreno takes DMA_BUF_BIT_EXT without advertising VK_EXT_external_memory_dma_buf; the
++            // import is tried either way and its result judged on the device.
++            ALOGW("vulkan importer: %s, dma-buf handle advertised=%s", properties.deviceName,
++                  advertisesDmaBuf ? "yes" : "no");
++        }
++    }
++    // The instance and the physical device stay for the device's life; the loader keeps the
++    // instance internals the device needs. Releasing them here would tear down the driver.
++    return d.isReady;
++}
++
++bool waitsFence(int fd) {
++    if (fd < 0) return true;
++    struct pollfd entry = {.fd = fd, .events = POLLIN};
++    int ready;
++    do {
++        ready = poll(&entry, 1, int(kWaitTimeoutNs / 1000000));
++    } while (ready < 0 && errno == EINTR);
++    if (ready <= 0 || (entry.revents & (POLLERR | POLLNVAL | POLLHUP)) != 0) {
++        ALOGW("vulkan importer: the client's fence did not signal: %d", ready);
++        return false;
++    }
++    return true;
++}
++
++void destroyImage(VkDevice device, VkImage& image, VkDeviceMemory& memory) {
++    if (image != VK_NULL_HANDLE) vkDestroyImage(device, image, nullptr);
++    if (memory != VK_NULL_HANDLE) vkFreeMemory(device, memory, nullptr);
++    image = VK_NULL_HANDLE;
++    memory = VK_NULL_HANDLE;
++}
++
++}  // namespace
++
++struct VulkanCopyTarget::State {
++    VkDevice device = VK_NULL_HANDLE;
++    VkImage source = VK_NULL_HANDLE;
++    VkDeviceMemory sourceMemory = VK_NULL_HANDLE;
++    VkImage target = VK_NULL_HANDLE;
++    VkDeviceMemory targetMemory = VK_NULL_HANDLE;
++    uint32_t width = 0;
++    uint32_t height = 0;
++};
++
++std::unique_ptr<VulkanCopyTarget> VulkanCopyTarget::create(const VulkanCopyPlan& plan) {
++    Driver& d = driver();
++    if (!d.isTried) {
++        d.isTried = true;
++        d.isReady = startDriver(d);
++    }
++    if (!d.isReady) return nullptr;
++
++    VkFormatProperties formatProperties;
++    vkGetPhysicalDeviceFormatProperties(d.physical, VkFormat(plan.format), &formatProperties);
++    if ((formatProperties.linearTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) == 0) {
++        fail("the driver cannot read a linear image of this format", VK_ERROR_FORMAT_NOT_SUPPORTED);
++        return nullptr;
++    }
++
++    VkImage source = VK_NULL_HANDLE;
++    VkDeviceMemory sourceMemory = VK_NULL_HANDLE;
++    VkImage target = VK_NULL_HANDLE;
++    VkDeviceMemory targetMemory = VK_NULL_HANDLE;
++    AHardwareBuffer* output = nullptr;
++
++    VkExternalMemoryImageCreateInfo externalSource = {
++        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++    };
++    VkImageCreateInfo sourceInfo = {
++        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++        .pNext = &externalSource,
++        .imageType = VK_IMAGE_TYPE_2D,
++        .format = VkFormat(plan.format),
++        .extent = {uint32_t(plan.width), uint32_t(plan.height), 1},
++        .mipLevels = 1,
++        .arrayLayers = 1,
++        .samples = VK_SAMPLE_COUNT_1_BIT,
++        .tiling = VK_IMAGE_TILING_LINEAR,
++        .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
++        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++    };
++    VkResult result = vkCreateImage(d.device, &sourceInfo, nullptr, &source);
++    if (result != VK_SUCCESS) {
++        fail("cannot create the linear image of the client's buffer", result);
++        return nullptr;
++    }
++    // A Vulkan image has one row pitch and the client's dma-buf is read as it is: the driver's pitch
++    // must be the client's stride, or the picture would be read sheared.
++    VkImageSubresource subresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT};
++    VkSubresourceLayout layout;
++    vkGetImageSubresourceLayout(d.device, source, &subresource, &layout);
++    if (layout.rowPitch != uint64_t(plan.stride) || layout.offset != 0) {
++        ALOGW("vulkan importer: the driver reads this format at pitch %llu, the client wrote stride %u",
++              static_cast<unsigned long long>(layout.rowPitch), plan.stride);
++        destroyImage(d.device, source, sourceMemory);
++        return nullptr;
++    }
++    VkMemoryRequirements requirements;
++    vkGetImageMemoryRequirements(d.device, source, &requirements);
++    VkMemoryFdPropertiesKHR fdProperties = {.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
++    result = d.getMemoryFdProperties(d.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, plan.fd,
++                                     &fdProperties);
++    if (result != VK_SUCCESS) {
++        fail("vkGetMemoryFdPropertiesKHR refused the dma-buf", result);
++        destroyImage(d.device, source, sourceMemory);
++        return nullptr;
++    }
++    uint32_t sourceBits = requirements.memoryTypeBits & fdProperties.memoryTypeBits;
++    VkPhysicalDeviceMemoryProperties memoryProperties;
++    vkGetPhysicalDeviceMemoryProperties(d.physical, &memoryProperties);
++    uint32_t sourceType = UINT32_MAX;
++    for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; i++) {
++        if (sourceBits & (1u << i)) {
++            sourceType = i;
++            break;
++        }
++    }
++    if (sourceType == UINT32_MAX) {
++        fail("no memory type for the imported dma-buf", VK_ERROR_UNKNOWN);
++        destroyImage(d.device, source, sourceMemory);
++        return nullptr;
++    }
++    VkMemoryDedicatedAllocateInfo dedicatedSource = {
++        .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++        .image = source,
++    };
++    VkImportMemoryFdInfoKHR importSource = {
++        .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
++        .pNext = &dedicatedSource,
++        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++        .fd = plan.fd,
++    };
++    VkMemoryAllocateInfo sourceAllocate = {
++        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++        .pNext = &importSource,
++        .allocationSize = requirements.size,
++        .memoryTypeIndex = sourceType,
++    };
++    result = vkAllocateMemory(d.device, &sourceAllocate, nullptr, &sourceMemory);
++    if (result != VK_SUCCESS || vkBindImageMemory(d.device, source, sourceMemory, 0) != VK_SUCCESS) {
++        fail("cannot import the client's dma-buf", result);
++        destroyImage(d.device, source, sourceMemory);
++        return nullptr;
++    }
++
++    AHardwareBuffer_Desc desc = {
++        .width = uint32_t(plan.width),
++        .height = uint32_t(plan.height),
++        .layers = 1,
++        .format = plan.halFormat,
++        .usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
++                 AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
++    };
++    int error = AHardwareBuffer_allocate(&desc, &output);
++    if (error != 0 || output == nullptr) {
++        ALOGW("vulkan importer: the gralloc refused a %ux%u buffer of its own (%d)", desc.width,
++              desc.height, error);
++        destroyImage(d.device, source, sourceMemory);
++        return nullptr;
++    }
++    VkAndroidHardwareBufferFormatPropertiesANDROID formatInfo = {
++        .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID,
++    };
++    VkAndroidHardwareBufferPropertiesANDROID bufferInfo = {
++        .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
++        .pNext = &formatInfo,
++    };
++    result = d.getBufferProperties(d.device, output, &bufferInfo);
++    if (result != VK_SUCCESS || formatInfo.format != VkFormat(plan.format)) {
++        ALOGW("vulkan importer: the driver reads this Android buffer as format %d, not %u",
++              int(formatInfo.format), plan.format);
++        AHardwareBuffer_release(output);
++        destroyImage(d.device, source, sourceMemory);
++        return nullptr;
++    }
++    VkExternalMemoryImageCreateInfo externalTarget = {
++        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
++    };
++    VkImageCreateInfo targetInfo = {
++        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++        .pNext = &externalTarget,
++        .imageType = VK_IMAGE_TYPE_2D,
++        .format = VkFormat(plan.format),
++        .extent = {uint32_t(plan.width), uint32_t(plan.height), 1},
++        .mipLevels = 1,
++        .arrayLayers = 1,
++        .samples = VK_SAMPLE_COUNT_1_BIT,
++        .tiling = VK_IMAGE_TILING_OPTIMAL,
++        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
++        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++    };
++    result = vkCreateImage(d.device, &targetInfo, nullptr, &target);
++    if (result != VK_SUCCESS) {
++        fail("cannot create the image of the Android buffer", result);
++        AHardwareBuffer_release(output);
++        destroyImage(d.device, source, sourceMemory);
++        return nullptr;
++    }
++    vkGetImageMemoryRequirements(d.device, target, &requirements);
++    uint32_t targetBits = requirements.memoryTypeBits & bufferInfo.memoryTypeBits;
++    uint32_t targetType = UINT32_MAX;
++    for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; i++) {
++        if (targetBits & (1u << i)) {
++            targetType = i;
++            break;
++        }
++    }
++    if (targetType == UINT32_MAX) {
++        fail("no memory type for the Android buffer", VK_ERROR_UNKNOWN);
++        destroyImage(d.device, target, targetMemory);
++        AHardwareBuffer_release(output);
++        destroyImage(d.device, source, sourceMemory);
++        return nullptr;
++    }
++    VkMemoryDedicatedAllocateInfo dedicatedTarget = {
++        .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++        .image = target,
++    };
++    VkImportAndroidHardwareBufferInfoANDROID importTarget = {
++        .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
++        .pNext = &dedicatedTarget,
++        .buffer = output,
++    };
++    VkMemoryAllocateInfo targetAllocate = {
++        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++        .pNext = &importTarget,
++        .allocationSize = requirements.size,
++        .memoryTypeIndex = targetType,
++    };
++    result = vkAllocateMemory(d.device, &targetAllocate, nullptr, &targetMemory);
++    if (result != VK_SUCCESS || vkBindImageMemory(d.device, target, targetMemory, 0) != VK_SUCCESS) {
++        fail("cannot import the Android buffer", result);
++        destroyImage(d.device, target, targetMemory);
++        AHardwareBuffer_release(output);
++        destroyImage(d.device, source, sourceMemory);
++        return nullptr;
++    }
++
++    // The import and the gralloc allocation are paid once per client buffer; every later frame only
++    // runs copy() into this same Android buffer.
++    std::unique_ptr<VulkanCopyTarget> copyTarget(new VulkanCopyTarget());
++    copyTarget->state_.reset(new VulkanCopyTarget::State());
++    VulkanCopyTarget::State& state = *copyTarget->state_;
++    state.device = d.device;
++    state.source = source;
++    state.sourceMemory = sourceMemory;
++    state.target = target;
++    state.targetMemory = targetMemory;
++    state.width = uint32_t(plan.width);
++    state.height = uint32_t(plan.height);
++    copyTarget->buffer_ = output;
++    return copyTarget;
++}
++
++bool VulkanCopyTarget::copy(int waitFence) {
++    if (!state_ || state_->device == VK_NULL_HANDLE) return false;
++    // The client's GPU work on the dma-buf is done before its pixels are read; a fence that never
++    // signals drops the frame instead of showing it torn.
++    if (!waitsFence(waitFence)) return false;
++    VulkanCopyTarget::State& state = *state_;
++    Driver& d = driver();
++    VkResult result = VK_SUCCESS;
++    VkCommandBufferAllocateInfo allocate = {
++        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
++        .commandPool = d.pool,
++        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
++        .commandBufferCount = 1,
++    };
++    VkCommandBuffer command = VK_NULL_HANDLE;
++    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
++    VkImageMemoryBarrier barriers[2] = {
++        {
++            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
++            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
++            .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
++            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++            .image = state.source,
++            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
++        },
++        {
++            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++            .srcAccessMask = 0,
++            .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
++            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++            .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++            .image = state.target,
++            .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
++        },
++    };
++    VkImageCopy region = {
++        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
++        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
++        .extent = {state.width, state.height, 1},
++    };
++    VkMemoryBarrier ready = {
++        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
++        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
++        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
++    };
++    result = vkAllocateCommandBuffers(d.device, &allocate, &command);
++    if (result == VK_SUCCESS) result = vkBeginCommandBuffer(command, &begin);
++    if (result == VK_SUCCESS) {
++        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                             0, 0, nullptr, 0, nullptr, 1, &barriers[0]);
++        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                             0, 0, nullptr, 0, nullptr, 1, &barriers[1]);
++        vkCmdCopyImage(command, state.source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, state.target,
++                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
++        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 1, &ready, 0, nullptr, 0,
++                             nullptr);
++        result = vkEndCommandBuffer(command);
++    }
++    if (result == VK_SUCCESS) {
++        VkSubmitInfo submit = {
++            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++            .commandBufferCount = 1,
++            .pCommandBuffers = &command,
++        };
++        vkResetFences(d.device, 1, &d.fence);
++        result = vkQueueSubmit(d.queue, 1, &submit, d.fence);
++        if (result == VK_SUCCESS) {
++            result = vkWaitForFences(d.device, 1, &d.fence, VK_TRUE, kWaitTimeoutNs);
++        }
++    }
++    if (command != VK_NULL_HANDLE) vkFreeCommandBuffers(d.device, d.pool, 1, &command);
++    if (result != VK_SUCCESS) fail("the copy did not complete", result);
++    return result == VK_SUCCESS;
++}
++
++VulkanCopyTarget::VulkanCopyTarget() = default;
++
++VulkanCopyTarget::~VulkanCopyTarget() {
++    if (state_ && state_->device != VK_NULL_HANDLE) {
++        destroyImage(state_->device, state_->target, state_->targetMemory);
++        destroyImage(state_->device, state_->source, state_->sourceMemory);
++    }
++    if (buffer_) AHardwareBuffer_release(buffer_);
++}
++
++}  // namespace pcwl
+diff --git a/native/android/vulkan_copy.h b/native/android/vulkan_copy.h
+new file mode 100644
+index 0000000..db2deba
+--- /dev/null
++++ b/native/android/vulkan_copy.h
+@@ -0,0 +1,39 @@
++// The GPU half of the fallback importer: the client's linear dma-buf is imported as a VkImage and
++// copied into an AHardwareBuffer this compositor allocates. gralloc owns that buffer, so
++// SurfaceFlinger and the gralloc accept it where they refuse a foreign handle; the price is one GPU
++// copy per client frame instead of none. core/vulkan_copy.cc decides which buffers take this path;
++// this file drives the driver. Compositor thread only, like every other android/ call.
++#pragma once
++
++#include <android/hardware_buffer.h>
++
++#include <memory>
++
++#include "core/vulkan_copy.h"
++
++namespace pcwl {
++
++class VulkanCopyTarget {
++public:
++    // Imports `plan` and allocates the Android buffer the copies land in; nullptr when the driver
++    // cannot take it, with the reason logged (a few times per compositor, not once per frame).
++    static std::unique_ptr<VulkanCopyTarget> create(const VulkanCopyPlan& plan);
++    ~VulkanCopyTarget();
++    VulkanCopyTarget(const VulkanCopyTarget&) = delete;
++    VulkanCopyTarget& operator=(const VulkanCopyTarget&) = delete;
++
++    // Copies the client's current contents into the Android buffer, after the client's GPU work on
++    // the dma-buf: `waitFence` is a sync_file the caller keeps (-1 when there is none). False when
++    // the frame is not copied (a fence that never signals, a driver failure): it must not be shown.
++    bool copy(int waitFence);
++
++    AHardwareBuffer* buffer() const { return buffer_; }
++
++private:
++    VulkanCopyTarget();
++    struct State;
++    AHardwareBuffer* buffer_ = nullptr;
++    std::unique_ptr<State> state_;
++};
++
++}  // namespace pcwl
+diff --git a/native/core/vulkan_copy.cc b/native/core/vulkan_copy.cc
+new file mode 100644
+index 0000000..b640147
+--- /dev/null
++++ b/native/core/vulkan_copy.cc
+@@ -0,0 +1,109 @@
++#include "core/vulkan_copy.h"
++
++#include "core/formats.h"
++
++namespace pcwl {
++namespace {
++
++std::optional<uint32_t> vkFormatOf(uint32_t drmFormat) {
++    switch (drmFormat) {
++        // The same bytes in memory; the alpha channel is padding and the layer is marked opaque
++        // (formats.h), so one VkFormat serves both.
++        case kDrmArgb8888:
++        case kDrmXrgb8888:
++            return kVkFormatB8g8r8a8Unorm;
++        case kDrmAbgr8888:
++        case kDrmXbgr8888:
++            return kVkFormatR8g8b8a8Unorm;
++        case kDrmRgb565:
++            return kVkFormatR5g6b5UnormPack16;
++        case kDrmAbgr2101010:
++        case kDrmXbgr2101010:
++            return kVkFormatA2b10g10r10UnormPack32;
++        case kDrmAbgr16161616f:
++            return kVkFormatR16g16b16a16Sfloat;
++        default:
++            // NV12 and P010 are the two-plane formats: a linear import of one dma-buf holding both
++            // planes needs the chroma plane at the offset Vulkan expects, which the client's buffer
++            // does not promise, and a second descriptor cannot be imported at all. Video keeps the
++            // copy path through wl_shm until a device proves otherwise.
++            return std::nullopt;
++    }
++}
++
++}  // namespace
++
++const char* vulkanCopyProblemName(VulkanCopyProblem problem) {
++    switch (problem) {
++        case VulkanCopyProblem::None:
++            return "none";
++        case VulkanCopyProblem::ZeroSize:
++            return "zero size";
++        case VulkanCopyProblem::BadFormat:
++            return "format not importable as a linear image";
++        case VulkanCopyProblem::BadPlanes:
++            return "not a single-plane buffer";
++        case VulkanCopyProblem::BadModifier:
++            return "tiled modifier";
++        case VulkanCopyProblem::BadOffset:
++            return "picture not at offset 0";
++        case VulkanCopyProblem::BadStride:
++            return "stride";
++        case VulkanCopyProblem::OutOfBounds:
++            return "rows past the dma-buf";
++    }
++    return "unknown";
++}
++
++std::optional<VulkanCopyPlan> planVulkanCopy(const DmabufBuffer& buffer, VulkanCopyProblem* why) {
++    VulkanCopyProblem ignored = VulkanCopyProblem::None;
++    if (why == nullptr) why = &ignored;
++    *why = VulkanCopyProblem::None;
++    if (buffer.width <= 0 || buffer.height <= 0) {
++        *why = VulkanCopyProblem::ZeroSize;
++        return std::nullopt;
++    }
++    auto info = findFormat(buffer.format);
++    auto format = vkFormatOf(buffer.format);
++    if (!info || !format) {
++        *why = VulkanCopyProblem::BadFormat;
++        return std::nullopt;
++    }
++    if (buffer.planes.size() != 1) {
++        *why = VulkanCopyProblem::BadPlanes;
++        return std::nullopt;
++    }
++    if (buffer.modifier != kModLinear && buffer.modifier != kModInvalid) {
++        *why = VulkanCopyProblem::BadModifier;
++        return std::nullopt;
++    }
++    const DmabufPlane& plane = buffer.planes[0];
++    if (plane.offset != 0) {
++        *why = VulkanCopyProblem::BadOffset;
++        return std::nullopt;
++    }
++    // A Vulkan image has no per-row source stride to import from: the row pitch the driver computes
++    // for the linear image must be the client's stride, so a stride that is not whole pixels or
++    // narrower than the picture cannot be described (the check against the driver's own pitch runs
++    // on the device, in android/vulkan_copy.cc).
++    uint64_t rowBytes = uint64_t(buffer.width) * info->bytesPerPixel;
++    if (plane.stride % info->bytesPerPixel != 0 || plane.stride < rowBytes) {
++        *why = VulkanCopyProblem::BadStride;
++        return std::nullopt;
++    }
++    if (uint64_t(plane.stride) * uint64_t(buffer.height) > plane.size) {
++        *why = VulkanCopyProblem::OutOfBounds;
++        return std::nullopt;
++    }
++    VulkanCopyPlan plan;
++    plan.fd = plane.fd;
++    plan.size = plane.size;
++    plan.width = buffer.width;
++    plan.height = buffer.height;
++    plan.stride = plane.stride;
++    plan.format = *format;
++    plan.halFormat = info->halFormat;
++    return plan;
++}
++
++}  // namespace pcwl
+diff --git a/native/core/vulkan_copy.h b/native/core/vulkan_copy.h
+new file mode 100644
+index 0000000..b61b46d
+--- /dev/null
++++ b/native/core/vulkan_copy.h
+@@ -0,0 +1,51 @@
++// Which client buffers the Vulkan fallback importer can take, and the VkFormat each DRM format
++// gets. A buffer the gralloc refuses as a foreign handle goes through this path instead: imported
++// as the linear image it is, then copied with the GPU into a buffer the compositor allocates.
++// The VkFormat values are numbers here because this file is built on the host, which has no Vulkan
++// header; native/android/vulkan_copy.cc asserts every one of them against vulkan_core.h.
++#pragma once
++
++#include <cstdint>
++#include <optional>
++
++#include "core/gralloc_handle.h"
++
++namespace pcwl {
++
++// VkFormat, from vulkan_core.h.
++constexpr uint32_t kVkFormatR5g6b5UnormPack16 = 4;
++constexpr uint32_t kVkFormatR8g8b8a8Unorm = 37;
++constexpr uint32_t kVkFormatB8g8r8a8Unorm = 44;
++constexpr uint32_t kVkFormatA2b10g10r10UnormPack32 = 64;
++constexpr uint32_t kVkFormatR16g16b16a16Sfloat = 97;
++
++enum class VulkanCopyProblem {
++    None,
++    ZeroSize,     // no width or height
++    BadFormat,    // not a format the compositor describes, or not single-plane RGB
++    BadPlanes,    // not exactly one plane
++    BadModifier,  // tiled: needs VK_EXT_image_drm_format_modifier, which the Adreno driver lacks
++    BadOffset,    // the picture does not start at the dma-buf's first byte
++    BadStride,    // a stride that is not whole pixels, or narrower than the picture
++    OutOfBounds,  // the rows do not fit the dma-buf
++};
++
++struct VulkanCopyPlan {
++    int fd = -1;
++    uint64_t size = 0;  // the dma-buf's bytes
++    int32_t width = 0;
++    int32_t height = 0;
++    uint32_t stride = 0;  // bytes per row, as the client states it
++    uint32_t format = 0;  // VkFormat of the import and of the copy
++    uint32_t halFormat = 0;  // AHardwareBuffer format of the buffer the copy lands in
++};
++
++// The plan for this buffer, or nothing with the reason in *why when it has one. A tiled or
++// multi-plane buffer is refused rather than shown wrong: without the modifier extension its layout
++// is the driver's, not the compositor's.
++std::optional<VulkanCopyPlan> planVulkanCopy(const DmabufBuffer& buffer, VulkanCopyProblem* why = nullptr);
++
++// The enum name, for the log line that explains a refused buffer.
++const char* vulkanCopyProblemName(VulkanCopyProblem problem);
++
++}  // namespace pcwl
+diff --git a/native/tests/test_vulkan_copy.cc b/native/tests/test_vulkan_copy.cc
+new file mode 100644
+index 0000000..5786824
+--- /dev/null
++++ b/native/tests/test_vulkan_copy.cc
+@@ -0,0 +1,147 @@
++#include "core/vulkan_copy.h"
++
++#include "core/formats.h"
++#include "tests/check.hh"
++
++#include <set>
++#include <string>
++
++namespace {
++
++pcwl::DmabufBuffer bufferOf(uint32_t format, int32_t width, int32_t height, uint32_t stride) {
++    pcwl::DmabufBuffer buffer{};
++    buffer.width = width;
++    buffer.height = height;
++    buffer.format = format;
++    buffer.modifier = pcwl::kModLinear;
++    buffer.planes.push_back({.fd = 7, .offset = 0, .stride = stride,
++                             .size = uint64_t(stride) * uint64_t(height), .inode = 42});
++    return buffer;
++}
++
++}  // namespace
++
++static void argbAndXrgbAreBgra() {
++    for (uint32_t format : {pcwl::kDrmArgb8888, pcwl::kDrmXrgb8888}) {
++        auto plan = pcwl::planVulkanCopy(bufferOf(format, 640, 480, 640 * 4));
++        CHECK(plan.has_value());
++        CHECK_EQ(plan->format, pcwl::kVkFormatB8g8r8a8Unorm);
++        CHECK_EQ(plan->halFormat, pcwl::kHalBgra8888);
++        CHECK_EQ(plan->width, 640);
++        CHECK_EQ(plan->height, 480);
++        CHECK_EQ(plan->stride, 2560u);
++        CHECK_EQ(plan->fd, 7);
++        CHECK_EQ(plan->size, uint64_t(2560) * 480);
++    }
++}
++
++static void abgrAndXbgrAreRgba() {
++    auto alpha = pcwl::planVulkanCopy(bufferOf(pcwl::kDrmAbgr8888, 64, 32, 64 * 4));
++    CHECK(alpha.has_value());
++    CHECK_EQ(alpha->format, pcwl::kVkFormatR8g8b8a8Unorm);
++    CHECK_EQ(alpha->halFormat, pcwl::kHalRgba8888);
++    auto opaque = pcwl::planVulkanCopy(bufferOf(pcwl::kDrmXbgr8888, 64, 32, 64 * 4));
++    CHECK(opaque.has_value());
++    CHECK_EQ(opaque->format, pcwl::kVkFormatR8g8b8a8Unorm);
++    CHECK_EQ(opaque->halFormat, pcwl::kHalRgbx8888);
++}
++
++static void theOtherRgbFormatsKeepTheirEncoding() {
++    auto fiveSixFive = pcwl::planVulkanCopy(bufferOf(pcwl::kDrmRgb565, 64, 32, 64 * 2));
++    CHECK(fiveSixFive.has_value());
++    CHECK_EQ(fiveSixFive->format, pcwl::kVkFormatR5g6b5UnormPack16);
++    CHECK_EQ(fiveSixFive->halFormat, pcwl::kHalRgb565);
++    auto tenBit = pcwl::planVulkanCopy(bufferOf(pcwl::kDrmAbgr2101010, 64, 32, 64 * 4));
++    CHECK(tenBit.has_value());
++    CHECK_EQ(tenBit->format, pcwl::kVkFormatA2b10g10r10UnormPack32);
++    CHECK_EQ(tenBit->halFormat, pcwl::kHalRgba1010102);
++    auto fp16 = pcwl::planVulkanCopy(bufferOf(pcwl::kDrmAbgr16161616f, 64, 32, 64 * 8));
++    CHECK(fp16.has_value());
++    CHECK_EQ(fp16->format, pcwl::kVkFormatR16g16b16a16Sfloat);
++    CHECK_EQ(fp16->halFormat, pcwl::kHalRgbaFp16);
++}
++
++static void aTiledBufferIsRefused() {
++    pcwl::DmabufBuffer buffer = bufferOf(pcwl::kDrmArgb8888, 64, 32, 64 * 4);
++    buffer.modifier = (uint64_t(0x02) << 56) | 0x5;  // AMD's linear-alongside tiled modifier
++    pcwl::VulkanCopyProblem why = pcwl::VulkanCopyProblem::None;
++    CHECK(!pcwl::planVulkanCopy(buffer, &why).has_value());
++    CHECK(why == pcwl::VulkanCopyProblem::BadModifier);
++}
++
++static void aSecondPlaneIsRefused() {
++    pcwl::DmabufBuffer buffer = bufferOf(pcwl::kDrmNv12, 64, 32, 64);
++    buffer.planes.push_back({.fd = 8, .offset = 0, .stride = 64, .size = 64 * 16, .inode = 43});
++    pcwl::VulkanCopyProblem why = pcwl::VulkanCopyProblem::None;
++    CHECK(!pcwl::planVulkanCopy(buffer, &why).has_value());
++    CHECK(why == pcwl::VulkanCopyProblem::BadFormat);
++}
++
++static void anUnknownFormatIsRefused() {
++    pcwl::VulkanCopyProblem why = pcwl::VulkanCopyProblem::None;
++    CHECK(!pcwl::planVulkanCopy(bufferOf(pcwl::fourcc('Z', 'Z', 'Z', 'Z'), 64, 32, 64 * 4), &why).has_value());
++    CHECK(why == pcwl::VulkanCopyProblem::BadFormat);
++}
++
++static void aPictureAwayFromTheStartIsRefused() {
++    pcwl::DmabufBuffer buffer = bufferOf(pcwl::kDrmArgb8888, 64, 32, 64 * 4);
++    buffer.planes[0].offset = 4096;
++    pcwl::VulkanCopyProblem why = pcwl::VulkanCopyProblem::None;
++    CHECK(!pcwl::planVulkanCopy(buffer, &why).has_value());
++    CHECK(why == pcwl::VulkanCopyProblem::BadOffset);
++}
++
++static void aStrideThatIsNotWholePixelsIsRefused() {
++    pcwl::VulkanCopyProblem why = pcwl::VulkanCopyProblem::None;
++    CHECK(!pcwl::planVulkanCopy(bufferOf(pcwl::kDrmArgb8888, 64, 32, 256 + 2), &why).has_value());
++    CHECK(why == pcwl::VulkanCopyProblem::BadStride);
++}
++
++static void aStrideNarrowerThanThePictureIsRefused() {
++    pcwl::VulkanCopyProblem why = pcwl::VulkanCopyProblem::None;
++    CHECK(!pcwl::planVulkanCopy(bufferOf(pcwl::kDrmArgb8888, 64, 32, 64 * 4 - 8), &why).has_value());
++    CHECK(why == pcwl::VulkanCopyProblem::BadStride);
++}
++
++static void rowsThatDoNotFitAreRefused() {
++    pcwl::DmabufBuffer buffer = bufferOf(pcwl::kDrmArgb8888, 64, 32, 64 * 4);
++    buffer.planes[0].size = uint64_t(64) * 4 * 31;
++    pcwl::VulkanCopyProblem why = pcwl::VulkanCopyProblem::None;
++    CHECK(!pcwl::planVulkanCopy(buffer, &why).has_value());
++    CHECK(why == pcwl::VulkanCopyProblem::OutOfBounds);
++}
++
++static void anEmptyBufferIsRefused() {
++    pcwl::VulkanCopyProblem why = pcwl::VulkanCopyProblem::None;
++    CHECK(!pcwl::planVulkanCopy(bufferOf(pcwl::kDrmArgb8888, 0, 32, 256), &why).has_value());
++    CHECK(why == pcwl::VulkanCopyProblem::ZeroSize);
++}
++
++static void everyProblemNamesItself() {
++    std::set<std::string> names;
++    for (pcwl::VulkanCopyProblem problem :
++         {pcwl::VulkanCopyProblem::None, pcwl::VulkanCopyProblem::ZeroSize,
++          pcwl::VulkanCopyProblem::BadFormat, pcwl::VulkanCopyProblem::BadPlanes,
++          pcwl::VulkanCopyProblem::BadModifier, pcwl::VulkanCopyProblem::BadOffset,
++          pcwl::VulkanCopyProblem::BadStride, pcwl::VulkanCopyProblem::OutOfBounds}) {
++        const char* name = pcwl::vulkanCopyProblemName(problem);
++        CHECK(name != nullptr);
++        CHECK(names.insert(name).second);
++    }
++}
++
++int main() {
++    RUN(argbAndXrgbAreBgra);
++    RUN(abgrAndXbgrAreRgba);
++    RUN(theOtherRgbFormatsKeepTheirEncoding);
++    RUN(aTiledBufferIsRefused);
++    RUN(aSecondPlaneIsRefused);
++    RUN(anUnknownFormatIsRefused);
++    RUN(aPictureAwayFromTheStartIsRefused);
++    RUN(aStrideThatIsNotWholePixelsIsRefused);
++    RUN(aStrideNarrowerThanThePictureIsRefused);
++    RUN(rowsThatDoNotFitAreRefused);
++    RUN(anEmptyBufferIsRefused);
++    RUN(everyProblemNamesItself);
++    return CHECK_DONE();
++}

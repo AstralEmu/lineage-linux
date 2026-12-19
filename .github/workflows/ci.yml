@@ -1,0 +1,62 @@
+name: ci
+
+# The base of the project: the patch sets of this repository, the local manifest
+# generated from the contract, and the tools that apply them. The unit job runs
+# without the network; the pins job fetches the three pinned upstreams and proves
+# that every committed patch still applies to the commit it was written against.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: unit tests (no network)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: python unit tests
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: the container kernel fragment
+        run: |
+          python3 tools/kernel_config.py check
+          bash tests/kernel/test.sh
+
+  pins:
+    name: patch sets and local manifest against the pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: the patch set layout
+        run: python3 tools/patchset.py check
+      - name: the contract against the pinned upstreams
+        run: python3 tools/check_contract.py upstream --cache "$RUNNER_TEMP/contract-pins"
+      - name: the committed patches apply to their pins, and come off again
+        run: |
+          set -eu
+          python3 tools/patchset.py apply --cache "$RUNNER_TEMP/work"
+          python3 tools/patchset.py status --cache "$RUNNER_TEMP/work"
+          python3 tools/patchset.py restore --cache "$RUNNER_TEMP/work"
+      - name: the local manifest matches the contract
+        run: python3 tools/local_manifest.py --check
+      - name: one launcher icon and task per Linux app (L11)
+        run: L11_CACHE="$RUNNER_TEMP/l11-pins" bash tests/l11/test.sh
+      - name: the Adreno importer of the compositor (L14)
+        run: bash tests/l14/test.sh
+      - name: the host tools of the input suite (wayland headers, C compiler)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libwayland-bin libxkbcommon-dev
+      - name: touch, keyboard, gamepad and the second screen reach the container (L9)
+        run: L9_CACHE="$RUNNER_TEMP/l9-pins" bash tests/l9/test.sh
