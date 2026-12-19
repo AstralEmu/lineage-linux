@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 name: build
-# ROM build of the Linux stack of this repository on the self-hosted runner that
-# holds the synced LineageOS tree: tools/integrate.py installs the local manifest
-# of the chosen sources and the integration into the tree, the build container
-# builds it, then verify and check-output read the tree and the built product.
+# ROM build of the Linux stack of this repository on the self-hosted runner: the
+# first run syncs a LineageOS tree for this repository (tools/local_manifest.py
+# writes the local manifest of the chosen sources, manifests/device.xml the
+# device projects), then tools/integrate.py installs the integration into the
+# tree, the build container builds it, then verify and check-output read the
+# tree and the built product.
 # The console flash stays out of CI: integrate.py flash runs on the host where
 # the device is attached.
 # Never add pull_request here: the build job runs on a self-hosted runner, where
@@ -12,10 +14,15 @@ on:
   workflow_dispatch:
     inputs:
       device:
-        description: Device codename; empty takes the one AndroidProducts.mk declares in the tree
+        description: Device codename; empty takes the one the local manifests of the tree declare
         required: false
         type: string
         default: ''
+      branch:
+        description: LineageOS branch of the tree (repo init)
+        required: false
+        type: string
+        default: lineage-24.0
       variant:
         description: Build variant
         required: false
@@ -56,6 +63,7 @@ jobs:
       ASTRALOID_HOME: ${{ vars.ASTRALOID_HOME }}
       ASTRALOID_REQUIRE_PERSISTENT_HOME: "1"
       ASTRALOID_DEVICE: ${{ inputs.device }}
+      ASTRALOID_BRANCH: ${{ inputs.branch }}
       ASTRALOID_VARIANT: ${{ inputs.variant }}
       # The sources of the Linux build; Launcher3 stays out (its fork is L11/L13 work).
       LINUX_SOURCES: PcWayland PcTerminal zstd
@@ -65,11 +73,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Resolve ASTRALOID_HOME and the device of the tree
+      - name: Resolve the home directory of the tree
         run: |
           set -euo pipefail
           if [ -z "${ASTRALOID_HOME:-}" ]; then
-              home=$(dirname "$RUNNER_WORKSPACE")/astraloid
+              # The tree of this repository lives next to the runner's workspace, apart
+              # from any other ROM built on the same runner.
+              home=$(dirname "$RUNNER_WORKSPACE")/lineage-linux
               echo "ASTRALOID_HOME=$home" >> "$GITHUB_ENV"
               ASTRALOID_HOME=$home
           fi
@@ -77,14 +87,68 @@ jobs:
               /*) ;;
               *) echo "::error::ASTRALOID_HOME must be an absolute path: $ASTRALOID_HOME"; exit 1 ;;
           esac
-          tree="$ASTRALOID_HOME/tree"
-          [ -d "$tree/.repo" ] || { echo "::error::$tree is not a synced LineageOS tree"; exit 1; }
-          if [ -z "${ASTRALOID_DEVICE:-}" ]; then
-              mapfile -t products < <(find "$tree/device" -name AndroidProducts.mk -type f)
-              [ "${#products[@]}" -eq 1 ] \
-                  || { echo "::error::expected one AndroidProducts.mk under $tree/device, found ${#products[@]}"; exit 1; }
-              echo "ASTRALOID_DEVICE=$(basename "$(dirname "${products[0]}")")" >> "$GITHUB_ENV"
+          mkdir -p "$ASTRALOID_HOME"
+          df -h "$ASTRALOID_HOME"
+      - name: Sync the LineageOS tree when missing
+        run: |
+          set -euo pipefail
+          home="${ASTRALOID_HOME:?ASTRALOID_HOME is not set}"
+          tree="$home/tree"
+          if [ -d "$tree/.repo" ]; then
+              exit 0
           fi
+          mkdir -p "$tree"
+          engine=${CONTAINER_ENGINE:-podman}
+          image=${ASTRALOID_BUILD_IMAGE:-localhost/astraloid-build:latest}
+          args=(--rm --init --name "$BUILD_CONTAINER-sync")
+          if [[ $("$engine" --version) == podman* ]]; then
+              args+=(--userns=keep-id --http-proxy=false)
+          fi
+          args+=(--security-opt label=disable
+              -v "$GITHUB_WORKSPACE:/repo:ro" -v "$tree:/tree"
+              -e ASTRALOID_BRANCH="${ASTRALOID_BRANCH:?ASTRALOID_BRANCH is not set}"
+              -e LINUX_SOURCES="$LINUX_SOURCES")
+          "$engine" run -i "${args[@]}" "$image" bash -l -s <<'SCRIPT'
+          set -eo pipefail
+          cd /tree
+          git config --global user.name lineage-linux-build
+          git config --global user.email build@localhost
+          git config --global color.ui false
+          git lfs install --skip-repo >/dev/null
+          if [ ! -d .repo/manifests ]; then
+              repo init -u https://github.com/LineageOS/android.git -b "$ASTRALOID_BRANCH" \
+                  --git-lfs --depth=1 --no-clone-bundle
+          fi
+          mkdir -p .repo/local_manifests
+          cp /repo/manifests/device.xml .repo/local_manifests/device.xml
+          sources=($LINUX_SOURCES)
+          source_args=()
+          for name in "${sources[@]}"; do source_args+=(--source "$name"); done
+          python3 /repo/tools/local_manifest.py "${source_args[@]}" \
+              --output .repo/local_manifests/linux.xml
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --fail-fast \
+              --retry-fetches=3 --force-sync -j4
+          SCRIPT
+      - name: Resolve the device of the tree
+        run: |
+          set -euo pipefail
+          if [ -n "${ASTRALOID_DEVICE:-}" ]; then
+              exit 0
+          fi
+          tree="$ASTRALOID_HOME/tree"
+          cands=()
+          shopt -s nullglob
+          for m in "$tree"/.repo/local_manifests/*.xml; do
+              while IFS= read -r p; do
+                  if [ -f "$tree/$p/AndroidProducts.mk" ]; then cands+=("$p"); fi
+              done < <(sed -n 's/.*path="\(device\/[^"]*\)".*/\1/p' "$m")
+          done
+          mapfile -t cands < <(printf '%s\n' "${cands[@]}" | sed '/^$/d' | sort -u)
+          if [ "${#cands[@]}" -ne 1 ]; then
+              echo "::error::expected one device project with AndroidProducts.mk in $tree/.repo/local_manifests, found ${#cands[@]}: ${cands[*]:-none}; pass the device input"
+              exit 1
+          fi
+          echo "ASTRALOID_DEVICE=$(basename "${cands[0]}")" >> "$GITHUB_ENV"
       - name: Check the runner environment
         run: |
           set -euo pipefail
