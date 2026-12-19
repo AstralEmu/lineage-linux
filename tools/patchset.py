@@ -27,9 +27,11 @@ Exit status: 0 success, 1 a check failed, 2 the contract or the layout is unusab
 """
 
 import argparse
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import projects
@@ -218,24 +220,80 @@ def apply_set(dest, files):
     return len(applied)
 
 
+def combined_patch(files):
+    """One temporary patch file holding the patches in apply order.
+
+    A set is an ordered chain: a later patch may edit the lines an earlier one
+    wrote (0004 of PcWayland changes the README paragraph 0003 added). git apply
+    checks a single patch file with cumulative hunks; given several files it
+    checks each against the same pre-image, so a dependent patch fails alone.
+    The caller removes the file.
+    """
+    fd, name = tempfile.mkstemp(prefix="patchset-", suffix=".patch")
+    with os.fdopen(fd, "wb") as handle:
+        for patch in files:
+            handle.write(patch.read_bytes())
+    return Path(name)
+
+
+def whole_set(dest, files):
+    """State of the ordered set as a whole: applied, off or moved."""
+    combined = combined_patch(files)
+    try:
+        if git("apply", "-R", "--check", str(combined), cwd=str(dest))[0] == 0:
+            return "applied"
+        if git("apply", "--check", str(combined), cwd=str(dest))[0] == 0:
+            return "off"
+    finally:
+        combined.unlink()
+    return "moved"
+
+
+def set_state(dest, files):
+    """("applied" | "off" | "partial", count of patches applied) for integrate."""
+    state = whole_set(dest, files)
+    if state in ("applied", "off"):
+        return state, len(files) if state == "applied" else 0
+    applied = sum(
+        1
+        for patch in files
+        if git("apply", "-R", "--check", str(patch), cwd=str(dest))[0] == 0
+    )
+    return "partial", applied
+
+
 def restore_set(dest, files):
     """Take the patches off in reverse order; return (restored, already off)."""
     restored, already = 0, 0
-    for patch in reversed(files):
-        if git("apply", "-R", "--check", str(patch), cwd=str(dest))[0] == 0:
+    state = whole_set(dest, files)
+    if state == "applied":
+        for patch in reversed(files):
             code, _, err = git("apply", "-R", str(patch), cwd=str(dest))
             if code != 0:
                 raise CheckError(
                     f"{patch.name}: git apply -R failed in {dest}: {err.strip()}"
                 )
             restored += 1
-        elif git("apply", "--check", str(patch), cwd=str(dest))[0] == 0:
-            already += 1
-        else:
-            raise CheckError(
-                f"{patch.name}: {dest} holds neither side of this patch: "
-                "the checkout moved or something else changed it"
-            )
+    elif state == "off":
+        already = len(files)
+    else:
+        # A partly applied set (an apply killed midway) or a moved checkout:
+        # each patch must match one of its sides on its own.
+        for patch in reversed(files):
+            if git("apply", "-R", "--check", str(patch), cwd=str(dest))[0] == 0:
+                code, _, err = git("apply", "-R", str(patch), cwd=str(dest))
+                if code != 0:
+                    raise CheckError(
+                        f"{patch.name}: git apply -R failed in {dest}: {err.strip()}"
+                    )
+                restored += 1
+            elif git("apply", "--check", str(patch), cwd=str(dest))[0] == 0:
+                already += 1
+            else:
+                raise CheckError(
+                    f"{patch.name}: {dest} holds neither side of this patch: "
+                    "the checkout moved or something else changed it"
+                )
     lines = git("status", "--porcelain", cwd=str(dest))[1].strip().splitlines()
     if lines:
         more = f" (and {len(lines) - 1} more)" if len(lines) > 1 else ""
@@ -244,6 +302,11 @@ def restore_set(dest, files):
 
 
 def status_set(dest, files):
+    state = whole_set(dest, files)
+    if state == "applied":
+        return [(patch.name, "applied") for patch in files]
+    if state == "off":
+        return [(patch.name, "not applied") for patch in files]
     states = []
     for patch in files:
         if git("apply", "-R", "--check", str(patch), cwd=str(dest))[0] == 0:
