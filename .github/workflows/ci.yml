@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -27,6 +27,10 @@ jobs:
           persist-credentials: false
       - name: python unit tests
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: the container kernel fragment
+        run: |
+          python3 tools/kernel_config.py check
+          bash tests/kernel/test.sh
 
   pins:
     name: patch sets and local manifest against the pins
@@ -50,3 +54,7 @@ jobs:
         run: python3 tools/local_manifest.py --check
       - name: the Adreno importer of the compositor (L14)
         run: bash tests/l14/test.sh
+      - name: the host tools of the input suite (wayland headers, C compiler)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libwayland-bin libxkbcommon-dev
+      - name: touch, keyboard, gamepad and the second screen reach the container (L9)
+        run: L9_CACHE="$RUNNER_TEMP/l9-pins" bash tests/l9/test.sh
