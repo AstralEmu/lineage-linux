@@ -1,0 +1,10 @@
+# Host test environment of the L9 input paths: the pinned compositor's native tests need
+# wayland-scanner, libwayland-server/-client and libxkbcommon, and the pinned daemon's hostdev test
+# needs a C compiler. (The launch-display test needs the tree's Kotlin, which no distribution
+# package provides; tests/l9/test.sh says so when ANDROID_BUILD_TOP is not a synced tree.)
+ARG IMAGE=docker.io/library/debian:stable-slim
+FROM ${IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential pkg-config libwayland-dev libwayland-bin libxkbcommon-dev \
+    git python3 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
