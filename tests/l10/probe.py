@@ -124,10 +124,15 @@ class Session:
         self.processes = []
 
     def start(self, argv, log, env):
-        stream = open(os.path.join(self.work, log), "wb")
-        process = subprocess.Popen(argv, env=env, stdout=stream, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
-        self.processes.append((process, stream))
+        # The descriptor lives in the child once Popen has forked: closed here right after.
+        descriptor = os.open(os.path.join(self.work, log),
+                             os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        try:
+            process = subprocess.Popen(argv, env=env, stdout=descriptor,
+                                       stderr=subprocess.STDOUT, start_new_session=True)
+        finally:
+            os.close(descriptor)
+        self.processes.append(process)
         return process
 
     def up(self):
@@ -155,7 +160,7 @@ class Session:
             fail("pipewire-pulse did not come up")
 
     def down(self):
-        for process, stream in self.processes:
+        for process in self.processes:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
             except OSError:
@@ -164,11 +169,10 @@ class Session:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
-            stream.close()
 
     def run(self, argv, timeout=20):
-        return subprocess.run(argv, env=self.env, capture_output=True, text=True,
-                              timeout=timeout)
+        return subprocess.run(argv, check=False, env=self.env, capture_output=True,
+                              text=True, timeout=timeout)
 
 
 def default_of(session, which):
@@ -229,21 +233,22 @@ def check_sink(session, args, work):
     if answer.returncode != 0:
         fail("paplay could not play into the default sink: " + answer.stderr.strip()[:200])
     data = b"".join(chunks)
-    interleaved = struct.unpack("<%dh" % (len(data) // 2), data[:len(data) // 2 * 2])
+    count = len(data) // 2
+    interleaved = struct.unpack(f"<{count}h", data[:count * 2])
     channels = int(args.channels)
     # One channel: the interleaved stream runs at channels times the sample rate.
     samples = interleaved[::channels]
     if not samples:
         fail("no PCM reached " + pipe)
     if len(samples) < frames * 9 // 10:
-        fail("%s carried %d frames, the tone was %d" % (pipe, len(samples), frames))
+        fail(f"{pipe} carried {len(samples)} frames, the tone was {frames}")
     amplitude = max(abs(value) for value in samples)
     if amplitude < 1000:
-        fail("%s is silent (peak %d)" % (pipe, amplitude))
+        fail(f"{pipe} is silent (peak {amplitude})")
     found = peak_hz(samples, rate, 200, 800)
     if abs(found - tone_hz) > 8:
-        fail("%s carries a tone at %.0f Hz, not %d" % (pipe, found, tone_hz))
-    print("sink: %d frames, %.0f Hz, peak %d" % (len(samples), found, amplitude))
+        fail(f"{pipe} carries a tone at {found:.0f} Hz, not {tone_hz}")
+    print(f"sink: {len(samples)} frames, {found:.0f} Hz, peak {amplitude}")
 
 
 def check_source(session, args, work):
@@ -278,15 +283,15 @@ def check_source(session, args, work):
         recorder.wait(timeout=5)
         reader.join(timeout=5)
         os.close(descriptor)
-    samples = struct.unpack("<%dh" % (sum(len(c) for c in captured) // 2),
-                             b"".join(captured)[:sum(len(c) for c in captured) // 2 * 2])
+    count = sum(len(chunk) for chunk in captured) // 2
+    samples = struct.unpack(f"<{count}h", b"".join(captured)[:count * 2])
     amplitude = max((abs(value) for value in samples), default=0)
     if amplitude < 500:
-        fail("nothing audible was recorded from " + args.source + " (peak %d)" % amplitude)
+        fail(f"nothing audible was recorded from {args.source} (peak {amplitude})")
     found = peak_hz(samples, rate, 200, 800)
     if abs(found - mic_hz) > 8:
-        fail("the microphone carries a tone at %.0f Hz, not %d" % (found, mic_hz))
-    print("source: %d frames, %.0f Hz, peak %d" % (len(samples), found, amplitude))
+        fail(f"the microphone carries a tone at {found:.0f} Hz, not {mic_hz}")
+    print(f"source: {len(samples)} frames, {found:.0f} Hz, peak {amplitude}")
 
 def main():
     parser = argparse.ArgumentParser(description="container sound through the pipes")
