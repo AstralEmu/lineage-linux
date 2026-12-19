@@ -156,3 +156,7 @@ def main(argv=None):
         print(f"FAIL {failure}", file=sys.stderr)
     print(f"{args.mode}: {count} checks, {len(failures)} failures")
     return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

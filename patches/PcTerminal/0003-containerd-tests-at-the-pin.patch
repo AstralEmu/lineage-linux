@@ -1,0 +1,121 @@
+diff --git a/containerd/tests/test_runtime.c b/containerd/tests/test_runtime.c
+index 57507b9..32ffb99 100644
+--- a/containerd/tests/test_runtime.c
++++ b/containerd/tests/test_runtime.c
+@@ -16,34 +16,37 @@ static void builds_the_environment_with_overrides(void)
+ {
+ 	struct exec_env e;
+ 	struct env_input in = { "mateus", 1000, "/home/mateus", "/bin/bash", 1, NULL, 0, NULL };
+-	const char *keys[] = { "LANG", "GDK_BACKEND" }, *values[] = { "pt_BR.UTF-8", "wayland" };
++	const char *keys[] = { "LANG", "DISPLAY" }, *values[] = { "pt_BR.UTF-8", ":2" };
+ 	CHECK(!build_exec_env(&e, &in, keys, values, 2));
+-	CHECK(e.count == 22);
++	/* The 22 defaults of runtime.c, the request's two and TERM for a pty. */
++	CHECK(e.count == 23);
+ 	/* The X11 bundle last: a distro's own programs always come first. */
+ 	CHECK_STR(e.vars[0], "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/run/pc-x11/bin");
+ 	CHECK_STR(e.vars[1], "HOME=/home/mateus");
+ 	CHECK_STR(e.vars[5], "LANG=pt_BR.UTF-8");
+ 	CHECK_STR(e.vars[6], "XDG_RUNTIME_DIR=/run/user/1000");
++	CHECK_STR(e.vars[10], "DISPLAY=:2"); /* the request's value wins over the default :0 */
+ 	CHECK_STR(e.vars[14], "FLATPAK_USER_DIR=/var/lib/flatpak-user");
+ 	CHECK_STR(e.vars[15], "BROWSER=/run/pc-x11/bin/xdg-open");
+ 	CHECK_STR(e.vars[16], "XDG_CURRENT_DESKTOP=CapivaOS");
+ 	CHECK_STR(e.vars[17], "XDG_DATA_DIRS=/usr/local/share:/usr/share:/var/lib/flatpak-user/exports/share:"
+ 			      "/var/lib/flatpak/exports/share:/run/pc-x11/share");
+-	CHECK_STR(e.vars[18], "XCURSOR_SIZE=24");
+-	CHECK_STR(e.vars[19], "QT_QPA_PLATFORMTHEME=gtk3");
+-	CHECK_STR(e.vars[20], "TERM=xterm-256color");
+-	CHECK_STR(e.vars[21], "GDK_BACKEND=wayland");
+-	CHECK(e.vars[22] == NULL);
++	CHECK_STR(e.vars[18], "XDG_DESKTOP_PORTAL_DIR=/run/pc-x11/share/xdg-desktop-portal/portals");
++	CHECK_STR(e.vars[19], "PC_STORAGE=/home/mateus");
++	CHECK_STR(e.vars[20], "XCURSOR_SIZE=24");
++	CHECK_STR(e.vars[21], "QT_QPA_PLATFORMTHEME=gtk3");
++	CHECK_STR(e.vars[22], "TERM=xterm-256color");
++	CHECK(e.vars[23] == NULL);
+ 	const char *bad[] = { "A=B" }, *v[] = { "x" };
+ 	CHECK(build_exec_env(&e, &in, bad, v, 1)); /* '=' in a name */
+ 	in.use_pty = 0;
+-	CHECK(!build_exec_env(&e, &in, NULL, NULL, 0) && e.count == 20);
++	CHECK(!build_exec_env(&e, &in, NULL, NULL, 0) && e.count == 22);
+ 	CHECK_STR(e.vars[5], "LANG=C.UTF-8");
+ 	in.lang = "pt_BR.UTF-8"; /* Android's language, when the container has it */
+ 	in.cursor_size = 48;
+ 	CHECK(!build_exec_env(&e, &in, NULL, NULL, 0));
+ 	CHECK_STR(e.vars[5], "LANG=pt_BR.UTF-8");
+-	CHECK_STR(e.vars[18], "XCURSOR_SIZE=48");
++	CHECK_STR(e.vars[20], "XCURSOR_SIZE=48");
+ }
+ 
+ /* Qt and GTK pick Wayland, X11 programs find xwayland-satellite, and the session's bus and sound. */
+@@ -65,7 +68,7 @@ static void points_programs_at_the_session(void)
+ 	CHECK_STR(e.vars[9], "QT_QPA_PLATFORM=xcb"); /* the request's values win */
+ 	CHECK_STR(e.vars[10], "DISPLAY=:1");
+ 	CHECK_STR(e.vars[11], "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus");
+-	CHECK(e.count == 20);
++	CHECK(e.count == 22);
+ }
+ 
+ int main(void)
+diff --git a/containerd/tests/test_server.c b/containerd/tests/test_server.c
+index 9533f67..8315c96 100644
+--- a/containerd/tests/test_server.c
++++ b/containerd/tests/test_server.c
+@@ -64,6 +64,18 @@ static int open_tarball(void)
+ 	return open(path, O_RDONLY | O_CLOEXEC);
+ }
+ 
++/* The text of a file under the fake root; "" when it is missing. */
++static const char *fake_text(const char *rel)
++{
++	static char text[512];
++	FILE *f = fopen(fake_path(rel), "r");
++	size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
++	if (f)
++		fclose(f);
++	text[n] = 0;
++	return text;
++}
++
+ static void creates_a_container_from_a_tar_fd(void)
+ {
+ 	CHECK_STR(ask(USER10, "{\"id\":1,\"cmd\":\"list\"}"), "{\"id\":1,\"ok\":true,\"containers\":[]}\n");
+@@ -150,7 +162,9 @@ static void starts_once_and_stops(void)
+ 	CHECK(is_wayland_dir_ready(10));
+ 	CHECK(ask(USER10, "{\"id\":12,\"cmd\":\"start\",\"name\":\"debian\"}") && fake.starts == 1);
+ 	CHECK(strstr(ask(USER10, "{\"id\":13,\"cmd\":\"list\"}"), "\"state\":\"running\""));
+-	CHECK(strstr(ask(USER10, "{\"id\":14,\"cmd\":\"start\",\"name\":\"debian\",\"dns\":[\"x\"]}"), "\"ok\":true")); /* running: dns unused */
++	/* Running: the list is still read, and its name servers replace the file. */
++	CHECK(strstr(ask(USER10, "{\"id\":14,\"cmd\":\"start\",\"name\":\"debian\",\"dns\":[\"192.168.0.2\"]}"), "\"ok\":true"));
++	CHECK_STR(fake_text("linux/10/debian/rootfs/etc/resolv.conf"), "nameserver 192.168.0.2\n");
+ 	CHECK_STR(ask(USER10, "{\"id\":15,\"cmd\":\"stop\",\"name\":\"debian\"}"), "{\"id\":15,\"ok\":true,\"state\":\"stopped\"}\n");
+ 	CHECK(fake.last_signal == SIGTERM);
+ 	CHECK(strstr(ask(USER10, "{\"id\":16,\"cmd\":\"list\"}"), "\"state\":\"stopped\""));
+diff --git a/containerd/tests/test_session.c b/containerd/tests/test_session.c
+index 896dec6..eb4e143 100644
+--- a/containerd/tests/test_session.c
++++ b/containerd/tests/test_session.c
+@@ -49,7 +49,8 @@ static const char *const BUNDLE_PROGRAMS[] = { "dbus-daemon", "xwayland-satellit
+ static int start(void)
+ {
+ 	int root = open(rootfs, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+-	struct session_target t = { &fake_env, &fake_ops, root, cgroup_dir, INIT_PID, ID_BASE, ENVP, "/home/mateus", "debian", NULL };
++	struct session_target t = { &fake_env, &fake_ops, root, cgroup_dir, INIT_PID, ID_BASE, ENVP, "/home/mateus", "debian", NULL,
++				    NULL };
+ 	int started = start_session(&t);
+ 	close(root);
+ 	return started;
+diff --git a/containerd/tests/test_store.c b/containerd/tests/test_store.c
+index 583326f..602cf4f 100644
+--- a/containerd/tests/test_store.c
++++ b/containerd/tests/test_store.c
+@@ -35,7 +35,7 @@ static void config_round_trip(void)
+ 	fclose(f);
+ 	text[n] = 0;
+ 	CHECK_STR(text, "{\"version\":1,\"distro\":\"debian\",\"release\":\"trixie\",\"created\":1764072000,\"user\":\"mateus\","
+-			"\"uid_map\":{\"inside\":0,\"outside\":2148500000,\"count\":65536}}\n");
++			"\"own_home\":false,\"uid_map\":{\"inside\":0,\"outside\":2148500000,\"count\":65536}}\n");
+ 	CHECK(!read_container_config(path, &back));
+ 	CHECK_STR(back.distro, "debian");
+ 	CHECK_STR(back.release, "trixie");

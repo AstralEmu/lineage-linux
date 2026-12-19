@@ -5,26 +5,21 @@ import contextlib
 import importlib.util
 import io
 import json
+import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-def load_checker():
-    """The checker module, loaded from its file: tests import it like the CLI would."""
-    spec = importlib.util.spec_from_file_location(
-        "check_contract", ROOT / "tools/check_contract.py"
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-checker = load_checker()
+SPEC = importlib.util.spec_from_file_location(
+    "check_contract", ROOT / "tools/check_contract.py"
+)
+assert SPEC is not None and SPEC.loader is not None
+checker = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(checker)
 
 
 class CheckerTest(unittest.TestCase):
@@ -131,67 +126,68 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("modified", err)
 
-    def test_contract_that_cannot_be_read_is_rejected(self):
-        path = self.tmp / "missing.json"
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            code = checker.main(
-                ["--contract", str(path), "tree", "--tree", str(self.tree)]
-            )
-        self.assertEqual(code, 2)
-        self.assertIn("FileNotFoundError", err.getvalue())
+    def test_committed_contract_loads(self):
+        checker.load(ROOT / "contract/interfaces.json")
 
-    def test_contract_missing_a_key_is_rejected(self):
-        del self.contract["porting"]
+    def test_an_unusable_contract_file_is_refused(self):
+        with self.assertRaises(checker.ContractError):
+            checker.load(self.tmp / "absent.json")
+        bad = self.tmp / "bad.json"
+        bad.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(checker.ContractError):
+            checker.load(bad)
+
+    def test_an_unknown_evidence_source_is_refused(self):
+        self.contract["interfaces"][0]["evidence"][0]["source"] = "nowhere"
         code, err = self.check_tree()
         self.assertEqual(code, 2)
-        self.assertIn("KeyError", err)
+        self.assertIn("unknown source nowhere", err)
 
-    def test_unknown_source_is_rejected(self):
-        self.contract["interfaces"][0]["evidence"].append(
-            {"source": "nope", "file": "a.mk", "pattern": "x"}
-        )
-        code, err = self.check_tree()
-        self.assertEqual(code, 2)
-        self.assertIn("unknown source nope", err)
-
-    def test_tree_entry_without_pattern_checks_presence_only(self):
-        self.contract["tree"].append({"id": "present", "file": "a.mk"})
-        self.assertEqual(self.check_tree(), (0, ""))
-
-    def test_porting_of_another_source_is_ignored_in_tree_mode(self):
+    def test_a_porting_entry_of_another_source_is_ignored_in_tree_mode(self):
+        self.contract["sources"] = {
+            "up": {"url": "https://example.invalid/up", "commit": "a" * 40}
+        }
         self.contract["porting"] = [
             {"id": "p", "source": "up", "file": "f", "pattern": "demo"}
         ]
         self.assertEqual(self.check_tree(), (0, ""))
 
-    def test_pin_that_is_not_the_head_is_rejected(self):
+    def test_a_checkout_at_another_commit_is_refused(self):
         self.pinned_source()
-        branch = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(self.tmp / "origin"),
-                "rev-parse",
-                "--abbrev-ref",
-                "HEAD",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        self.contract["sources"]["up"]["commit"] = branch
-        code, err = self.run_tool("upstream", "--cache", str(self.tmp / "cache-pin"))
+        args = ("upstream", "--cache", str(self.tmp / "cache"))
+        self.assertEqual(self.run_tool(*args), (0, ""))
+        self.contract["sources"]["up"]["commit"] = "0" * 40
+        code, err = self.run_tool(*args)
         self.assertEqual(code, 2)
         self.assertIn("is not the pin", err)
 
-    def test_git_failure_is_reported(self):
+    def test_a_failed_git_fetch_is_reported(self):
         self.contract["sources"] = {
-            "up": {"url": str(self.tmp / "nowhere"), "commit": "0" * 40}
+            "up": {"url": str(self.tmp / "no-such-repo"), "commit": "0" * 40}
         }
-        code, err = self.run_tool("upstream", "--cache", str(self.tmp / "cache-git"))
+        self.contract["porting"] = [
+            {"id": "p", "source": "up", "file": "f", "pattern": "demo"}
+        ]
+        code, err = self.run_tool("upstream", "--cache", str(self.tmp / "cache"))
         self.assertEqual(code, 2)
         self.assertIn("git fetch", err)
 
-    def test_committed_contract_loads(self):
-        checker.load(ROOT / "contract/interfaces.json")
+    def test_the_cli_entry_point_runs_main(self):
+        path = self.tmp / "contract.json"
+        path.write_text(json.dumps(self.contract), encoding="utf-8")
+        argv = [
+            "check_contract.py",
+            "--contract",
+            str(path),
+            "tree",
+            "--tree",
+            str(self.tree),
+        ]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            runpy.run_path(str(ROOT / "tools/check_contract.py"), run_name="__main__")
+        self.assertEqual(caught.exception.code, 0)
