@@ -78,16 +78,19 @@ build() {
 	mkdir -p "$root/fex"
 	cp -a "$builddir" "$root/fex/src"
 	# Upstream SteamRT4 CI: install the toolchain pieces the SDK image does not
-	# ship, then configure and build exactly as .gitlab-ci.yml does.
+	# ship, then configure and build exactly as .gitlab-ci.yml does. The sysroot's
+	# cc is GCC (Debian's default) and FEX refuses GCC, so the CI job's CC/CXX
+	# variables select clang here; env -i drops anything inherited.
 	sudo chroot "$root" env -i \
 		HOME=/root \
 		PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+		CC=clang CXX=clang++ \
 		DEBIAN_FRONTEND=noninteractive \
 		FEX_VERSION="FEX-$pkgver" FEX_COMMIT="$_fecommit" \
 		/bin/bash -c 'set -eu
 		cd /fex/src
 		apt-get update
-		apt-get install -y --no-install-recommends lld clang-tools libclang-dev llvm-dev \
+		apt-get install -y --no-install-recommends clang lld clang-tools libclang-dev llvm-dev \
 			libstdc++-14-dev-i386-cross libgcc-14-dev-i386-cross \
 			libstdc++-14-dev-amd64-cross libgcc-14-dev-amd64-cross
 		cmake -S /fex/src -B /fex/build -G Ninja \

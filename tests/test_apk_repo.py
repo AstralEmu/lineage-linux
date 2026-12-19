@@ -661,6 +661,66 @@ class RecipeTest(unittest.TestCase):
                 self.assertEqual(target, str(packaged), name)
                 self.assertTrue(link.exists(), f"{name} is a dangling symlink")
 
+    def test_fex_recipe_builds_with_clang_in_the_sysroot(self):
+        # The SteamRT4 SDK sysroot ships cc and c++ pointing at GCC (the Debian
+        # default), and FEX refuses to configure with GCC (CMakeLists.txt: FEX
+        # only builds with Clang). The chroot command must select clang itself:
+        # env -i drops any inherited CC/CXX and the recipe's apt-get list must
+        # install clang like the upstream SteamRT4 CI job does.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            srcdir = work / "src"
+            root = srcdir / "steamrt4-root"
+            (root / "etc" / "apt").mkdir(parents=True)
+            (root / "etc" / "apt" / "sources.list").write_text("deb x\n")
+            builddir = srcdir / "FEX-FEX-2612.1"
+            builddir.mkdir(parents=True)
+            (builddir / "LICENSE").write_text("MIT\n")
+            fakebin = work / "bin"
+            fakebin.mkdir()
+            log = work / "sudo.log"
+            sudo = fakebin / "sudo"
+            sudo.write_text(
+                '#!/bin/sh\nprintf "%s\\n" "$@" >> "$SUDO_LOG"\n'
+                'if [ "$1" = chroot ]; then mkdir -p "$2/fex/install"; fi\n'
+            )
+            sudo.chmod(0o755)
+            pkgdir = work / "pkg"
+            env = dict(os.environ)
+            env.update(
+                PATH=f"{fakebin}:{env['PATH']}",
+                SUDO_LOG=str(log),
+                srcdir=str(srcdir),
+                pkgdir=str(pkgdir),
+                pkgver="2612.1",
+                _fecommit="b" * 40,
+                APKBUILD=str(REPO_DIR / "fex-emu" / "APKBUILD"),
+            )
+            result = subprocess.run(
+                [
+                    "/bin/sh",
+                    "-c",
+                    (
+                        '. "$APKBUILD"\n'
+                        "pkgver=2612.1\n_fecommit=bbbb\n"
+                        'builddir="$srcdir/FEX-FEX-$pkgver"\nbuild\n'
+                    ),
+                ],
+                env=env,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            raw = log.read_text()
+            args = raw.splitlines()
+            self.assertIn("chroot", args)
+            self.assertIn("CC=clang", args)
+            self.assertIn("CXX=clang++", args)
+            self.assertRegex(
+                raw, r"apt-get install -y --no-install-recommends clang lld "
+            )
+
     def test_steam_recipe_matches_hashes_and_does_not_ship_the_client(self):
         text = (REPO_DIR / "steam" / "APKBUILD").read_text()
         listed = text.split('sha512sums="', 1)[1].split('"', 1)[0].splitlines()
