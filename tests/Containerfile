@@ -1,0 +1,6 @@
+# Host test environment of the render check: same distribution as the device rootfs,
+# with its software Vulkan driver.
+ARG IMAGE=docker.io/library/debian:stable-slim
+FROM ${IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    mesa-vulkan-drivers libvulkan-dev glslang-tools gcc libc6-dev
