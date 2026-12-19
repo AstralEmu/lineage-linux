@@ -273,6 +273,40 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("name: rom", self.connected)
         self.assertIn("path: dist/", self.connected)
 
+    def test_standalone_shares_the_astraloid_home(self):
+        self.assertIn('home=$(dirname "$RUNNER_WORKSPACE")/astraloid', self.standalone)
+        self.assertNotIn(
+            'home=$(dirname "$RUNNER_WORKSPACE")/lineage-linux', self.standalone
+        )
+        self.assertIn(
+            'tools/cleanup_home.py "$(dirname "$RUNNER_WORKSPACE")/lineage-linux" '
+            '"$ASTRALOID_HOME"',
+            self.standalone,
+        )
+
+    def test_standalone_refuses_a_build_container_of_the_shared_home(self):
+        self.assertIn(
+            "name=astraloid-build-$(printf '%s' \"$ASTRALOID_HOME\" | sha256sum | cut -c1-12)",
+            self.standalone,
+        )
+        self.assertIn('container inspect "$name"', self.standalone)
+        self.assertIn("./astraloid stop", self.standalone)
+
+    def test_standalone_restores_the_shared_tree_to_pure_before_the_sync(self):
+        guard = self.standalone.index(
+            "Refuse a running build container of the Astraloid home"
+        )
+        pure = self.standalone.index('tools/pure_tree.py "$ASTRALOID_HOME/tree"')
+        sync = self.standalone.index("name: Sync the LineageOS tree when missing")
+        self.assertLess(guard, pure)
+        self.assertLess(pure, sync)
+
+    def test_header_documents_the_shared_home(self):
+        head = self.text[: self.text.index("\non:\n")]
+        self.assertIn("Both modes share the same", head)
+        self.assertIn("tools/pure_tree.py", head)
+        self.assertIn("tools/cleanup_home.py", head)
+
     def test_no_pull_request_and_no_persisted_credentials(self):
         trigger = self.text[
             self.text.index("\non:\n") : self.text.index("\npermissions:")
