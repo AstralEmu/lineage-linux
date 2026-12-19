@@ -18,12 +18,13 @@ name: apk-repo
 # runs apk verify on every package and on the index before the deploy job
 # receives the artifact.
 #
-# Where the repository is used: the distro image adds
+# Where the repository is meant to be used: a distro image adds
 # https://astralemu.github.io/lineage-linux/apk/$arch as an apk repository
 # (with the published astraloid.rsa.pub in /etc/apk/keys), so Discover and
 # PackageKit list fex-emu, steam-runtime-arm64 and steam and installing Steam
-# stays the user choice. The Steam client is not redistributed: the steam
-# package downloads it from Valve at install time.
+# stays the user choice. That image wiring is not in this repository yet.
+# The Steam client is not redistributed: the steam package downloads it from
+# Valve at install time.
 on:
   schedule:
     - cron: '17 4 * * 1'

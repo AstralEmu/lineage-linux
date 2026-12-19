@@ -13,7 +13,8 @@
 # Steam finds it there through the Steam Linux Runtime, and the steam wrapper
 # runs its host-side FEXBash/FEX from the same directory. The apk repository
 # that publishes this package is https://astralemu.github.io/lineage-linux/apk/aarch64/
-# and the distro image adds that URL as an apk repository, so Discover and
+# and the distro image is meant to add that URL as an apk repository (the image
+# wiring is a follow-up step, not in this repository yet), so Discover and
 # PackageKit offer Steam and its installation stays the user choice.
 #
 # Build environment: FEX only builds natively inside the SteamRT4 SDK sysroot

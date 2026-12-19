@@ -11,7 +11,8 @@
 # Where the result is used: /usr/share/steam/compatibilitytools.d/SteamLinuxRuntime_4-arm64
 # is where Steam looks for system-wide compatibility tools; the SteamLinuxRuntime
 # arm64 depot is published from https://astralemu.github.io/lineage-linux/apk/aarch64/
-# and added as an apk repository by the distro image. The package also links the
+# and is meant to be added as an apk repository by the distro image (the image
+# wiring is a follow-up step, not in this repository yet). The package also links the
 # runtime glibc loader and core libraries into /usr/lib/aarch64-linux-gnu and
 # /lib/ld-linux-aarch64.so.1 so the arm64 glibc binaries of this runtime and of
 # fex-emu can start on the musl pmOS host.
