@@ -1,0 +1,207 @@
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -19,8 +19,8 @@
+ 
+ - Open **Terminal**. It opens on the containers page: open a container's shell, install a distribution, manage
+   the containers or, for the PC's administrators, open the **Android shell**, also before any container exists.
+-- **Install a distribution**: pick a distribution and a release (amd64, `default` variant of the image server),
+-  name the container and install. The app downloads `rootfs.tar.xz`, checks it against the release's
++- **Install a distribution**: pick a distribution and a release (the `default` variant of the image server, in
++  the architecture of this device: `arm64` on a Thor, `amd64` on a PC), name the container and install. The app downloads `rootfs.tar.xz`, checks it against the release's
+   `SHA256SUMS`, and pc-containerd extracts it. Then the container gets sound and graphics (below, "Sound and
+   graphics": one more step, "Installing sound and graphics"). The shell opens when it is done.
+ - **Manage containers**: open a terminal (as the person's account or as root), start, stop, rename (stopped
+@@ -141,7 +141,10 @@
+   (with glamor, DRI3 and GLX, and its own Mesa with every Gallium driver), xwayland-satellite, xkbcomp with the XKB data, dbus-daemon, pc-tray and pc-tray-x11,
+   each with its libraries and its own `ld.so` (`packages/apps/PcWayland/x11`), so they run on any distro and libc,
+   `xdg-open`, a shell script, and the portal's data (`share/xdg-desktop-portal`, pc-portal's D-Bus service, the
+-  "Android" desktop entry).
++  "Android" desktop entry). The bundle is built for the device's architecture (`PC_X11_ARCH`, this host's by
++  default): the loader, the library folders and Mesa are the ones that architecture's Fedora has, a bundle that
++  mixed architectures is refused at build time, and on aarch64 its Gallium set draws on the Adreno GPU
++  (freedreno, turnip).
+   `/run/pc-x11/bin` ends the default `PATH`, which is how the bundle's satellite finds its Xwayland.
+ - **Links and files to Android.** The bundle's `xdg-open` hands a URL (http, https, mailto) or a file or folder of
+   the home to the compositor, which opens it in Android: the default browser, the app of the file's type, Files
+diff --git a/containerd/src/settings.c b/containerd/src/settings.c
+--- a/containerd/src/settings.c
++++ b/containerd/src/settings.c
+@@ -2,6 +2,7 @@
+ #include "settings.h"
+ 
+ #include <arpa/inet.h>
++#include <dirent.h>
+ #include <fcntl.h>
+ #include <stdarg.h>
+ #include <stdint.h>
+@@ -231,8 +232,27 @@
+ 	return found;
+ }
+ 
++/* The musl loader is named after the architecture the rootfs was built for ("ld-musl-aarch64.so.1",
++ * "ld-musl-x86_64.so.1"): a name of one architecture calls every other architecture's musl a glibc. The loader
++ * is looked for by the shape of its name, in the folders a rootfs keeps it in. */
++static int has_musl_loader(int root, const char *rel)
++{
++	int fd = open_in_root(root, rel, O_RDONLY | O_DIRECTORY, 0), found = 0;
++	if (fd < 0)
++		return 0;
++	DIR *dir = fdopendir(fd);
++	if (!dir) {
++		close(fd);
++		return 0;
++	}
++	for (struct dirent *entry; !found && (entry = readdir(dir)); )
++		found = !strncmp(entry->d_name, "ld-musl-", 8) && strstr(entry->d_name + 8, ".so.");
++	closedir(dir);
++	return found;
++}
++
+ /* musl has no locale files: any name works for its UTF-8. */
+-static int is_musl(int root) { return is_in_root(root, "lib/ld-musl-x86_64.so.1", 0); }
++static int is_musl(int root) { return has_musl_loader(root, "lib") || has_musl_loader(root, "usr/lib"); }
+ 
+ int has_locale(int root, const char *locale)
+ {
+diff --git a/containerd/tests/test_settings.c b/containerd/tests/test_settings.c
+new file mode 100644
+--- /dev/null
++++ b/containerd/tests/test_settings.c
+@@ -0,0 +1,136 @@
++/* settings.c: the container's libc whatever its architecture, and the locales it really has. */
++#define _GNU_SOURCE
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "check.h"
++#include "settings.h"
++
++/* A temporary rootfs holding these paths (a trailing / makes a folder); returns its open root. */
++static int make_root(char *dir, size_t cap, const char *const *paths)
++{
++	snprintf(dir, cap, "/tmp/pcsettings-XXXXXX");
++	CHECK(mkdtemp(dir) != NULL);
++	for (size_t i = 0; paths[i]; i++) {
++		char path[600], *slash;
++		snprintf(path, sizeof path, "%s/%s", dir, paths[i]);
++		int is_dir = path[strlen(path) - 1] == '/';
++		if (is_dir)
++			path[strlen(path) - 1] = 0;
++		/* mkdir -p of the path's folders, then the file itself. */
++		for (slash = path + strlen(dir) + 1; (slash = strchr(slash, '/')); slash++)
++			*slash = 0, mkdir(path, 0755), *slash = '/';
++		if (is_dir)
++			CHECK(!mkdir(path, 0755));
++		else {
++			int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++			CHECK(fd >= 0);
++			close(fd);
++		}
++	}
++	int root = open(dir, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
++	CHECK(root >= 0);
++	return root;
++}
++
++static void drop_root(const char *dir, int root)
++{
++	char cmd[256];
++	close(root);
++	snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
++	CHECK(!system(cmd));
++}
++
++/* musl names its loader after the architecture it was built for, and has every UTF-8 locale. */
++static void musl_takes_every_locale_on_every_architecture(void)
++{
++	static const char *const x86_64[] = { "lib/ld-musl-x86_64.so.1", NULL };
++	static const char *const aarch64[] = { "lib/ld-musl-aarch64.so.1", NULL };
++	static const char *const armhf[] = { "usr/lib/ld-musl-armhf.so.1", NULL };
++	char dir[64], lang[32];
++	struct pc_settings settings = { 0 };
++	int root;
++
++	snprintf(settings.locale, sizeof settings.locale, "%s", "pt_BR");
++	root = make_root(dir, sizeof dir, x86_64);
++	CHECK(has_locale(root, "pt_BR"));
++	build_lang(root, &settings, lang, sizeof lang);
++	CHECK_STR(lang, "pt_BR.UTF-8");
++	drop_root(dir, root);
++
++	root = make_root(dir, sizeof dir, aarch64);
++	CHECK(has_locale(root, "pt_BR"));
++	build_lang(root, &settings, lang, sizeof lang);
++	CHECK_STR(lang, "pt_BR.UTF-8");
++	drop_root(dir, root);
++
++	root = make_root(dir, sizeof dir, armhf);
++	CHECK(has_locale(root, "pt_BR"));
++	drop_root(dir, root);
++}
++
++/* glibc has only the locales it was built with: the langpack folder, or the archive. */
++static void glibc_needs_the_locale(void)
++{
++	static const char *const present[] = { "usr/lib/locale/pt_BR.utf8/LC_CTYPE", NULL };
++	static const char *const absent[] = { "usr/lib/locale/C.utf8/LC_CTYPE", NULL };
++	char dir[64], lang[32];
++	struct pc_settings settings = { 0 };
++	int root;
++
++	snprintf(settings.locale, sizeof settings.locale, "%s", "pt_BR");
++	root = make_root(dir, sizeof dir, present);
++	CHECK(has_locale(root, "pt_BR"));
++	CHECK(!has_locale(root, "de_DE"));
++	build_lang(root, &settings, lang, sizeof lang);
++	CHECK_STR(lang, "pt_BR.UTF-8");
++	drop_root(dir, root);
++
++	root = make_root(dir, sizeof dir, absent);
++	CHECK(!has_locale(root, "pt_BR"));
++	build_lang(root, &settings, lang, sizeof lang);
++	CHECK_STR(lang, "C.UTF-8");
++	drop_root(dir, root);
++}
++
++/* glibc's locale-archive (locale/locarchive.h): a header whose string table holds the locale names. */
++struct archive_header {
++	uint32_t magic, serial, namehash_offset, namehash_used, namehash_size, string_offset, string_used, string_size;
++};
++
++static void glibc_archive_holds_its_locales(void)
++{
++	static const char names[] = "pt_BR.utf8\0de_DE.utf8";
++	static const char *const locale_dir[] = { "usr/lib/locale/", NULL };
++	struct archive_header header = {
++		.magic = 0xde020109u,
++		.string_offset = sizeof(struct archive_header),
++		.string_used = sizeof names - 1,
++		.string_size = sizeof names - 1,
++	};
++	char dir[64], path[128];
++	int root = make_root(dir, sizeof dir, locale_dir);
++	snprintf(path, sizeof path, "%s/usr/lib/locale/locale-archive", dir);
++	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++	CHECK(fd >= 0);
++	CHECK(write(fd, &header, sizeof header) == (ssize_t)sizeof header);
++	CHECK(write(fd, names, sizeof names - 1) == (ssize_t)(sizeof names - 1));
++	close(fd);
++	CHECK(has_locale(root, "pt_BR"));
++	CHECK(has_locale(root, "de_DE"));
++	CHECK(!has_locale(root, "fr_FR"));
++	drop_root(dir, root);
++}
++
++int main(void)
++{
++	RUN(musl_takes_every_locale_on_every_architecture);
++	RUN(glibc_needs_the_locale);
++	RUN(glibc_archive_holds_its_locales);
++	return CHECK_DONE();
++}

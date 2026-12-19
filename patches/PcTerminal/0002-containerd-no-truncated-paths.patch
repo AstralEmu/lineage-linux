@@ -1,0 +1,66 @@
+diff --git a/containerd/src/hostdev.c b/containerd/src/hostdev.c
+index 99f80fd..223523b 100644
+--- a/containerd/src/hostdev.c
++++ b/containerd/src/hostdev.c
+@@ -76,15 +76,27 @@ static int has_node(const struct node_set *set, const char *path)
+ 	return 0;
+ }
+ 
++/* <dev><path without its /dev prefix>; "" when it does not fit, which leaves the node alone. */
+ static void build_source(const struct sys_env *env, const char *path, char *out, size_t cap)
+ {
+-	snprintf(out, cap, "%s%s", env->dev, path + 4);
++	size_t dev = strlen(env->dev), rest = strlen(path + 4);
++	if (dev + rest + 1 > cap) {
++		out[0] = 0;
++		return;
++	}
++	memcpy(out, env->dev, dev);
++	memcpy(out + dev, path + 4, rest + 1);
+ }
+ 
+ static int has_gamepad_keys(const char *dir)
+ {
++	static const char SUFFIX[] = "/capabilities/key";
+ 	char path[PATH_MAX], caps[CAPS_MAX];
+-	snprintf(path, sizeof path, "%s/capabilities/key", dir);
++	size_t len = strlen(dir);
++	if (len + sizeof SUFFIX > sizeof path)
++		return 0; /* no such host folder can have a capabilities file */
++	memcpy(path, dir, len);
++	memcpy(path + len, SUFFIX, sizeof SUFFIX);
+ 	return !read_text_file(path, caps, sizeof caps) && is_gamepad_keys(caps);
+ }
+ 
+@@ -96,7 +108,11 @@ static void add_device_nodes(const struct sys_env *env, const char *dir, struct
+ 	for (struct dirent *e; d && (e = readdir(d));) {
+ 		if (!is_input_leaf(e->d_name))
+ 			continue;
+-		snprintf(path, sizeof path, INPUT_PREFIX "%s", e->d_name);
++		size_t name = strlen(e->d_name);
++		if (name + sizeof INPUT_PREFIX > sizeof path)
++			continue; /* an event node name this long cannot be one */
++		memcpy(path, INPUT_PREFIX, sizeof INPUT_PREFIX - 1);
++		memcpy(path + sizeof INPUT_PREFIX - 1, e->d_name, name + 1);
+ 		build_source(env, path, source, sizeof source);
+ 		if (!access(source, F_OK))
+ 			add_node(out, path);
+diff --git a/containerd/src/tar_write.c b/containerd/src/tar_write.c
+index c225ca4..7ffeefc 100644
+--- a/containerd/src/tar_write.c
++++ b/containerd/src/tar_write.c
+@@ -241,7 +241,13 @@ static int put_tree(struct writer *w, int dirfd, const char *prefix);
+ static int put_dir(struct writer *w, int dirfd, const char *base, const char *path, const struct stat *st)
+ {
+ 	char dir_path[PATH_MAX];
+-	snprintf(dir_path, sizeof dir_path, "%s/", path);
++	/* put_tree keeps path below PATH_MAX; with its slash the name must still fit, or it is not written. */
++	size_t len = strlen(path);
++	if (len + 2 > sizeof dir_path)
++		return 0;
++	memcpy(dir_path, path, len);
++	dir_path[len] = '/';
++	dir_path[len + 1] = 0;
+ 	struct meta m = build_meta(w, st, dir_path, '5');
+ 	if (put_entry(w, &m))
+ 		return -1;

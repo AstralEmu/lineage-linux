@@ -1,0 +1,304 @@
+diff --git a/tests/test_x11_bundle.py b/tests/test_x11_bundle.py
+--- a/tests/test_x11_bundle.py
++++ b/tests/test_x11_bundle.py
+@@ -1,8 +1,9 @@
+ """The X11 bundle (x11/build_bundle.sh) runs in any container, whatever its distro and libc.
+ 
+-Every program and library is loaded by the bundle's own ld.so and finds its libraries in the bundle, so
+-nothing of the container's /usr is needed. Skipped until the bundle is built (out/pc-x11 by default,
+-PC_X11_BUNDLE to pick another)."""
++Every program and library is loaded by the bundle's own loader and finds its libraries in the bundle, so
++nothing of the container's /usr is needed. Nothing here names an architecture: the loader is the one the
++bundle's programs ask for, whatever this distro calls it, and the whole bundle is one ELF architecture.
++Skipped until the bundle is built (out/pc-x11 by default, PC_X11_BUNDLE to pick another)."""
+ 
+ import os
+ import subprocess
+@@ -10,16 +11,35 @@ import unittest
+ from pathlib import Path
+ 
+ ROOT = "/run/pc-x11"
+-BUNDLE = Path(os.environ.get("PC_X11_BUNDLE", Path(__file__).resolve().parents[4] / "out/pc-x11"))
+-LOADER = f"{ROOT}/lib/ld-linux-x86-64.so.2"
+ PROGRAMS = ("Xwayland", "xwayland-satellite", "xkbcomp", "dbus-daemon")
++# What Xwayland draws with: from the bundle, never from the container's /usr.
++GPU_LIBRARIES = ("libGL.so.1", "libgbm.so.1", "libepoxy.so.0", "libEGL.so.1")
++
++
++def bundle_dir():
++    """PC_X11_BUNDLE, else the bundle a ROM build leaves: out/pc-x11 at the tree the app is checked out in
++    (the app sits at <tree>/packages/apps/PcWayland, as build_bundle.sh's TOP counts)."""
++    if os.environ.get("PC_X11_BUNDLE"):
++        return Path(os.environ["PC_X11_BUNDLE"])
++    here = Path(__file__).resolve()
++    try:
++        return here.parents[4] / "out/pc-x11"
++    except IndexError:  # a checkout that is not in a tree: only PC_X11_BUNDLE can name the bundle
++        return here.parent / "out/pc-x11"
++
++
++BUNDLE = bundle_dir()
++
++
++def readelf(option, path):
++    # LC_ALL=C: readelf translates its headings, and they are what is parsed.
++    return subprocess.run(["readelf", "-" + option, str(path)], capture_output=True, text=True,
++                          env={**os.environ, "LC_ALL": "C"}).stdout
+ 
+ 
+ def read_dynamic(path):
+     """(interpreter, rpath, needed) of an ELF file, or None when it is not a dynamic ELF."""
+-    # LC_ALL=C: readelf translates its headings, and they are what is parsed.
+-    out = subprocess.run(["readelf", "-d", "-l", str(path)], capture_output=True, text=True,
+-                         env={**os.environ, "LC_ALL": "C"}).stdout
++    out = readelf("d", path) + readelf("l", path)
+     if "Dynamic section" not in out:
+         return None
+     interp = next((l.split(":", 1)[1].strip(" ]") for l in out.splitlines()
+@@ -30,32 +50,61 @@ def read_dynamic(path):
+     return interp, rpath, needed
+ 
+ 
++def machine(path):
++    """The ELF machine of a file ("AArch64", "Advanced Micro Devices X86-64"); None for a script."""
++    return next((l.split(":", 1)[1].strip() for l in readelf("h", path).splitlines()
++                 if l.strip().startswith("Machine:")), None)
++
++
++def bundle_files():
++    """Every ELF of the bundle: its programs, its libraries and Mesa's drivers."""
++    return [p for folder in ("bin", "lib", "lib/dri", "lib/gbm")
++            for p in sorted((BUNDLE / folder).glob("*")) if p.is_file()]
++
++
+ @unittest.skipUnless(BUNDLE.is_dir(), "the X11 bundle is not built")
+ class X11BundleTest(unittest.TestCase):
+     def test_has_every_program(self):
+         for name in PROGRAMS:
+             self.assertTrue((BUNDLE / "bin" / name).is_file(), name)
+ 
+-    def test_programs_use_the_bundle_loader(self):
+-        for name in PROGRAMS:
+-            interp, rpath, _ = read_dynamic(BUNDLE / "bin" / name)
+-            self.assertEqual(interp, LOADER, name)
+-            self.assertEqual(rpath, f"{ROOT}/lib", name)
++    def test_programs_run_through_one_loader_of_the_bundle(self):
++        # Whatever this distro names its loader on this architecture (ld-linux-aarch64.so.1,
++        # ld-linux-x86-64.so.2, ...): the programs name one, it is in the bundle, and every program asks
++        # for it at the bundle's path. A program left on the container's loader fails here.
++        interpreters = {name: read_dynamic(BUNDLE / "bin" / name)[0] for name in PROGRAMS}
++        names = {os.path.basename(interp) for interp in interpreters.values()}
++        self.assertEqual(len(names), 1, interpreters)
++        loader = names.pop()
++        self.assertTrue((BUNDLE / "lib" / loader).is_file(), loader)
++        for name, interp in interpreters.items():
++            self.assertEqual(interp, f"{ROOT}/lib/{loader}", name)
++            self.assertEqual(read_dynamic(BUNDLE / "bin" / name)[1], f"{ROOT}/lib", name)
++
++    def test_the_bundle_is_one_architecture(self):
++        # The device runs one architecture: a program of another one would fail at exec, and a loader or a
++        # library of another one at its first symbol. Machine types come from readelf, so no architecture is
++        # named here.
++        files = [path for path in bundle_files() if machine(path)]
++        self.assertGreater(len(files), 0)
++        machines = {machine(path) for path in files}
++        self.assertEqual(len(machines), 1, {"%s: %s" % (p.name, machine(p)) for p in files})
+ 
+     def test_every_needed_library_is_in_the_bundle(self):
+-        files = [p for p in (BUNDLE / "bin").iterdir()] + [p for p in (BUNDLE / "lib").iterdir() if p.is_file()]
+-        for path in files:
++        for path in bundle_files():
+             info = read_dynamic(path)
+             if info is None:
+                 continue
+             for lib in info[2]:
+-                self.assertTrue((BUNDLE / "lib" / lib).exists(), f"{path.name} needs {lib}")
++                self.assertTrue((BUNDLE / "lib" / lib).is_file(), f"{path.name} needs {lib}")
+ 
+-    def test_xwayland_has_no_gpu_libraries(self):
+-        # Without glamor: Mesa's drivers would have to match the bundle's libc.
++    def test_xwayland_draws_with_the_bundles_mesa(self):
++        # Xwayland's own Mesa (glamor, DRI3, GLX: OpenGL apps on the GPU) has to match the bundle's libc, so
++        # the GPU libraries it needs are the bundle's, never the container's.
+         _, _, needed = read_dynamic(BUNDLE / "bin" / "Xwayland")
+-        for lib in ("libGL.so.1", "libgbm.so.1", "libepoxy.so.0", "libEGL.so.1"):
+-            self.assertNotIn(lib, needed)
++        for lib in GPU_LIBRARIES:
++            if lib in needed:
++                self.assertTrue((BUNDLE / "lib" / lib).is_file(), lib)
+ 
+     def test_keyboard_data_is_in_the_bundle(self):
+         self.assertTrue((BUNDLE / "share/X11/xkb/rules/evdev").is_file())
+diff --git a/x11/build_bundle.sh b/x11/build_bundle.sh
+--- a/x11/build_bundle.sh
++++ b/x11/build_bundle.sh
+@@ -4,6 +4,10 @@
+ # system tray), pc-notifications (Linux notifications in Android), pc-portal (the xdg-desktop-portal backend), pc-a11y (the keyboard monitor for screen readers), pc-x11-kill (ends the app of a hung X11 window) and xdg-open (links and files to Android), with their libraries and their own ld.so, so they run whatever the container's distro and libc. Built in a Fedora
+ # container (podman): nothing is installed on the host.
+ #   x11/build_bundle.sh [OUT]      default OUT: <tree>/out/pc-x11
++#
++# PC_X11_ARCH names the architecture of the device the bundle is for (uname -m names, default: this host's):
++# a device of another architecture than the host needs binfmt (qemu-user) registered, which podman uses to
++# run the build container of that architecture.
+ set -euo pipefail
+ HERE=$(cd "$(dirname "$0")" && pwd)
+ TOP=$(cd "$HERE/../../../.." && pwd)
+@@ -16,10 +20,18 @@ PINNED=$(sed -n '/^\[x11\]/,/^\[/s/^digest *= *"\(sha256:[0-9a-f]\{64\}\)".*/\1/
+ RUN_IMAGE=${PC_X11_IMAGE:-${PINNED:+${IMAGE%:*}@$PINNED}}
+ RUN_IMAGE=${RUN_IMAGE:-$IMAGE}
+ 
++ARCH=${PC_X11_ARCH:-$(uname -m)}
++case $ARCH in
++	x86_64|amd64) PLATFORM=linux/amd64 ;;
++	aarch64|arm64) PLATFORM=linux/arm64 ;;
++	*) echo "unknown architecture: $ARCH" >&2; exit 2 ;;
++esac
++
+ rm -rf "$OUT.tmp"
+ mkdir -p "$OUT.tmp"
+-podman run --rm --network=host -v "$HERE:/src:ro,Z" -v "$(dirname "$HERE")/protocol:/protocol:ro,Z" \
++podman run --rm --network=host --platform "$PLATFORM" -e "PC_X11_ARCH=$ARCH" \
++	-v "$HERE:/src:ro,Z" -v "$(dirname "$HERE")/protocol:/protocol:ro,Z" \
+ 	-v "$OUT.tmp:/out:Z" "$RUN_IMAGE" bash /src/build_in_container.sh
+ rm -rf "$OUT"
+ mv "$OUT.tmp" "$OUT"
+-echo "x11 bundle: $OUT ($(du -sh "$OUT" | cut -f1))"
++echo "x11 bundle: $OUT for $ARCH ($(du -sh "$OUT" | cut -f1))"
+diff --git a/x11/build_in_container.sh b/x11/build_in_container.sh
+--- a/x11/build_in_container.sh
++++ b/x11/build_in_container.sh
+@@ -1,10 +1,31 @@
+ #!/bin/bash
+ # Runs inside the Fedora build container (build_bundle.sh), with x11 at /src and protocol at /protocol.
+ # Writes the bundle to /out.
++#
++# Nothing here names an architecture: the loader a program asks for, the folders this distro keeps its
++# libraries and Mesa drivers in, and the architecture of the binaries are read from the container and from
++# the ELF files themselves, and PC_X11_ARCH (the architecture the bundle is built for) is checked at the end.
+ set -euo pipefail
+ ROOT=/run/pc-x11
+ XWAYLAND_TAG=xwayland-24.1.15
+ OUT=/out
++ARCH=${PC_X11_ARCH:-$(uname -m)}
++
++die() { echo "$*" >&2; exit 1; }
++
++# The ELF machine and the loader of a file, as the file itself declares them (empty for a script).
++# LC_ALL=C: readelf translates its headings, and they are what is read here.
++machine_of() { LC_ALL=C readelf -h "$1" 2>/dev/null | sed -n 's/^ *Machine: *//p'; }
++interpreter_of() { LC_ALL=C readelf -l "$1" 2>/dev/null | sed -n 's/^ *\[Requesting program interpreter: \(.*\)\]$/\1/p'; }
++
++# The folder this distro's loader finds a library in: /usr/lib64 on Fedora (x86_64 and aarch64 alike),
++# /usr/lib/<triplet> elsewhere. Asked of ldconfig, never assumed.
++distro_lib_dir() { # <library file name>
++	local path
++	path=$(ldconfig -p | awk -v name="$1" '$1 == name { print $NF; exit }')
++	[ -n "$path" ] || die "this container has no $1: the package that ships it is missing"
++	dirname "$path"
++}
+ 
+ # Xwayland's own build dependencies, plus the programs taken as Fedora ships them.
+ dnf -y -q install dnf-plugins-core git meson ninja-build gcc patchelf binutils >/dev/null
+@@ -59,13 +80,16 @@ build_tray() {
+ }
+ 
+ # Mesa as Fedora ships it: glvnd's libEGL, Mesa's EGL vendor, GBM with its DRI backend, and the Gallium
+-# drivers (radeonsi, iris, crocus, i915, nouveau, r600, r300, virgl, llvmpipe).
++# drivers. On aarch64 the Gallium set is what that architecture built: freedreno and turnip draw on the
++# device's Adreno GPU, the others are there for the same reason as on x86_64.
+ copy_mesa() {
++	local libdir
++	libdir=$(distro_lib_dir libEGL.so.1)
+ 	mkdir -p "$OUT/lib/dri" "$OUT/lib/gbm" "$OUT/share/glvnd/egl_vendor.d"
+-	cp -L /usr/lib64/libEGL.so.1 /usr/lib64/libEGL_mesa.so.0 /usr/lib64/libgbm.so.1 "$OUT/lib/"
+-	cp -L /usr/lib64/libgallium-*.so "$OUT/lib/"
+-	for driver in /usr/lib64/dri/*_dri.so; do cp -L "$driver" "$OUT/lib/dri/"; done
+-	cp -L /usr/lib64/gbm/*.so "$OUT/lib/gbm/"
++	cp -L "$libdir/libEGL.so.1" "$libdir/libEGL_mesa.so.0" "$libdir/libgbm.so.1" "$OUT/lib/"
++	cp -L "$libdir"/libgallium-*.so "$OUT/lib/"
++	for driver in "$libdir"/dri/*_dri.so; do cp -L "$driver" "$OUT/lib/dri/"; done
++	cp -L "$libdir"/gbm/*.so "$OUT/lib/gbm/"
+ 	cp -L /usr/share/glvnd/egl_vendor.d/50_mesa.json "$OUT/share/glvnd/egl_vendor.d/"
+ }
+ 
+@@ -82,26 +106,60 @@ copy_programs() {
+ 	install -m 644 /src/system-bus.conf "$OUT/share/dbus-1/system.conf"
+ }
+ 
+-# Every library the programs and Mesa load, the C library and its loader included, as plain files.
++# Every library the programs and Mesa load, the C library and the loader the programs were linked against
++# included, as plain files.
+ copy_libraries() {
+ 	mkdir -p "$OUT/lib"
+ 	for object in "$OUT"/bin/* "$OUT"/lib/*.so* "$OUT"/lib/dri/*.so "$OUT"/lib/gbm/*.so; do
+-		ldd "$object" 2>/dev/null | awk '/=> \//{print $3} /^\s*\/.*ld-linux/{print $1}'
++		ldd "$object" 2>/dev/null | awk '/=> \//{print $3}'
++		interpreter_of "$object"
+ 	done | sort -u | while read -r lib; do
+ 		[ -e "$OUT/lib/$(basename "$lib")" ] || cp -L "$lib" "$OUT/lib/$(basename "$lib")"
+ 	done
+ }
+ 
+-point_at_the_bundle() {
++# The one loader the bundle's programs were linked against, by the name this distro gives it on this
++# architecture (ld-linux-x86-64.so.2 on x86_64, ld-linux-aarch64.so.1 on aarch64, ...). copy_libraries put
++# it in the bundle.
++bundle_loader() {
++	local loader='' program current
+ 	for program in "$OUT"/bin/*; do
+-		patchelf --set-interpreter "$ROOT/lib/ld-linux-x86-64.so.2" --set-rpath "$ROOT/lib" "$program"
++		current=$(interpreter_of "$program")
++		[ -n "$current" ] || continue
++		current=$(basename "$current")
++		[ -z "$loader" ] || [ "$loader" = "$current" ] || die "the bundle's programs name two loaders: $loader, $current"
++		loader=$current
++	done
++	[ -n "$loader" ] || die "no program of the bundle is a dynamic ELF"
++	[ -f "$OUT/lib/$loader" ] || die "the loader $loader is not in the bundle"
++	printf '%s\n' "$loader"
++}
++
++point_at_the_bundle() { # <loader file name>
++	local loader=$1
++	for program in "$OUT"/bin/*; do
++		patchelf --set-interpreter "$ROOT/lib/$loader" --set-rpath "$ROOT/lib" "$program"
+ 	done
+ 	for lib in "$OUT"/lib/*.so* "$OUT"/lib/dri/*.so "$OUT"/lib/gbm/*.so; do
+-		case "$(basename "$lib")" in ld-linux-*) continue ;; esac
++		case "$(basename "$lib")" in "$loader") continue ;; esac
+ 		patchelf --set-rpath "$ROOT/lib" "$lib"
+ 	done
+ }
+ 
++# Every program and library of the bundle is an ELF of this container's own architecture, which
++# build_bundle.sh made the architecture asked for (podman --platform): a bundle of another architecture
++# cannot run in a container of the device.
++check_arch() {
++	local want program
++	want=$(machine_of /bin/sh)
++	[ -n "$want" ] || die "cannot read the architecture of this container"
++	for program in "$OUT"/bin/* "$OUT"/lib/*.so*; do
++		[ -n "$(machine_of "$program")" ] || continue
++		[ "$(machine_of "$program")" = "$want" ] || die "$(basename "$program") is $(machine_of "$program"), not $want"
++	done
++	printf 'bundle architecture: %s (PC_X11_ARCH=%s)\n' "$want" "$ARCH"
++}
++
+ # The "=== x11 stage N/M" lines are what pcbuild reads for the progress bar.
+ STAGES=9
+ stage() { echo "=== x11 stage $1/$STAGES $2"; }
+@@ -115,7 +173,7 @@ stage 7 strip
+ # Before patchelf: strip rewrites the sections patchelf moved, and the loader then finds no symbol versions.
+ strip --strip-unneeded "$OUT"/bin/* 2>/dev/null || true
+ stage 8 patchelf
+-point_at_the_bundle
++point_at_the_bundle "$(bundle_loader)"
+ stage 9 data-and-pins
+ # Scripts after the ELF steps: patchelf refuses them. xdg-open sends links and files to Android.
+ install -m 755 /src/xdg-open "$OUT/bin/xdg-open"
+@@ -128,3 +186,5 @@ install -D -m 644 -t "$OUT/share/dbus-1/services" /src/portal/org.freedesktop.im
+ install -D -m 644 -t "$OUT/share/applications" /src/portal/capivaos-android.desktop
+ # What dnf installed in this container, for pcbuild verify (the Fedora tag moves, so the NEVRA list is the record).
+ rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | LC_ALL=C sort > "$OUT/.pins"
++# Last: a bundle that mixed architectures, or lost its loader, is refused here rather than on the device.
++check_arch

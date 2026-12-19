@@ -1,0 +1,2 @@
+# Byte-compiled Python (only a direct python3 run writes them; the tools are run as scripts).
+__pycache__/

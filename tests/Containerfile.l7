@@ -1,0 +1,10 @@
+# Host test environment of L7, the arm64 distribution image and the X11 bundle every container gets: the
+# C toolchains the daemon's host tests need, the aarch64 cross toolchain with its C library and the user-mode
+# emulator, zstd for the daemon, and patchelf, binutils and python for the bundle's own test.
+ARG IMAGE=docker.io/library/debian:stable-slim
+FROM ${IMAGE}
+RUN dpkg --add-architecture arm64 && apt-get update && apt-get install -y --no-install-recommends \
+    gcc make zstd libzstd-dev libc6-dev \
+    gcc-aarch64-linux-gnu libc6-dev-arm64-cross libc6:arm64 libzstd1:arm64 libzstd-dev:arm64 \
+    qemu-user-static file python3 patchelf binutils git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
