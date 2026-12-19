@@ -45,6 +45,9 @@ fi
 clang --target=aarch64-linux-gnu -ffreestanding -nostdlib -static -O2 \
     -fno-stack-protector -fuse-ld=lld -Wall -Wextra -Werror \
     -o "$out/mountns" "$here/mountns.c"
+# A library a previous run left behind must never be picked up by the copy
+# below: only this run's files reach the chroot.
+adb shell "rm -f '$dir/src/libvulkan_freedreno.so' '$dir/src/freedreno_icd.kgsl.json' '$root/opt/l1/libvulkan_freedreno.so'"
 for f in device-chroot.sh build-and-run.sh vk-offscreen.c triangle.vert triangle.frag; do
     adb push "$here/$f" "$dir/src/$f" >/dev/null
 done
@@ -74,14 +77,15 @@ adb shell "cp '$dir/src/mountns' '$root/opt/l1/' && chmod 755 '$dir/src/mountns'
 # package has none, and the msm backend rejects Qualcomm's msm_drm node.
 icd=
 if [ -n "${L1_TURNIP_DIR:-}" ]; then
+    # Pushed straight into the chroot's /opt/turnip: going through $dir/src and
+    # /opt/l1 tested whatever earlier runs had left there, not this library.
+    adb shell "mkdir -p '$root/opt/turnip'"
     for f in libvulkan_freedreno.so freedreno_icd.kgsl.json; do
         [ -f "$L1_TURNIP_DIR/$f" ] || die "$L1_TURNIP_DIR/$f is missing"
-        adb push "$L1_TURNIP_DIR/$f" "$dir/src/$f" >/dev/null
+        adb push "$L1_TURNIP_DIR/$f" "$root/opt/turnip/$f" >/dev/null
     done
-    in_chroot mkdir -p /opt/turnip
-    in_chroot cp /opt/l1/libvulkan_freedreno.so /opt/l1/freedreno_icd.kgsl.json /opt/turnip/
-    in_chroot cp /opt/turnip/freedreno_icd.kgsl.json /opt/turnip/freedreno_icd.json
-    icd="VK_ICD_FILENAMES=/opt/turnip/freedreno_icd.json"
+    chmod 644 "$root/opt/turnip"/* 2>/dev/null || adb shell "chmod 644 '$root/opt/turnip'/*"
+    icd="VK_ICD_FILENAMES=/opt/turnip/freedreno_icd.kgsl.json"
 fi
 
 # APT's unprivileged user has no network group on Android.
