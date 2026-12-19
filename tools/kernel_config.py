@@ -15,6 +15,7 @@ options are all present, and no option is a module. install writes the fragment
 to <tree>/<kernel source>/arch/<arch>/configs/container.config and refuses a tree
 that has no such directory or a fragment that does not pass check.
 """
+
 import argparse
 import re
 import sys
@@ -48,7 +49,9 @@ def settings(text):
             continue
         match = SETTING.match(stripped)
         if match is None:
-            raise FragmentError(f"line {number}: not a CONFIG_...=value line: {stripped}")
+            raise FragmentError(
+                f"line {number}: not a CONFIG_...=value line: {stripped}"
+            )
         option, value = match.groups()
         if option in values:
             raise FragmentError(f"line {number}: {option} is set twice")
@@ -70,21 +73,25 @@ def problems(text):
         if value != "y":
             found.append(
                 f"{option}={value}: the fragment only builds options in (=y); a module (=m) "
-                "would have to be listed in the device's modules.load to be loaded")
+                "would have to be listed in the device's modules.load to be loaded"
+            )
     return found
 
 
 def resolve(tree, source, arch):
     """The configs directory of the kernel source inside the tree."""
     if not source or source.startswith("/") or ".." in Path(source).parts:
-        raise FragmentError(f"{source!r}: the kernel source must be a relative path inside the tree")
+        raise FragmentError(
+            f"{source!r}: the kernel source must be a relative path inside the tree"
+        )
     if not arch or "/" in arch or arch in (".", ".."):
         raise FragmentError(f"{arch!r}: not an architecture name")
     directory = Path(tree) / source / "arch" / arch / "configs"
     if not directory.is_dir():
         raise FragmentError(
             f"{directory}: no kernel configs directory (is {source} the kernel source, "
-            f"and {arch} its architecture?)")
+            f"and {arch} its architecture?)"
+        )
     return directory
 
 

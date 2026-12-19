@@ -17,6 +17,7 @@ sys.path.insert(0, str(TOOLS))
 SPEC = importlib.util.spec_from_file_location(
     "local_manifest", TOOLS / "local_manifest.py"
 )
+assert SPEC is not None and SPEC.loader is not None
 local_manifest = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(local_manifest)
 

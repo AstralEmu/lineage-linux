@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The patch applier must refuse every drift, and leave a checkout as it found it."""
+
 import contextlib
 import importlib.util
 import io
@@ -14,14 +15,25 @@ ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
 SPEC = importlib.util.spec_from_file_location("patchset", TOOLS / "patchset.py")
+assert SPEC is not None and SPEC.loader is not None
 patchset = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(patchset)
 PROJECTS = importlib.util.spec_from_file_location("projects", TOOLS / "projects.py")
+assert PROJECTS is not None and PROJECTS.loader is not None
 projects = importlib.util.module_from_spec(PROJECTS)
 PROJECTS.loader.exec_module(projects)
 
-GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-       "-c", "core.hooksPath=/dev/null", "-c", "init.defaultBranch=main"]
+GIT = [
+    "git",
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@example.invalid",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "init.defaultBranch=main",
+]
 
 
 class PatchsetTest(unittest.TestCase):
@@ -38,23 +50,32 @@ class PatchsetTest(unittest.TestCase):
         self.git(self.origin, "commit", "-qm", "base")
         self.commit = self.git(self.origin, "rev-parse", "HEAD")
         self.contract = self.tmp / "contract.json"
-        self.write_contract({"Demo": {"url": str(self.origin),
-                                      "commit": self.commit,
-                                      "path": "packages/apps/Demo"}})
+        self.write_contract(
+            {
+                "Demo": {
+                    "url": str(self.origin),
+                    "commit": self.commit,
+                    "path": "packages/apps/Demo",
+                }
+            }
+        )
         self.patches = self.tmp / "patches"
         (self.patches / "Demo").mkdir(parents=True)
         self.add_patch("0001-change.patch", "change.txt", "one", "two")
 
     def git(self, repo, *args):
-        return subprocess.run([*GIT, "-C", str(repo), *args], check=True,
-                              capture_output=True, text=True).stdout.strip()
+        return subprocess.run(
+            [*GIT, "-C", str(repo), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
 
     def write_contract(self, sources):
         self.contract.write_text(json.dumps({"sources": sources}), encoding="utf-8")
 
     def add_patch(self, name, target, old, new, directory="Demo"):
-        body = (f"diff --git a/{target} b/{target}\n--- a/{target}\n+++ b/{target}\n"
-                f"@@ -1 +1 @@\n-{old}\n+{new}\n")
+        body = (
+            f"diff --git a/{target} b/{target}\n--- a/{target}\n+++ b/{target}\n"
+            f"@@ -1 +1 @@\n-{old}\n+{new}\n"
+        )
         destination = self.patches / directory / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(body, encoding="utf-8")
@@ -62,8 +83,16 @@ class PatchsetTest(unittest.TestCase):
     def run_tool(self, command, *args):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = patchset.main([command, "--contract", str(self.contract),
-                                  "--patches", str(self.patches), *args])
+            code = patchset.main(
+                [
+                    command,
+                    "--contract",
+                    str(self.contract),
+                    "--patches",
+                    str(self.patches),
+                    *args,
+                ]
+            )
         return code, out.getvalue(), err.getvalue()
 
     def cache(self):
@@ -91,10 +120,20 @@ class PatchsetTest(unittest.TestCase):
         self.assertIn("Other: no source of this name in the contract", err)
 
     def test_an_empty_set_is_refused(self):
-        self.write_contract({
-            "Demo": {"url": str(self.origin), "commit": self.commit, "path": "a/Demo"},
-            "Spare": {"url": str(self.origin), "commit": self.commit, "path": "a/Spare"},
-        })
+        self.write_contract(
+            {
+                "Demo": {
+                    "url": str(self.origin),
+                    "commit": self.commit,
+                    "path": "a/Demo",
+                },
+                "Spare": {
+                    "url": str(self.origin),
+                    "commit": self.commit,
+                    "path": "a/Spare",
+                },
+            }
+        )
         (self.patches / "Spare").mkdir()
         code, _, err = self.run_tool("check")
         self.assertEqual(code, 1)
@@ -120,15 +159,29 @@ class PatchsetTest(unittest.TestCase):
         self.assertIn("absolute or escaping path", err)
 
     def test_a_source_whose_path_escapes_the_tree_is_refused(self):
-        self.write_contract({"Demo": {"url": str(self.origin), "commit": self.commit,
-                                      "path": "../Demo"}})
+        self.write_contract(
+            {
+                "Demo": {
+                    "url": str(self.origin),
+                    "commit": self.commit,
+                    "path": "../Demo",
+                }
+            }
+        )
         code, _, err = self.run_tool("check")
         self.assertEqual(code, 2)
         self.assertIn("not a relative path inside the tree", err)
 
     def test_a_url_with_credentials_is_refused(self):
-        self.write_contract({"Demo": {"url": "https://user:token@example.invalid/repo.git",
-                                      "commit": self.commit, "path": "a/Demo"}})
+        self.write_contract(
+            {
+                "Demo": {
+                    "url": "https://user:token@example.invalid/repo.git",
+                    "commit": self.commit,
+                    "path": "a/Demo",
+                }
+            }
+        )
         code, _, err = self.run_tool("check")
         self.assertEqual(code, 2)
         self.assertIn("carries credentials", err)
@@ -139,7 +192,9 @@ class PatchsetTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("applied 1 patch(es) on 1 project(s)", out)
         self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "two\n")
-        self.assertEqual(self.git(self.tmp / "cache" / "Demo", "rev-parse", "HEAD"), self.commit)
+        self.assertEqual(
+            self.git(self.tmp / "cache" / "Demo", "rev-parse", "HEAD"), self.commit
+        )
 
     def test_a_second_apply_refuses_a_modified_checkout(self):
         self.run_tool("apply", "--cache", self.cache())
@@ -153,7 +208,9 @@ class PatchsetTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("0002-stale.patch: does not apply", err)
         self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
-        self.assertEqual(self.git(self.tmp / "cache" / "Demo", "status", "--porcelain"), "")
+        self.assertEqual(
+            self.git(self.tmp / "cache" / "Demo", "status", "--porcelain"), ""
+        )
 
     def test_a_failed_set_rolls_back_what_it_applied(self):
         self.add_patch("0001-change.patch", "change.txt", "one", "two")
@@ -169,7 +226,9 @@ class PatchsetTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("1 restored, 0 already off", out)
         self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
-        self.assertEqual(self.git(self.tmp / "cache" / "Demo", "status", "--porcelain"), "")
+        self.assertEqual(
+            self.git(self.tmp / "cache" / "Demo", "status", "--porcelain"), ""
+        )
         code, out, _ = self.run_tool("restore", "--cache", self.cache())
         self.assertEqual(code, 0)
         self.assertIn("0 restored, 1 already off", out)
@@ -223,9 +282,13 @@ class PatchsetTest(unittest.TestCase):
         self.assertIn("gives no path", err)
 
     def test_a_named_source_needs_a_patch_set(self):
-        code, _, err = self.run_tool("apply", "--cache", self.cache(), "--source", "Demo")
+        code, _, err = self.run_tool(
+            "apply", "--cache", self.cache(), "--source", "Demo"
+        )
         self.assertEqual(code, 0)
-        code, _, err = self.run_tool("apply", "--cache", self.cache(), "--source", "Nope")
+        code, _, err = self.run_tool(
+            "apply", "--cache", self.cache(), "--source", "Nope"
+        )
         self.assertEqual(code, 2)
         self.assertIn("no source named Nope", err)
 
@@ -235,22 +298,47 @@ class CommittedLayoutTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         dest = Path(tmp.name)
-        listed = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "--name-only", "-z",
-                                 "HEAD", "--", "contract", "patches"],
-                                check=True, capture_output=True).stdout.split(b"\0")
+        listed = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(ROOT),
+                "ls-tree",
+                "-r",
+                "--name-only",
+                "-z",
+                "HEAD",
+                "--",
+                "contract",
+                "patches",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout.split(b"\0")
         for raw in listed:
             if not raw:
                 continue
             rel = raw.decode()
             target = dest / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{rel}"],
-                                              check=True, capture_output=True).stdout)
+            target.write_bytes(
+                subprocess.run(
+                    ["git", "-C", str(ROOT), "show", f"HEAD:{rel}"],
+                    check=True,
+                    capture_output=True,
+                ).stdout
+            )
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = patchset.main(["check",
-                                  "--contract", str(dest / "contract/interfaces.json"),
-                                  "--patches", str(dest / "patches")])
+            code = patchset.main(
+                [
+                    "check",
+                    "--contract",
+                    str(dest / "contract/interfaces.json"),
+                    "--patches",
+                    str(dest / "patches"),
+                ]
+            )
         self.assertEqual((code, err.getvalue()), (0, ""))
 
 

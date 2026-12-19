@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """The container kernel fragment check must accept the committed fragment and refuse every drift."""
+
 import contextlib
 import importlib.util
 import io
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SPEC = importlib.util.spec_from_file_location("kernel_config", ROOT / "tools/kernel_config.py")
+SPEC = importlib.util.spec_from_file_location(
+    "kernel_config", ROOT / "tools/kernel_config.py"
+)
+assert SPEC is not None and SPEC.loader is not None
 kernel_config = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(kernel_config)
 
@@ -24,7 +27,8 @@ class FragmentTest(unittest.TestCase):
             "# a comment\n"
             "# an option name in prose is not a setting: CONFIG_FOO=m\n"
             + "".join(f"{option}=y\n" for option in kernel_config.REQUIRED),
-            encoding="utf-8")
+            encoding="utf-8",
+        )
 
     def run_tool(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -38,7 +42,9 @@ class FragmentTest(unittest.TestCase):
         self.assertIn("all built in", out)
 
     def test_a_missing_option_fails(self):
-        text = self.fragment.read_text(encoding="utf-8").replace("CONFIG_SYSVIPC=y\n", "")
+        text = self.fragment.read_text(encoding="utf-8").replace(
+            "CONFIG_SYSVIPC=y\n", ""
+        )
         self.fragment.write_text(text, encoding="utf-8")
         code, _, err = self.run_tool("check")
         self.assertEqual(code, 1)
@@ -46,21 +52,26 @@ class FragmentTest(unittest.TestCase):
 
     def test_a_module_fails(self):
         self.fragment.write_text(
-            self.fragment.read_text(encoding="utf-8") + "CONFIG_SECCOMP_FILTER=m\n", encoding="utf-8")
+            self.fragment.read_text(encoding="utf-8") + "CONFIG_SECCOMP_FILTER=m\n",
+            encoding="utf-8",
+        )
         code, _, err = self.run_tool("check")
         self.assertEqual(code, 1)
         self.assertIn("only builds options in", err)
 
     def test_a_duplicate_option_fails(self):
         self.fragment.write_text(
-            self.fragment.read_text(encoding="utf-8") + "CONFIG_USER_NS=y\n", encoding="utf-8")
+            self.fragment.read_text(encoding="utf-8") + "CONFIG_USER_NS=y\n",
+            encoding="utf-8",
+        )
         code, _, err = self.run_tool("check")
         self.assertEqual(code, 1)
         self.assertIn("CONFIG_USER_NS is set twice", err)
 
     def test_a_line_that_is_not_a_setting_fails(self):
         self.fragment.write_text(
-            self.fragment.read_text(encoding="utf-8") + "USER_NS=y\n", encoding="utf-8")
+            self.fragment.read_text(encoding="utf-8") + "USER_NS=y\n", encoding="utf-8"
+        )
         code, _, err = self.run_tool("check")
         self.assertEqual(code, 1)
         self.assertIn("not a CONFIG_...=value line", err)
@@ -82,8 +93,10 @@ class FragmentTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         target = tree / "kernel/arch/arm64/configs/container.config"
         self.assertIn(str(target), out)
-        self.assertEqual(target.read_text(encoding="utf-8"),
-                         self.fragment.read_text(encoding="utf-8"))
+        self.assertEqual(
+            target.read_text(encoding="utf-8"),
+            self.fragment.read_text(encoding="utf-8"),
+        )
 
     def test_install_refuses_an_absolute_source(self):
         tree = self.make_tree()
