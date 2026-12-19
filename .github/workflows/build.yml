@@ -335,9 +335,11 @@ jobs:
           if [ -f "$home/tree/.repo/local_manifests/linux.xml" ]; then
               cp "$home/tree/.repo/local_manifests/linux.xml" dist/manifest-linux.xml
           fi
-          shopt -s nullglob
-          images=("$out"/*.img)
-          [ "${#images[@]}" -eq 0 ] || cp "${images[@]}" dist/
+          # The five flashable images of the device (scripts/check-product.sh
+          # requires them); the other partition images stay in out/.
+          for image in boot dtbo vbmeta vendor_boot recovery; do
+              cp "$out/$image.img" dist/
+          done
           # Only the zip this run built: the warm out/ keeps older ones.
           zips=()
           for zip in "$out"/lineage-*.zip; do
@@ -523,9 +525,11 @@ jobs:
           if [ -f "$home/tree/.repo/astraloid-synced.xml" ]; then
               cp "$home/tree/.repo/astraloid-synced.xml" dist/manifest-astraloid-synced.xml
           fi
-          shopt -s nullglob
-          images=("$out"/*.img)
-          [ "${#images[@]}" -eq 0 ] || cp "${images[@]}" dist/
+          # The five flashable images of the device (scripts/check-product.sh
+          # requires them); the other partition images stay in out/.
+          for image in boot dtbo vbmeta vendor_boot recovery; do
+              cp "$out/$image.img" dist/
+          done
           # Only the zip this run built: the warm out/ keeps older ones.
           zips=()
           for zip in "$out"/*.zip; do
