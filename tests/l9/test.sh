@@ -110,10 +110,11 @@ native_build() { # <tree>: the three native input tests, run
 if host_native; then
     out=$(native_build "${work}/PcWayland") || die 'the native input tests failed'
 else
-    out=$(container 'cp /repo/tests/l9/test_wl_touch.cc /work/PcWayland/native/tests/ &&
-        make -C /work/PcWayland/native -j"$(nproc)" build/test_wl_input build/test_keymap build/test_wl_touch >/dev/null &&
+    jobs=$(nproc 2>/dev/null || echo 2)
+    out=$(container "cp /repo/tests/l9/test_wl_touch.cc /work/PcWayland/native/tests/ &&
+        make -C /work/PcWayland/native -j${jobs} build/test_wl_input build/test_keymap build/test_wl_touch >/dev/null &&
         /work/PcWayland/native/build/test_wl_input && /work/PcWayland/native/build/test_keymap &&
-        /work/PcWayland/native/build/test_wl_touch') || die 'the native input tests failed in tests/Containerfile.l9'
+        /work/PcWayland/native/build/test_wl_touch") || die 'the native input tests failed in tests/Containerfile.l9'
 fi
 for want in focusSendsEnterAndKeysCarryModifiers lettersFollowShiftAndCapsLock \
     fingersReachWlTouchInTheSurfaceSLogicalCoordinates aClientWithoutWlTouchGetsThePointer; do
