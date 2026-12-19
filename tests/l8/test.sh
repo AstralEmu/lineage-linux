@@ -3,7 +3,7 @@
 # L8: PcWayland full screen on arm64, the wl_shm path, no freeform.
 #
 # Fetches the pinned PcWayland checkout (contract/interfaces.json), applies
-# patches/*.patch in sorted order, and judges the result two ways:
+# patches/PcWayland/*.patch in sorted order, and judges the result two ways:
 #   - native: builds the compositor's host tests and runs the shell suite; the
 #     new checks pass, and the same suite fails once the dmabuf gate is removed
 #     (the test bites);
@@ -37,7 +37,7 @@ fi
 # A scratch copy: the patches are applied here, the cache stays at the pin.
 cp -a "$cache" "$work/pcwayland"
 git -C "$work/pcwayland" checkout -q -- .
-for patch in "$root"/patches/*.patch; do
+for patch in "$root"/patches/PcWayland/*.patch; do
     git -C "$work/pcwayland" apply --check "$patch" || die "$(basename "$patch") does not apply to the pin"
     git -C "$work/pcwayland" apply "$patch"
 done

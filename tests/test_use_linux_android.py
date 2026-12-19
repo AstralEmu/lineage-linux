@@ -1,0 +1,500 @@
+# SPDX-License-Identifier: Apache-2.0
+"""use_linux_android.py integrates the stack into a plain LineageOS tree the
+caller synced: it adds only linux.xml beside the caller's manifests, restores
+earlier patches, applies and verifies, on the host or through a container."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+SPEC = importlib.util.spec_from_file_location(
+    "use_linux_android", ROOT / "tools/use_linux_android.py"
+)
+assert SPEC is not None and SPEC.loader is not None
+use_linux_android = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(use_linux_android)
+
+APP_BP = """android_app {
+    name: "App",
+    system_ext_specific: true,
+    privileged: true,
+}
+"""
+
+CONTAINERD_BP = """cc_binary {
+    name: "daemon",
+    system_ext_specific: true,
+    init_rc: ["daemon.rc"],
+}
+"""
+
+CALLER_MANIFEST = """<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <project name="LineageOS/android_device_vendor_board" path="device/vendor/board" revision="lineage-24.0" />
+</manifest>
+"""
+
+
+def git(*args, cwd):
+    done = subprocess.run(
+        ["git", *args], check=False, cwd=str(cwd), capture_output=True, text=True
+    )
+    if done.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)}: {done.stderr}")
+    return done.stdout.strip()
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.tree = self.tmp / "lineage"
+        (self.tree / ".repo/local_manifests").mkdir(parents=True)
+        self.caller_manifest = self.tree / ".repo/local_manifests/caller.xml"
+        self.caller_manifest.write_text(CALLER_MANIFEST, encoding="utf-8")
+        self.other = self.tree / "keep.txt"
+        self.other.write_text("untouched\n", encoding="utf-8")
+        device = self.tree / "device/vendor/board"
+        device.mkdir(parents=True)
+        (device / "BoardConfigCommon.mk").write_text(
+            "TARGET_KERNEL_SOURCE := kernel/k\n", encoding="utf-8"
+        )
+        (self.tree / "kernel/k/arch/arm64/configs").mkdir(parents=True)
+        app = self.source("apps/App", APP_BP, {"README.md": "app\n"})
+        daemon = self.source("apps/Daemon", CONTAINERD_BP, {"README.md": "daemon\n"})
+        (self.tree / "apps/Daemon/sepolicy/private").mkdir(parents=True)
+        (self.tree / "apps/Daemon/sepolicy/private/file_contexts").write_text(
+            "x\n", encoding="utf-8"
+        )
+        self.stack = self.tmp / "stack"
+        shutil.copytree(ROOT / "tools", self.stack / "tools")
+        (self.stack / "contract").mkdir()
+        self.contract = {
+            "App": {
+                "url": "https://example.invalid/owner/app",
+                "commit": app,
+                "path": "apps/App",
+            },
+            "Daemon": {
+                "url": "https://example.invalid/owner/daemon",
+                "commit": daemon,
+                "path": "apps/Daemon",
+            },
+        }
+        (self.stack / "contract/interfaces.json").write_text(
+            json.dumps({"sources": self.contract}), encoding="utf-8"
+        )
+        patch = self.stack / "patches/App/0001-app-readme.patch"
+        patch.parent.mkdir(parents=True)
+        readme = self.tree / "apps/App/README.md"
+        readme.write_text("app\npatched\n", encoding="utf-8")
+        git(
+            "diff",
+            f"--output={patch}",
+            "--",
+            "README.md",
+            cwd=self.tree / "apps/App",
+        )
+        git("checkout", "--", "README.md", cwd=self.tree / "apps/App")
+
+    def source(self, path, bp, files):
+        dest = self.tree / path
+        dest.mkdir(parents=True)
+        (dest / "Android.bp").write_text(bp, encoding="utf-8")
+        for name, text in files.items():
+            (dest / name).write_text(text, encoding="utf-8")
+        git("init", "-q", ".", cwd=dest)
+        git("add", "-A", cwd=dest)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+            cwd=dest,
+        )
+        return git("rev-parse", "HEAD", cwd=dest)
+
+    def fake_repo(self, directory, log):
+        bindir = self.tmp / directory
+        bindir.mkdir()
+        repo = bindir / "repo"
+        repo.write_text(
+            "#!/bin/sh\n"
+            f"{{ printf 'cwd=%s' \"$PWD\"; printf ' %s' \"$@\"; printf '\\n'; }} >> {log}\n",
+            encoding="utf-8",
+        )
+        repo.chmod(0o755)
+        return str(bindir) + os.pathsep + os.environ["PATH"]
+
+
+class HelperTest(unittest.TestCase):
+    def test_source_names(self):
+        self.assertEqual(
+            use_linux_android.source_names("PcWayland  PcTerminal"),
+            ["PcWayland", "PcTerminal"],
+        )
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.source_names("   ")
+        self.assertIn("empty", str(raised.exception))
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.source_names("ok bad;name -x")
+        self.assertIn("bad;name, -x", str(raised.exception))
+
+    def test_git_failure_is_an_assertion(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with self.assertRaises(AssertionError):
+            git("rev-parse", "--no-such-option", cwd=Path(tmp.name))
+
+    def test_contract_paths(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stack = Path(tmp.name)
+        (stack / "contract").mkdir()
+        contract = stack / "contract/interfaces.json"
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.contract_paths(stack, ["App"])
+        self.assertIn("interfaces.json", str(raised.exception))
+        contract.write_text("{", encoding="utf-8")
+        with self.assertRaises(use_linux_android.StackError):
+            use_linux_android.contract_paths(stack, ["App"])
+        contract.write_text(
+            '{"sources": {"App": {"path": "apps/App"}, "NoPath": {}}}', encoding="utf-8"
+        )
+        self.assertEqual(use_linux_android.contract_paths(stack, ["App"]), ["apps/App"])
+        for name in ("Missing", "NoPath"):
+            with self.assertRaises(use_linux_android.StackError) as raised:
+                use_linux_android.contract_paths(stack, [name])
+            self.assertIn("no source named", str(raised.exception))
+
+    def test_stack_dir_validation(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stack = Path(tmp.name)
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.stack_dir(stack)
+        self.assertIn("tools/integrate.py is missing", str(raised.exception))
+
+    def test_translate_maps_tree_and_stack_only(self):
+        runner = use_linux_android.Runner(
+            "podman", "img", Path("/tmp/t"), Path("/tmp/s")
+        )
+        self.assertEqual(runner.translate("/tmp/t"), "/tree")
+        self.assertEqual(runner.translate("/tmp/t/a/b"), "/tree/a/b")
+        self.assertEqual(runner.translate("/tmp/s"), "/stack")
+        self.assertEqual(runner.translate("/tmp/s/tools/x.py"), "/stack/tools/x.py")
+        self.assertEqual(runner.translate("/usr/bin/python3"), "/usr/bin/python3")
+        self.assertEqual(runner.translate("/tmp/tt"), "/tmp/tt")
+
+    def test_command_podman_and_docker(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        tree, stack = base / "t", base / "s"
+        tree.mkdir()
+        stack.mkdir()
+        podman = use_linux_android.Runner("podman", "img", tree, stack)
+        argv, cwd = podman.command(["python3", str(stack / "tools/x.py")], cwd=tree)
+        self.assertIsNone(cwd)
+        self.assertEqual(argv[:3], ["podman", "run", "--rm"])
+        self.assertIn("--userns=keep-id", argv)
+        self.assertIn(f"{tree.resolve()}:/tree", argv)
+        self.assertIn(f"{stack.resolve()}:/stack:ro", argv)
+        self.assertEqual(argv[-3:], ["img", "python3", "/stack/tools/x.py"])
+        self.assertIn("/tree", argv)
+        docker = use_linux_android.Runner("docker", "img", tree, stack)
+        argv, _ = docker.command(["true"])
+        self.assertIn("--user", argv)
+        self.assertIn(f"{os.getuid()}:{os.getgid()}", argv)
+        self.assertEqual(argv[-2:], ["img", "true"])
+
+    def test_command_needs_repo_for_the_sync(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        tree, stack = base / "t", base / "s"
+        tree.mkdir()
+        stack.mkdir()
+        runner = use_linux_android.Runner("podman", "img", tree, stack)
+        with (
+            mock.patch.object(shutil, "which", return_value=None),
+            self.assertRaises(use_linux_android.StackError) as raised,
+        ):
+            runner.command(["repo", "sync"], cwd=tree, needs_repo=True)
+        self.assertIn("needs repo on the host", str(raised.exception))
+        with mock.patch.object(shutil, "which", return_value="/usr/bin/repo"):
+            argv, _ = runner.command(["repo", "sync"], cwd=tree, needs_repo=True)
+        self.assertIn("/usr/bin/repo:/usr/local/bin/repo:ro", argv)
+
+    def test_run_failure_and_missing_engine(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        runner = use_linux_android.Runner("podman", "img", base, base)
+        with (
+            mock.patch.object(subprocess, "run", side_effect=OSError("no engine")),
+            self.assertRaises(use_linux_android.StackError) as raised,
+        ):
+            runner.run(["true"])
+        self.assertIn("podman: no engine", str(raised.exception))
+        with (
+            mock.patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 3, "", ""),
+            ),
+            self.assertRaises(use_linux_android.StackError) as raised,
+        ):
+            runner.run(["podman", "run"])
+        self.assertIn("exit 3", str(raised.exception))
+
+
+class IntegrateTest(Fixture):
+    def run_tool(self, **kwargs):
+        out = io.StringIO()
+        sources = kwargs.pop("sources", "App Daemon")
+        options = {"engine": "host", "sync": False, "out": out.write}
+        options.update(kwargs)
+        use_linux_android.run(self.tree, self.stack, sources, **options)
+        return out.getvalue()
+
+    def test_plain_tree_gets_only_linux_manifest_and_keeps_caller_files(self):
+        self.assertFalse((self.tree / ".repo/local_manifests/device.xml").exists())
+        out = self.run_tool()
+        manifests = sorted(
+            p.name for p in (self.tree / ".repo/local_manifests").iterdir()
+        )
+        self.assertEqual(manifests, ["caller.xml", "linux.xml"])
+        self.assertEqual(
+            self.caller_manifest.read_text(encoding="utf-8"), CALLER_MANIFEST
+        )
+        self.assertEqual(self.other.read_text(encoding="utf-8"), "untouched\n")
+        self.assertIn("use_linux_android:", out)
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("written by tools/integrate.py", board)
+        product = (self.tree / "vendor/extra/linux/product.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("PRODUCT_PACKAGES += ", product)
+        # The App patch of the stack is applied by integrate.py apply.
+        self.assertEqual(
+            (self.tree / "apps/App/README.md").read_text(encoding="utf-8"),
+            "app\npatched\n",
+        )
+
+    def test_earlier_patches_are_restored_before_apply(self):
+        git(
+            "apply",
+            str(self.stack / "patches/App/0001-app-readme.patch"),
+            cwd=self.tree / "apps/App",
+        )
+        self.run_tool()
+        self.assertEqual(
+            (self.tree / "apps/App/README.md").read_text(encoding="utf-8"),
+            "app\npatched\n",
+        )
+
+    def test_sync_runs_only_the_selected_projects(self):
+        log = self.tmp / "repo.log"
+        path = self.fake_repo("bin", log)
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            self.run_tool(sync=True)
+        line = log.read_text(encoding="utf-8").strip()
+        self.assertTrue(line.startswith(f"cwd={self.tree.resolve()} sync "), line)
+        self.assertIn("--force-sync", line)
+        self.assertTrue(line.endswith(" apps/App apps/Daemon"), line)
+        self.assertEqual(
+            sorted(p.name for p in (self.tree / ".repo/local_manifests").iterdir()),
+            ["caller.xml", "linux.xml"],
+        )
+
+    def test_a_source_without_a_patch_set_skips_the_restore(self):
+        contract_file = self.stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        contract["sources"]["NoPatch"] = {
+            "url": "https://example.invalid/owner/app",
+            "commit": "0" * 40,
+            "path": "apps/App",
+        }
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+        log = self.tmp / "nopatch.log"
+        bindir = self.tmp / "bin-nopatch"
+        bindir.mkdir()
+        # A failing podman proves no restore call was made: the first call is the manifest.
+        engine = bindir / "podman"
+        engine.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        engine.chmod(0o755)
+        with mock.patch.dict(
+            os.environ, {"PATH": str(bindir) + os.pathsep + os.environ["PATH"]}
+        ):
+            use_linux_android.run(
+                self.tree,
+                self.stack,
+                "NoPatch",
+                engine="podman",
+                sync=False,
+                verify=False,
+                out=lambda _l: None,
+            )
+        lines = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("/stack/tools/local_manifest.py", lines[0])
+        self.assertIn(
+            "/stack/tools/integrate.py apply /tree --source NoPatch", lines[1]
+        )
+
+    def test_unknown_sources_and_bad_engine_are_refused(self):
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            self.run_tool(sources="NoSuch")
+        self.assertIn("no source named NoSuch", str(raised.exception))
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            self.run_tool(engine="lxc")
+        self.assertIn("engine must be one of", str(raised.exception))
+
+    def test_a_tree_without_repo_is_refused(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.run(
+                plain, self.stack, "App", sync=False, verify=False, out=lambda _l: None
+            )
+        self.assertIn("not a synced LineageOS tree", str(raised.exception))
+
+    def test_container_engine_receives_translated_calls(self):
+        log = self.tmp / "engine.log"
+        bindir = self.tmp / "bin-engine"
+        bindir.mkdir()
+        engine = bindir / "podman"
+        engine.write_text(
+            "#!/bin/sh\n"
+            f"{{ printf '%s' \"$PWD\"; for a in \"$@\"; do printf ' %s' \"$a\"; done; printf '\\n'; }} >> {log}\n"
+            'case " $* " in *verify*) exit 4 ;; esac\n',
+            encoding="utf-8",
+        )
+        engine.chmod(0o755)
+        env = {"PATH": str(bindir) + os.pathsep + os.environ["PATH"]}
+        with mock.patch.dict(os.environ, env):
+            with self.assertRaises(use_linux_android.StackError) as raised:
+                use_linux_android.run(
+                    self.tree,
+                    self.stack,
+                    "App Daemon",
+                    engine="podman",
+                    image="myimage",
+                    sync=False,
+                    out=lambda _l: None,
+                )
+            self.assertIn("exit 4", str(raised.exception))
+            calls = log.read_text(encoding="utf-8").splitlines()
+            joined = "\n".join(calls)
+            self.assertEqual(len(calls), 4, joined)
+            self.assertIn("myimage", calls[0])
+            self.assertIn(f"{self.tree.resolve()}:/tree", calls[0])
+            self.assertIn(
+                "/stack/tools/patchset.py restore --tree /tree --source App", calls[0]
+            )
+            self.assertIn("/stack/tools/local_manifest.py", calls[1])
+            self.assertIn(
+                "/stack/tools/integrate.py apply /tree --source App --source Daemon",
+                calls[2],
+            )
+            self.assertIn(
+                "/stack/tools/integrate.py verify /tree --source App --source Daemon",
+                calls[3],
+            )
+            log.write_text("", encoding="utf-8")
+            use_linux_android.run(
+                self.tree,
+                self.stack,
+                "App Daemon",
+                engine="podman",
+                image="myimage",
+                sync=False,
+                verify=False,
+                out=lambda _l: None,
+            )
+            calls = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len([c for c in calls if "verify" in c]), 0)
+
+
+class MainTest(Fixture):
+    def call(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = use_linux_android.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_usage_error(self):
+        code, _, err = self.call()
+        self.assertEqual(code, 2)
+        self.assertIn("--tree and --stack are required", err)
+
+    def test_success_on_the_host(self):
+        code, out, err = self.call(
+            "--tree",
+            str(self.tree),
+            "--stack",
+            str(self.stack),
+            "--sources",
+            "App Daemon",
+            "--no-sync",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("use_linux_android:", out)
+
+    def test_failure_returns_one(self):
+        code, _, err = self.call(
+            "--tree",
+            str(self.tree),
+            "--stack",
+            str(self.stack),
+            "--sources",
+            "NoSuch",
+            "--no-sync",
+            "--no-verify",
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("no source named NoSuch", err)
+
+    def test_entry_point(self):
+        argv = [
+            "use_linux_android.py",
+            "--tree",
+            str(self.tree),
+            "--stack",
+            str(self.stack),
+            "--sources",
+            "App Daemon",
+            "--no-sync",
+            "--no-verify",
+        ]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(SystemExit) as exited,
+        ):
+            runpy.run_path(
+                str(ROOT / "tools/use_linux_android.py"), run_name="__main__"
+            )
+        self.assertEqual(exited.exception.code, 0)
