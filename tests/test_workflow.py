@@ -324,3 +324,136 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(
             head, ["#!/usr/bin/env bash", "# SPDX-License-Identifier: Apache-2.0"]
         )
+
+
+ACTION = ROOT / ".github/actions/linux-android/action.yml"
+INTEGRATE = ROOT / ".github/workflows/integrate.yml"
+README = ROOT / "README.md"
+
+
+def yaml_blocks(text):
+    """The fenced yaml code blocks of a markdown file."""
+    blocks, current = [], None
+    for line in text.splitlines():
+        if current is None and line.strip() == "```yaml":
+            current = []
+        elif current is not None and line.strip() == "```":
+            blocks.append("\n".join(current))
+            current = None
+        elif current is not None:
+            current.append(line)
+    return blocks
+
+
+class ShareTest(unittest.TestCase):
+    """L23: the composite action, the reusable workflow and the README snippets."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.action = ACTION.read_text(encoding="utf-8")
+        cls.integrate = INTEGRATE.read_text(encoding="utf-8")
+        cls.readme = README.read_text(encoding="utf-8")
+
+    def test_action_is_a_composite_with_its_inputs(self):
+        self.assertIn("runs:\n  using: composite\n", self.action)
+        for name in (
+            "tree",
+            "sources",
+            "repository",
+            "ref",
+            "local_path",
+            "engine",
+            "image",
+            "verify",
+            "sync",
+        ):
+            self.assertIn(f"\n  {name}:\n", self.action)
+        self.assertIn("default: PcWayland PcTerminal zstd", self.action)
+        self.assertIn("tools/use_linux_android.py", self.action)
+        self.assertIn("persist-credentials: false", self.action)
+        self.assertIn("shell: bash", self.action)
+
+    def test_action_keeps_the_callers_tree_and_device(self):
+        self.assertNotIn("device.xml", self.action)
+        self.assertNotIn("astraloid", self.action.lower())
+        self.assertNotIn("lineage-linux-build", self.action)
+        self.assertNotIn("local_manifests/device", self.action)
+
+    def test_integrate_is_a_reusable_workflow(self):
+        self.assertIn("on:\n  workflow_call:\n", self.integrate)
+        self.assertIn("device:\n", self.integrate)
+        self.assertIn("required: true", self.integrate)
+        for name in (
+            "branch",
+            "variant",
+            "sources",
+            "manifest_url",
+            "tree",
+            "build",
+            "runs_on",
+            "stack_repository",
+            "stack_ref",
+        ):
+            self.assertIn(f"\n      {name}:\n", self.integrate)
+        self.assertIn("permissions:\n  contents: read\n", self.integrate)
+        self.assertNotIn("pull_request", self.integrate)
+        self.assertIn("tools/use_linux_android.py", self.integrate)
+        self.assertIn("if: inputs.build", self.integrate)
+        self.assertIn('breakfast "$LINUX_ANDROID_DEVICE"', self.integrate)
+        self.assertIn("persist-credentials: false", self.integrate)
+        self.assertNotIn("device.xml", self.integrate)
+
+    def test_readme_documents_both_ways(self):
+        self.assertIn("## Use in your own LineageOS build", self.readme)
+        self.assertIn("composite action", self.readme)
+        self.assertIn("workflow_call", self.readme)
+        blocks = yaml_blocks(self.readme)
+        self.assertGreaterEqual(len(blocks), 2)
+        action_block = blocks[0]
+        self.assertIn(
+            "uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow",
+            action_block,
+        )
+        self.assertIn(
+            "tree: ${{ github.workspace }}/lineage",
+            action_block,
+        )
+        workflow_block = blocks[1]
+        self.assertIn(
+            "uses: AstralEmu/lineage-linux/.github/workflows/integrate.yml@flow",
+            workflow_block,
+        )
+        self.assertIn("device: your_device", workflow_block)
+        self.assertIn("build: true", workflow_block)
+
+    def test_readme_input_table_matches_the_action(self):
+        section = self.readme[
+            self.readme.index("| Input |") : self.readme.index("### Full job")
+        ]
+        listed = set()
+        for line in section.splitlines():
+            if line.startswith("| `"):
+                listed.add(line.split("`")[1])
+        self.assertEqual(
+            listed,
+            {
+                "tree",
+                "sources",
+                "engine",
+                "image",
+                "sync",
+                "verify",
+                "local_path",
+                "repository",
+                "ref",
+            },
+        )
+        for name in listed:
+            self.assertIn(f"\n  {name}:\n", self.action)
+
+    def test_readme_workflow_inputs_match_the_workflow(self):
+        start = self.readme.index("Inputs: `device`")
+        paragraph = self.readme[start : self.readme.index("\n\n", start)]
+        for name in ("device", "branch", "variant", "sources", "build", "runs_on"):
+            self.assertIn(f"`{name}`", paragraph)
+            self.assertIn(f"\n      {name}:\n", self.integrate)
