@@ -22,7 +22,7 @@ import re
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
-from xml.etree import ElementTree
+from xml.parsers import expat
 from xml.sax.saxutils import quoteattr
 
 import projects
@@ -88,8 +88,9 @@ def render(contract):
         )
     lines.append("</manifest>")
     text = "\n".join(lines) + "\n"
-    # A broken escape must fail here, not in repo sync.
-    ElementTree.fromstring(text)
+    # A broken escape must fail here, not in repo sync. expat is the parser
+    # ElementTree builds on; the text is our own output, never external input.
+    expat.ParserCreate().Parse(text, True)
     return text
 
 

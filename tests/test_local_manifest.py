@@ -5,10 +5,12 @@ import contextlib
 import importlib.util
 import io
 import json
+import runpy
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -195,6 +197,120 @@ class RenderTest(unittest.TestCase):
         self.assertEqual((code, err.getvalue()), (0, ""))
         self.assertIn("matches the contract", out.getvalue())
 
+    def test_a_host_without_a_name_is_refused(self):
+        with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+            self.render(
+                {
+                    "Zed": {
+                        "url": "https://---/owner/zed",
+                        "commit": COMMIT,
+                        "path": "a/Zed",
+                    }
+                }
+            )
+        self.assertIn("no host to name a remote after", str(caught.exception))
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_two_hosts_that_normalise_to_one_remote_are_refused(self):
+        with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+            self.render(
+                {
+                    "One": {
+                        "url": "https://GitHub.com/owner/one",
+                        "commit": COMMIT,
+                        "path": "a/One",
+                    },
+                    "Two": {
+                        "url": "https://github.com/owner/two",
+                        "commit": COMMIT,
+                        "path": "a/Two",
+                    },
+                }
+            )
+        self.assertIn("two hosts want the same remote name", str(caught.exception))
+
+    def test_a_url_without_an_owner_and_repository_is_refused(self):
+        with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+            self.render(
+                {
+                    "Zed": {
+                        "url": "https://github.com/onlyrepo",
+                        "commit": COMMIT,
+                        "path": "a/Zed",
+                    }
+                }
+            )
+        self.assertIn("no owner/repository name", str(caught.exception))
+
+    def test_the_cli_entry_point_runs_main(self):
+        output = self.tmp / "cli.xml"
+        argv = [
+            "local_manifest.py",
+            "--contract",
+            str(self.write(self.contract)),
+            "--output",
+            str(output),
+        ]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            runpy.run_path(str(TOOLS / "local_manifest.py"), run_name="__main__")
+        self.assertEqual(caught.exception.code, 0)
+        self.assertTrue(output.is_file())
+
+
+class ProjectsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def write(self, text):
+        path = self.tmp / "contract.json"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def assert_load_fails(self, text, wanted):
+        with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+            local_manifest.projects.load(self.write(text))
+        self.assertIn(wanted, str(caught.exception))
+
+    def test_safe_path_refuses_values_outside_the_tree(self):
+        for value in (None, "", "a\\b", "/absolute", "..", "a/../b", "./a", "."):
+            self.assertFalse(local_manifest.projects.safe_path(value), repr(value))
+        self.assertTrue(local_manifest.projects.safe_path("packages/apps/Zed"))
+
+    def test_an_unusable_contract_file_is_refused(self):
+        with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+            local_manifest.projects.load(self.tmp / "absent.json")
+        self.assertIn("absent.json", str(caught.exception))
+        self.assert_load_fails("{not json", "JSONDecodeError")
+        self.assert_load_fails("{}", "'sources'")
+
+    def test_sources_must_be_a_non_empty_object(self):
+        self.assert_load_fails('{"sources": []}', "non-empty object")
+        self.assert_load_fails('{"sources": {}}', "non-empty object")
+
+    def test_each_source_is_validated(self):
+        commit = "a" * 40
+        self.assert_load_fails(
+            json.dumps(
+                {"sources": {"1bad": {"url": "https://h/o/r", "commit": commit}}}
+            ),
+            "is not [A-Za-z][A-Za-z0-9_.-]*",
+        )
+        self.assert_load_fails(
+            json.dumps({"sources": {"Ok": "not-an-object"}}),
+            "is not an object",
+        )
+        for url in ("", "-option", "https://host/a\nline", None):
+            self.assert_load_fails(
+                json.dumps({"sources": {"Ok": {"url": url, "commit": commit}}}),
+                "url is missing or unusable",
+            )
+        self.assert_load_fails(
+            json.dumps({"sources": {"Ok": {"url": "https://h/o/r", "commit": "XYZ"}}}),
+            "commit is not a 40-digit lowercase sha1",
+        )
