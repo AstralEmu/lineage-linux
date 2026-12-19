@@ -1,11 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 name: build
-# ROM build of the Linux stack of this repository on the self-hosted runner: the
-# first run syncs a LineageOS tree for this repository (tools/local_manifest.py
-# writes the local manifest of the chosen sources, manifests/device.xml the
-# device projects), then tools/integrate.py installs the integration into the
-# tree, the build container builds it, then verify and check-output read the
-# tree and the built product.
+# ROM build of the Linux stack of this repository on the self-hosted runner, in
+# one of two modes chosen by the astraloid_ref input:
+# - standalone (astraloid_ref empty, the default): the first run syncs a
+#   LineageOS tree for this repository (tools/local_manifest.py writes the local
+#   manifest of the chosen sources, manifests/device.xml the device projects),
+#   then tools/integrate.py installs the integration into the tree, the build
+#   container builds it, then verify and check-output read the tree and the
+#   built product.
+# - connected (astraloid_ref set): the ROM of the Astraloid overlay
+#   (AstralEmu/Astraloid at that ref, in its own persistent home next to the
+#   runner's workspace, with a warm tree) with this repository's Linux stack
+#   added to the same tree. Astraloid's CLI syncs the tree with its own manifest
+#   (astraloid.xml) and this repository's linux.xml; its prepare phase runs,
+#   then tools/integrate.py apply right after it in that same keyless prepare
+#   container (tools/connected-engine.sh completes the prepare run), then its
+#   compile phase with the signing keys and the ccache; Astraloid's own
+#   check-product, integrate.py verify and check-output read the result. The
+#   Astraloid home is shared with Astraloid's own builds: never run a connected
+#   build while an Astraloid ROM build is running.
 # The console flash stays out of CI: integrate.py flash runs on the host where
 # the device is attached.
 # Never add pull_request here: the build job runs on a self-hosted runner, where
@@ -28,6 +41,32 @@ on:
         required: false
         type: string
         default: userdebug
+      astraloid_ref:
+        description: Astraloid branch, tag or commit to build the overlay into the tree; empty builds pure LineageOS (standalone)
+        required: false
+        type: string
+        default: ''
+      astraloid_repository:
+        description: Repository holding the Astraloid overlay of the connected mode
+        required: false
+        type: string
+        default: AstralEmu/Astraloid
+      astraloid_home:
+        description: Persistent build directory on the runner of the connected mode; empty uses the repository variable or the Astraloid home next to the runner's workspace
+        required: false
+        type: string
+        default: ''
+      astraloid_keys_dir:
+        description: Signing keys directory on the runner of the connected mode; empty uses the repository variable or the runner's $HOME/.android-certs
+        required: false
+        type: string
+        default: ''
+      signing:
+        description: Connected mode only; release signs with the keys of the runner, test is a development build
+        required: false
+        type: choice
+        options: [release, test]
+        default: release
 
 permissions:
   contents: read
@@ -57,6 +96,7 @@ jobs:
   rom:
     name: ROM build (self-hosted)
     needs: [test]
+    if: inputs.astraloid_ref == ''
     runs-on: ${{ fromJSON(vars.ASTRALOID_RUNNER_LABELS || '["self-hosted","linux","x64"]') }}
     timeout-minutes: 1440
     env:
@@ -268,6 +308,193 @@ jobs:
           # Only the zip this run built: the warm out/ keeps older ones.
           zips=()
           for zip in "$out"/lineage-*.zip; do
+              if [ "$zip" -nt "$home/build-start" ]; then zips+=("$zip"); fi
+          done
+          if [ "${#zips[@]}" -eq 0 ]; then
+              echo "::warning::no ROM zip newer than the start of this build in $out"
+          else
+              cp "${zips[@]}" dist/
+          fi
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+      - name: Upload the build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rom
+          path: dist/
+          compression-level: 0
+
+  # Connected mode: the Astraloid overlay of inputs.astraloid_ref and this
+  # repository's Linux stack in the Astraloid home of the runner (see the header).
+  rom-overlay:
+    name: ROM build with the Astraloid overlay (self-hosted)
+    needs: [test]
+    if: inputs.astraloid_ref != ''
+    runs-on: ${{ fromJSON(vars.ASTRALOID_RUNNER_LABELS || '["self-hosted","linux","x64"]') }}
+    timeout-minutes: 1440
+    env:
+      ASTRALOID_HOME: ${{ inputs.astraloid_home || vars.ASTRALOID_HOME }}
+      ASTRALOID_REQUIRE_PERSISTENT_HOME: "1"
+      ASTRALOID_KEYS_DIR: ${{ inputs.astraloid_keys_dir || vars.ASTRALOID_KEYS_DIR }}
+      ASTRALOID_SIGNING: ${{ inputs.signing }}
+      ASTRALOID_DEVICE: ${{ inputs.device || 'odin2thor' }}
+      ASTRALOID_BRANCH: ${{ inputs.branch }}
+      ASTRALOID_VARIANT: ${{ inputs.variant }}
+      # The sources of the Linux build; Launcher3 stays out (its fork is L11/L13 work).
+      LINUX_SOURCES: PcWayland PcTerminal zstd
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the Astraloid overlay
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.astraloid_repository }}
+          ref: ${{ inputs.astraloid_ref }}
+          path: astraloid
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Wiki checkout of the overlay
+        env:
+          SRC_REPO: ${{ inputs.astraloid_repository }}
+        run: |
+          set -euo pipefail
+          # docs/ of the overlay is the symlink ../Astraloid.wiki.
+          rm -rf Astraloid.wiki
+          git clone --depth 1 "https://github.com/${SRC_REPO}.wiki.git" Astraloid.wiki
+      - name: Resolve the home directory of the Astraloid tree
+        run: |
+          set -euo pipefail
+          if [ -z "${ASTRALOID_HOME:-}" ]; then
+              # The Astraloid home lives next to the runner's workspace: the warm
+              # tree and out/ of Astraloid's own builds on this runner.
+              home=$(dirname "$RUNNER_WORKSPACE")/astraloid
+              echo "ASTRALOID_HOME=$home" >> "$GITHUB_ENV"
+              ASTRALOID_HOME=$home
+          fi
+          case "$ASTRALOID_HOME" in
+              /*) ;;
+              *) echo "::error::ASTRALOID_HOME must be an absolute path: $ASTRALOID_HOME"; exit 1 ;;
+          esac
+          mkdir -p "$ASTRALOID_HOME"
+          df -h "$ASTRALOID_HOME"
+      - name: Check the runner environment
+        run: |
+          set -euo pipefail
+          engine=${CONTAINER_ENGINE:-}
+          if [ -z "$engine" ]; then
+              for candidate in podman docker; do
+                  if command -v "$candidate" >/dev/null 2>&1; then engine=$candidate; break; fi
+              done
+          fi
+          [ -n "$engine" ] || { echo "::error::podman or docker is required on the runner"; exit 1; }
+          [ -x "$GITHUB_WORKSPACE/tools/connected-engine.sh" ] \
+              || { echo "::error::tools/connected-engine.sh is missing or not executable"; exit 1; }
+          astraloid/astraloid precheck
+      - name: Refuse a running build container of the Astraloid home
+        run: |
+          set -euo pipefail
+          engine=${CONTAINER_ENGINE:-}
+          if [ -z "$engine" ]; then
+              for candidate in podman docker; do
+                  if command -v "$candidate" >/dev/null 2>&1; then engine=$candidate; break; fi
+              done
+          fi
+          name=$(bash -c 'source "$1/scripts/lib.sh" && build_container_name "$2"' _ \
+              "$GITHUB_WORKSPACE/astraloid" "$ASTRALOID_HOME")
+          if "$engine" container inspect "$name" >/dev/null 2>&1; then
+              echo "::error::$name exists: an Astraloid or connected build holds $ASTRALOID_HOME; wait for it to finish (a container left by a cancelled job is stopped on the runner with ./astraloid stop)"
+              exit 1
+          fi
+      - name: Sync the tree with the Astraloid and Linux manifests
+        run: |
+          set -euo pipefail
+          home="${ASTRALOID_HOME:?ASTRALOID_HOME is not set}"
+          tree="$home/tree"
+          mkdir -p "$tree/.repo/local_manifests" "$home/home"
+          read -r -a sources <<< "$LINUX_SOURCES"
+          source_args=()
+          for name in "${sources[@]}"; do source_args+=(--source "$name"); done
+          # linux.xml names this repository's sources; the Thor device projects come
+          # from astraloid.xml (the same nine paths as the standalone device manifest,
+          # which must never be copied into this home too).
+          python3 tools/local_manifest.py "${source_args[@]}" \
+              --output "$tree/.repo/local_manifests/linux.xml"
+          # Take earlier patches of this repository off before the sync, so it never
+          # meets a modified worktree; a first run has no checkout yet.
+          mapfile -t ours < <(python3 -c 'import json, sys
+          c = json.load(open(sys.argv[1]))["sources"]
+          for n in sys.argv[2:]:
+              print(n, c[n]["path"], sep="\t")' contract/interfaces.json "${sources[@]}")
+          for entry in "${ours[@]}"; do
+              name=${entry%%$'\t'*}
+              path=${entry#*$'\t'}
+              if [ -e "$tree/$path/.git" ]; then
+                  python3 tools/patchset.py restore --tree "$tree" --source "$name"
+              fi
+          done
+          astraloid/astraloid sync
+      - name: Build the ROM with the Astraloid overlay and the Linux stack
+        env:
+          # Authenticates the resolver of the preinstalled apps (read-only token of the job).
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          home="${ASTRALOID_HOME:?ASTRALOID_HOME is not set}"
+          touch "$home/build-start"
+          real=${CONTAINER_ENGINE:-}
+          export LINEAGE_REPO="$GITHUB_WORKSPACE"
+          export LINEAGE_SOURCES
+          [ -z "$real" ] || export REAL_CONTAINER_ENGINE="$real"
+          # tools/connected-engine.sh completes Astraloid's prepare container: the
+          # Linux stack is applied after apply_overlay and before the compile phase.
+          CONTAINER_ENGINE="$GITHUB_WORKSPACE/tools/connected-engine.sh" astraloid/astraloid build
+      - name: Stop the build container of a cancelled job
+        if: cancelled()
+        run: astraloid/astraloid stop
+      - name: Verify the tree against this repository
+        run: |
+          set -euo pipefail
+          args=()
+          for name in $LINUX_SOURCES; do args+=(--source "$name"); done
+          python3 tools/integrate.py verify "$ASTRALOID_HOME/tree" "${args[@]}"
+      - name: Verify the built product against the Astraloid overlay
+        run: astraloid/astraloid check
+      - name: Check the built product tree and kernel configuration
+        run: |
+          set -euo pipefail
+          args=()
+          for name in $LINUX_SOURCES; do args+=(--source "$name"); done
+          out="$ASTRALOID_HOME/tree/out/target/product/${ASTRALOID_DEVICE:?ASTRALOID_DEVICE is not set}"
+          python3 tools/integrate.py check-output "$out" --tree "$ASTRALOID_HOME/tree" "${args[@]}"
+      - name: Collect the outputs
+        if: always()
+        run: |
+          set -euo pipefail
+          home="${ASTRALOID_HOME:?ASTRALOID_HOME is not set}"
+          out="$home/tree/out/target/product/${ASTRALOID_DEVICE:-odin2thor}"
+          rm -rf dist
+          mkdir -p dist
+          printf 'mode=connected\nastraloid=%s\nastraloid_ref=%s\nversion=%s\ncommit=%s\nevent=%s\nrun=%s/%s\nsigning=%s\n' \
+              "$(git -C astraloid describe --always --dirty)" "$(git -C astraloid rev-parse HEAD)" \
+              "$(git describe --always --dirty)" "$(git rev-parse HEAD)" \
+              "${GITHUB_EVENT_NAME:-local}" "${GITHUB_RUN_ID:-0}" "${GITHUB_RUN_ATTEMPT:-0}" \
+              "${ASTRALOID_SIGNING:?}" > dist/build-info.txt
+          if [ -f "$home/tree/.repo/local_manifests/linux.xml" ]; then
+              cp "$home/tree/.repo/local_manifests/linux.xml" dist/manifest-linux.xml
+          fi
+          if [ -f "$home/tree/.repo/astraloid-synced.xml" ]; then
+              cp "$home/tree/.repo/astraloid-synced.xml" dist/manifest-astraloid-synced.xml
+          fi
+          shopt -s nullglob
+          images=("$out"/*.img)
+          [ "${#images[@]}" -eq 0 ] || cp "${images[@]}" dist/
+          # Only the zip this run built: the warm out/ keeps older ones.
+          zips=()
+          for zip in "$out"/*.zip; do
               if [ "$zip" -nt "$home/build-start" ]; then zips+=("$zip"); fi
           done
           if [ "${#zips[@]}" -eq 0 ]; then
