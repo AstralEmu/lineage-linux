@@ -1,0 +1,7 @@
+# Host test environment of the PcWayland patches: the compositor's own host build
+# (native/Makefile) needs wayland-scanner, libwayland-server/-client and libxkbcommon.
+ARG IMAGE=docker.io/library/debian:stable-slim
+FROM ${IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential pkg-config libwayland-dev libwayland-bin libxkbcommon-dev git \
+    && rm -rf /var/lib/apt/lists/*
