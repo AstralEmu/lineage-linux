@@ -5,11 +5,13 @@ import contextlib
 import importlib.util
 import io
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
@@ -292,6 +294,228 @@ class PatchsetTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("no source named Nope", err)
 
+    # -- layout and error paths ------------------------------------------------
+    def test_an_empty_patch_is_refused(self):
+        (self.patches / "Demo" / "0002-empty.patch").write_bytes(b"")
+        code, _, err = self.run_tool("check")
+        self.assertEqual(code, 1)
+        self.assertIn("the file is empty", err)
+
+    def test_a_crlf_patch_is_refused(self):
+        (self.patches / "Demo" / "0002-crlf.patch").write_bytes(
+            b"diff --git a/x b/x\r\n--- a/x\r\n+++ b/x\r\n@@ -1 +1 @@\r\n-a\r\n+b\r\n"
+        )
+        code, _, err = self.run_tool("check")
+        self.assertEqual(code, 1)
+        self.assertIn("CRLF line endings", err)
+
+    def test_a_patch_without_a_diff_header_is_refused(self):
+        (self.patches / "Demo" / "0002-header.patch").write_text(
+            "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n", encoding="utf-8"
+        )
+        code, _, err = self.run_tool("check")
+        self.assertEqual(code, 1)
+        self.assertIn('no "diff --git" header', err)
+
+    def test_a_new_file_patch_is_accepted(self):
+        (self.patches / "Demo" / "0002-new.patch").write_text(
+            "diff --git a/new.txt b/new.txt\nnew file mode 100644\n"
+            "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hello\n",
+            encoding="utf-8",
+        )
+        code, out, err = self.run_tool("check")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("2 patch(es)", out)
+
+    def test_a_symlinked_set_is_refused(self):
+        (self.patches / "Link").symlink_to(self.patches / "Demo")
+        code, _, err = self.run_tool("check")
+        self.assertEqual(code, 1)
+        self.assertIn("Link: a patch set is a directory, not a link", err)
+
+    def test_a_hidden_entry_is_refused(self):
+        (self.patches / ".hidden").write_text("x\n", encoding="utf-8")
+        code, _, err = self.run_tool("check")
+        self.assertEqual(code, 1)
+        self.assertIn(".hidden: a hidden entry is not a patch set", err)
+
+    def test_a_non_patch_file_in_a_set_is_refused(self):
+        (self.patches / "Demo" / "README.md").write_text("x\n", encoding="utf-8")
+        code, _, err = self.run_tool("check")
+        self.assertEqual(code, 1)
+        self.assertIn("Demo/README.md: not a .patch file", err)
+
+    def test_a_symlinked_patch_is_refused(self):
+        link = self.patches / "Demo" / "0002-link.patch"
+        link.symlink_to(self.patches / "Demo" / "0001-change.patch")
+        code, _, err = self.run_tool("check")
+        self.assertEqual(code, 1)
+        self.assertIn("Demo/0002-link.patch: not a regular file", err)
+
+    def test_a_missing_patch_directory_is_refused(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = patchset.main(
+                [
+                    "check",
+                    "--contract",
+                    str(self.contract),
+                    "--patches",
+                    str(self.tmp / "absent"),
+                ]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("no patch directory", err.getvalue())
+
+    def test_a_contract_source_without_a_patch_set_is_refused(self):
+        self.write_contract(
+            {
+                "Demo": {
+                    "url": str(self.origin),
+                    "commit": self.commit,
+                    "path": "packages/apps/Demo",
+                },
+                "Spare": {
+                    "url": str(self.origin),
+                    "commit": self.commit,
+                    "path": "a/Spare",
+                },
+            }
+        )
+        code, _, err = self.run_tool(
+            "apply", "--cache", self.cache(), "--source", "Spare"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("no patch set for Spare", err)
+
+    def test_git_ok_reports_a_failure(self):
+        notrepo = self.tmp / "notrepo"
+        notrepo.mkdir()
+        with self.assertRaises(patchset.projects.ProjectError) as caught:
+            patchset.git_ok("rev-parse", "HEAD", cwd=str(notrepo))
+        self.assertIn(f"git rev-parse HEAD in {notrepo}", str(caught.exception))
+        with self.assertRaises(patchset.projects.ProjectError) as caught:
+            patchset.git_ok("rev-parse", "--verify", "refs/heads/__no_such_ref__")
+        self.assertIn("git rev-parse --verify", str(caught.exception))
+
+    def test_a_cache_checkout_at_another_commit_is_refused(self):
+        demo = self.tmp / "cache" / "Demo"
+        demo.parent.mkdir(parents=True)
+        subprocess.run([*GIT, "clone", "-q", str(self.origin), str(demo)], check=True)
+        (demo / "other.txt").write_text("changed\n", encoding="utf-8")
+        self.git(demo, "commit", "-qam", "moved")
+        code, _, err = self.run_tool("apply", "--cache", self.cache())
+        self.assertEqual(code, 1)
+        self.assertIn("not at the pin", err)
+
+    def test_a_tree_project_missing_its_path_is_refused(self):
+        code, _, err = self.run_tool("apply", "--tree", str(self.tmp / "missing-tree"))
+        self.assertEqual(code, 2)
+        self.assertIn("is missing from the tree", err)
+
+    def test_a_tree_project_that_is_not_a_checkout_is_refused(self):
+        tree = self.tmp / "tree"
+        (tree / "packages/apps/Demo").mkdir(parents=True)
+        code, _, err = self.run_tool("apply", "--tree", str(tree))
+        self.assertEqual(code, 2)
+        self.assertIn("not a git checkout (Demo)", err)
+
+    def test_require_clean_reports_a_git_failure(self):
+        notrepo = self.tmp / "notrepo"
+        notrepo.mkdir()
+        with self.assertRaises(patchset.projects.ProjectError) as caught:
+            patchset.require_clean(notrepo, "apply")
+        self.assertIn("cannot read the working tree status", str(caught.exception))
+
+    def test_a_rollback_failure_is_reported(self):
+        patch = self.patches / "Demo" / "0001-change.patch"
+        with (
+            mock.patch.object(patchset, "git", return_value=(1, "", "boom")),
+            self.assertRaises(patchset.CheckError) as caught,
+        ):
+            patchset.rollback(self.tmp, [patch])
+        self.assertIn("the rollback failed", str(caught.exception))
+
+    def test_a_git_apply_failure_after_check_is_reported(self):
+        patch = self.patches / "Demo" / "0001-change.patch"
+
+        def fake(*args, cwd=None):
+            if args[:2] == ("apply", "--check"):
+                return (0, "", "")
+            return (1, "", "boom")
+
+        with (
+            mock.patch.object(patchset, "git", side_effect=fake),
+            self.assertRaises(patchset.CheckError) as caught,
+        ):
+            patchset.apply_set(self.tmp, [patch])
+        self.assertIn("git apply failed", str(caught.exception))
+
+    def test_patches_that_change_nothing_are_refused(self):
+        self.add_patch("0002-revert.patch", "change.txt", "two", "one")
+        code, _, err = self.run_tool("apply", "--cache", self.cache())
+        self.assertEqual(code, 1)
+        self.assertIn("the patches changed nothing", err)
+
+    def test_a_restore_failure_is_reported(self):
+        patch = self.patches / "Demo" / "0001-change.patch"
+        answers = [(0, "", ""), (1, "", "boom")]
+        with (
+            mock.patch.object(patchset, "git", side_effect=answers),
+            self.assertRaises(patchset.CheckError) as caught,
+        ):
+            patchset.restore_set(self.tmp, [patch])
+        self.assertIn("git apply -R failed", str(caught.exception))
+
+    def test_restore_refuses_changes_left_after_it(self):
+        self.run_tool("apply", "--cache", self.cache())
+        (self.tmp / "cache" / "Demo" / "other.txt").write_text(
+            "changed\n", encoding="utf-8"
+        )
+        code, _, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual(code, 1)
+        self.assertIn("changes remain after the restore", err)
+
+    def test_status_reports_a_patch_that_matches_neither_side(self):
+        self.run_tool("apply", "--cache", self.cache())
+        self.cached_file().write_text("weird\n", encoding="utf-8")
+        code, out, _ = self.run_tool("status", "--cache", self.cache())
+        self.assertEqual(code, 0)
+        self.assertIn("0001-change.patch: does not match", out)
+
+    def test_layout_problems_block_apply(self):
+        (self.patches / "stray.patch").write_text("x\n", encoding="utf-8")
+        code, _, err = self.run_tool("apply", "--cache", self.cache())
+        self.assertEqual(code, 2)
+        self.assertIn("loose patch", err)
+        self.assertIn("the layout is unusable; run check", err)
+
+    def test_list_prints_every_set_and_patch(self):
+        code, out, err = self.run_tool("list")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"Demo {self.commit}", out)
+        self.assertIn("  0001-change.patch", out)
+
+    def test_the_cli_entry_point_runs_main(self):
+        argv = [
+            "patchset.py",
+            "list",
+            "--contract",
+            str(self.contract),
+            "--patches",
+            str(self.patches),
+        ]
+        out = io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            runpy.run_path(str(TOOLS / "patchset.py"), run_name="__main__")
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn("0001-change.patch", out.getvalue())
+
 
 class CommittedLayoutTest(unittest.TestCase):
     def test_the_committed_layout_is_valid(self):
@@ -340,7 +564,3 @@ class CommittedLayoutTest(unittest.TestCase):
                 ]
             )
         self.assertEqual((code, err.getvalue()), (0, ""))
-
-
-if __name__ == "__main__":
-    unittest.main()

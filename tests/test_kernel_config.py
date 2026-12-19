@@ -4,9 +4,12 @@
 import contextlib
 import importlib.util
 import io
+import runpy
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location(
@@ -118,6 +121,12 @@ class FragmentTest(unittest.TestCase):
             self.assertEqual(code, 2, arch)
             self.assertIn("not an architecture name", err, arch)
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_the_cli_entry_point_runs_main(self):
+        with (
+            mock.patch.object(sys, "argv", ["kernel_config.py", "check"]),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            runpy.run_path(str(ROOT / "tools/kernel_config.py"), run_name="__main__")
+        self.assertEqual(caught.exception.code, 0)

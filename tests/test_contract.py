@@ -5,10 +5,13 @@ import contextlib
 import importlib.util
 import io
 import json
+import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location(
@@ -126,6 +129,65 @@ class CheckerTest(unittest.TestCase):
     def test_committed_contract_loads(self):
         checker.load(ROOT / "contract/interfaces.json")
 
+    def test_an_unusable_contract_file_is_refused(self):
+        with self.assertRaises(checker.ContractError):
+            checker.load(self.tmp / "absent.json")
+        bad = self.tmp / "bad.json"
+        bad.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(checker.ContractError):
+            checker.load(bad)
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_an_unknown_evidence_source_is_refused(self):
+        self.contract["interfaces"][0]["evidence"][0]["source"] = "nowhere"
+        code, err = self.check_tree()
+        self.assertEqual(code, 2)
+        self.assertIn("unknown source nowhere", err)
+
+    def test_a_porting_entry_of_another_source_is_ignored_in_tree_mode(self):
+        self.contract["sources"] = {
+            "up": {"url": "https://example.invalid/up", "commit": "a" * 40}
+        }
+        self.contract["porting"] = [
+            {"id": "p", "source": "up", "file": "f", "pattern": "demo"}
+        ]
+        self.assertEqual(self.check_tree(), (0, ""))
+
+    def test_a_checkout_at_another_commit_is_refused(self):
+        self.pinned_source()
+        args = ("upstream", "--cache", str(self.tmp / "cache"))
+        self.assertEqual(self.run_tool(*args), (0, ""))
+        self.contract["sources"]["up"]["commit"] = "0" * 40
+        code, err = self.run_tool(*args)
+        self.assertEqual(code, 2)
+        self.assertIn("is not the pin", err)
+
+    def test_a_failed_git_fetch_is_reported(self):
+        self.contract["sources"] = {
+            "up": {"url": str(self.tmp / "no-such-repo"), "commit": "0" * 40}
+        }
+        self.contract["porting"] = [
+            {"id": "p", "source": "up", "file": "f", "pattern": "demo"}
+        ]
+        code, err = self.run_tool("upstream", "--cache", str(self.tmp / "cache"))
+        self.assertEqual(code, 2)
+        self.assertIn("git fetch", err)
+
+    def test_the_cli_entry_point_runs_main(self):
+        path = self.tmp / "contract.json"
+        path.write_text(json.dumps(self.contract), encoding="utf-8")
+        argv = [
+            "check_contract.py",
+            "--contract",
+            str(path),
+            "tree",
+            "--tree",
+            str(self.tree),
+        ]
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            runpy.run_path(str(ROOT / "tools/check_contract.py"), run_name="__main__")
+        self.assertEqual(caught.exception.code, 0)

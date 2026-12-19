@@ -7,12 +7,15 @@ import importlib.util
 import io
 import json
 import os
+import runpy
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fake_adb import FAKE_ADB
 
@@ -223,6 +226,60 @@ class ModuleTest(unittest.TestCase):
         self.assertEqual(packages, ["App"])
         self.assertEqual(paths, ["system_ext/priv-app/App/App.apk"])
 
+    def test_nested_soong_blocks_keep_out_of_properties(self):
+        text = (
+            'cc_binary {\n    name: "daemon",\n    arch: {\n'
+            '        arm64: {\n            srcs: ["a.c"],\n        },\n    },\n}\n'
+        )
+        modules = integrate.soong_modules(text)
+        self.assertEqual([m["name"] for m in modules], ["daemon"])
+
+    def test_the_git_helper_reports_a_failure(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with self.assertRaises(AssertionError) as caught:
+            git("rev-parse", "--verify", "refs/heads/__no_such_ref__", cwd=tmp.name)
+        self.assertIn("git rev-parse", str(caught.exception))
+
+    def test_source_modules_refuses_a_source_without_path_blueprint_or_module(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tree = Path(tmp.name)
+        with self.assertRaises(integrate.IntegrationError) as caught:
+            integrate.source_modules(tree, {"X": {"path": None}}, ["X"])
+        self.assertIn("no path in the tree", str(caught.exception))
+        (tree / "src/empty").mkdir(parents=True)
+        with self.assertRaises(integrate.IntegrationError) as caught:
+            integrate.source_modules(tree, {"X": {"path": "src/empty"}}, ["X"])
+        self.assertIn("no Android.bp", str(caught.exception))
+        (tree / "src/blank").mkdir()
+        (tree / "src/blank/Android.bp").write_text("# nothing here\n", encoding="utf-8")
+        with self.assertRaises(integrate.IntegrationError) as caught:
+            integrate.source_modules(tree, {"X": {"path": "src/blank"}}, ["X"])
+        self.assertIn("no module block", str(caught.exception))
+        (tree / "src/bad").mkdir()
+        (tree / "src/bad/Android.bp").symlink_to(tree / "missing-target")
+        with self.assertRaises(integrate.IntegrationError) as caught:
+            integrate.source_modules(tree, {"X": {"path": "src/bad"}}, ["X"])
+        self.assertIn("X:", str(caught.exception))
+
+    def test_daemon_sepolicy_refuses_missing_and_multiple_policy_dirs(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tree = Path(tmp.name)
+        module = {
+            "kind": "cc_binary",
+            "name": "daemon",
+            "props": {"init_rc": ["daemon.rc"]},
+            "file": tree / "src/Android.bp",
+        }
+        with self.assertRaises(integrate.IntegrationError) as caught:
+            integrate.daemon_sepolicy(tree, {}, ["X"], {"X": [module]})
+        self.assertIn("sepolicy/private is missing", str(caught.exception))
+        with self.assertRaises(integrate.IntegrationError) as caught:
+            integrate.daemon_sepolicy(tree, {}, [], {})
+        self.assertIn("0 sepolicy/private directories", str(caught.exception))
+
 
 class ApplyTest(Fixture):
     def test_apply_writes_the_manifest_the_product_the_board_and_the_kernel(self):
@@ -280,6 +337,63 @@ class ApplyTest(Fixture):
         self.assertEqual(code, 2)
         self.assertIn("no source named Nope", err)
 
+    def test_layout_problems_are_refused(self):
+        (self.patches / "stray.patch").write_text("x\n", encoding="utf-8")
+        code, _, err = self.apply()
+        self.assertEqual(code, 2)
+        self.assertIn("loose patch", err)
+
+    def test_a_partially_applied_set_is_refused(self):
+        (self.patches / "App" / "0002-new.patch").write_text(
+            "diff --git a/NEW.txt b/NEW.txt\nnew file mode 100644\n"
+            "--- /dev/null\n+++ b/NEW.txt\n@@ -0,0 +1 @@\n+new\n",
+            encoding="utf-8",
+        )
+        git(
+            "apply",
+            str(self.patches / "App" / "0001-app-readme.patch"),
+            cwd=self.tree / "apps/App",
+        )
+        code, _, err = self.apply()
+        self.assertEqual(code, 2)
+        self.assertIn("1 of 2 patches applied", err)
+
+    def test_apply_without_a_kernel_fragment_skips_the_kernel(self):
+        missing = self.tmp / "no-fragment.config"
+        with mock.patch.object(integrate, "FRAGMENT", missing):
+            code, _, err = self.apply()
+        self.assertEqual((code, err), (0, ""), err)
+        board = (self.tree / integrate.BOARD).read_text(encoding="utf-8")
+        self.assertNotIn("TARGET_KERNEL_CONFIG", board)
+        copy = self.tree / "kernel/k/arch/arm64/configs/container.config"
+        self.assertFalse(copy.exists())
+
+    def test_the_cli_entry_point_runs_main(self):
+        self.assertEqual(self.apply()[0], 0)
+        argv = [
+            "integrate.py",
+            "verify",
+            str(self.tree),
+            "--source",
+            "App",
+            "--source",
+            "Daemon",
+            "--contract",
+            str(self.contract_path),
+            "--patches",
+            str(self.patches),
+        ]
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            runpy.run_path(str(TOOLS / "integrate.py"), run_name="__main__")
+        self.assertEqual(caught.exception.code, 0, err.getvalue())
+        self.assertIn("matches this repository", out.getvalue())
+
 
 class VerifyTest(Fixture):
     def setUp(self):
@@ -336,6 +450,85 @@ class VerifyTest(Fixture):
         self.assertEqual(code, 1)
         self.assertIn("not at the pin", err)
 
+    def test_a_stale_manifest_is_reported(self):
+        path = self.tree / integrate.MANIFEST
+        path.write_text(
+            path.read_text(encoding="utf-8") + "<!-- x -->\n", encoding="utf-8"
+        )
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("does not match the contract, re-run apply", err)
+
+    def test_a_missing_manifest_is_reported(self):
+        (self.tree / integrate.MANIFEST).unlink()
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn(f"{integrate.MANIFEST}: missing", err)
+
+    def test_a_missing_product_fragment_is_reported(self):
+        (self.tree / integrate.PRODUCT).unlink()
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn(f"{integrate.PRODUCT}: missing", err)
+
+    def test_a_product_that_does_not_inherit_the_fragment_is_reported(self):
+        (self.tree / integrate.EXTRA / "product.mk").write_text(
+            "# no inherit\n", encoding="utf-8"
+        )
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("does not inherit", err)
+
+    def test_a_missing_product_inheritance_file_is_reported(self):
+        (self.tree / integrate.EXTRA / "product.mk").unlink()
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn(f"{integrate.EXTRA / 'product.mk'}: missing", err)
+
+    def test_a_missing_board_file_is_reported(self):
+        (self.tree / integrate.BOARD).unlink()
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn(f"{integrate.BOARD}: missing", err)
+        self.assertIn("block is missing", err)
+
+    def test_a_kernel_configuration_error_is_reported(self):
+        shutil.rmtree(self.tree / "kernel/k/arch")
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("0 arch/*/configs directories", err)
+
+    def test_a_missing_daemon_policy_directory_is_reported(self):
+        shutil.rmtree(self.tree / "apps/Daemon/containerd/sepolicy/private")
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("sepolicy/private is missing", err)
+
+    def test_a_source_that_is_not_a_git_checkout_is_reported(self):
+        shutil.rmtree(self.tree / "apps/App/.git")
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("git rev-parse HEAD", err)
+
+    def test_a_change_no_patch_makes_is_reported(self):
+        with (self.tree / "apps/App/Android.bp").open("a", encoding="utf-8") as handle:
+            handle.write("// edited\n")
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("carries a change that no patch of this repository makes", err)
+
+    def test_verify_without_a_kernel_fragment_skips_kernel_checks(self):
+        missing = self.tmp / "no-fragment.config"
+        with mock.patch.object(integrate, "FRAGMENT", missing):
+            code, _, err = self.verify()
+        self.assertEqual((code, err), (0, ""), err)
+
+    def test_verify_refuses_a_source_without_blueprint(self):
+        shutil.rmtree(self.tree / "apps/App")
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("no Android.bp", err)
+
 
 class BoardTest(unittest.TestCase):
     def test_the_block_replaces_itself_and_keeps_other_lines(self):
@@ -350,6 +543,11 @@ class BoardTest(unittest.TestCase):
         with self.assertRaises(integrate.IntegrationError) as caught:
             integrate.board_text("A := 1\n", ["A := 1"])
         self.assertIn("already in the file", str(caught.exception))
+
+    def test_an_empty_board_gets_the_block(self):
+        self.assertEqual(
+            integrate.board_text("", ["A := 1"]), integrate.board_block(["A := 1"])
+        )
 
 
 class KernelConfigTest(unittest.TestCase):
@@ -491,6 +689,25 @@ class CheckOutputTest(Fixture):
         self.assertEqual(code, 2)
         self.assertIn("no such product output directory", err)
 
+    def test_a_source_without_blueprint_is_reported(self):
+        shutil.rmtree(self.tree / "apps/App")
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("no Android.bp", err)
+
+    def test_a_build_without_kernel_configuration_is_reported(self):
+        (self.out / "obj/KERNEL_OBJ/.config").unlink()
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("no kernel configuration in the build", err)
+
+    def test_check_output_without_a_kernel_fragment_skips_the_kernel(self):
+        missing = self.tmp / "no-fragment.config"
+        with mock.patch.object(integrate, "FRAGMENT", missing):
+            code, out, err = self.check()
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("matches this repository", out)
+
 
 class FlashTest(Fixture):
     def setUp(self):
@@ -540,6 +757,7 @@ class FlashTest(Fixture):
             integrate.adb("S", "fail", capture=True)
         self.assertIn("exit 1", str(caught.exception))
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_a_missing_zip_is_refused(self):
+        code, _, err = self.call("flash", str(self.tmp / "absent.zip"), "--serial", "S")
+        self.assertEqual(code, 2)
+        self.assertIn("no such file", err)
