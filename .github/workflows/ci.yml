@@ -60,3 +60,5 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libwayland-bin libxkbcommon-dev
       - name: touch, keyboard, gamepad and the second screen reach the container (L9)
         run: L9_CACHE="$RUNNER_TEMP/l9-pins" bash tests/l9/test.sh
+      - name: Turnip on KGSL renders in the chroot (L1)
+        run: bash tests/gpu.sh

@@ -31,10 +31,16 @@ wt-prune:
 wt-list:
 	git worktree list
 
-# C, C++ and Kotlin: tk gate has no built-in stage for these languages, and the
-# only sources of this repository in them are the L9 tests of the input paths.
-# Every stage runs that suite: it compiles the C and C++ against the pinned
-# upstream sources with -Wall -Wextra -Werror and runs the Kotlin checks with
-# the tree's kotlinc (or says NOT RUN when no tree is present, as CI does).
-gate-lint-c gate-tests-c gate-lint-c++ gate-tests-c++ gate-lint-kotlin gate-tests-kotlin:
+# C, C++ and Kotlin: tk gate has no built-in stage for these languages. The
+# sources of this repository in them are the L9 tests of the input paths and
+# the L1 GPU render check. The C and C++ stages run both suites: tests/l9
+# compiles the C and C++ against the pinned upstream sources with
+# -Wall -Wextra -Werror, tests/gpu compiles the render program inside the
+# device distribution's container and renders on its software Vulkan driver.
+# The Kotlin stage runs tests/l9 (the tree's kotlinc, or NOT RUN without a tree).
+gate-lint-c gate-tests-c gate-lint-c++ gate-tests-c++:
+	bash tests/l9/test.sh
+	bash tests/gpu.sh
+
+gate-lint-kotlin gate-tests-kotlin:
 	bash tests/l9/test.sh
