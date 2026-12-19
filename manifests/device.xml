@@ -3,15 +3,15 @@
      trees, the hardware module, the kernel trees and the vendor blobs. Mirrors the
      lineage.dependencies of the device trees, so a sync never depends on roomservice. -->
 <manifest>
-  <remote name="github" fetch="https://github.com" />
+  <remote name="device-github" fetch="https://github.com" />
 
-  <project name="LineageOS/android_device_ayn_odin2thor" path="device/ayn/odin2thor" remote="astraloid-github" revision="lineage-24.0" />
-  <project name="LineageOS/android_device_ayn_qcs8550-common" path="device/ayn/qcs8550-common" remote="astraloid-github" revision="lineage-24.0" />
-  <project name="LineageOS/android_hardware_ayn" path="hardware/ayn" remote="astraloid-github" revision="lineage-24.0" />
-  <project name="LineageOS/android_kernel_ayn_qcs8550" path="kernel/ayn/qcs8550" remote="astraloid-github" revision="lineage-24.0" />
-  <project name="LineageOS/android_kernel_ayn_qcs8550-devicetrees" path="kernel/ayn/qcs8550-devicetrees" remote="astraloid-github" revision="lineage-24.0" />
-  <project name="LineageOS/android_kernel_ayn_qcs8550-modules" path="kernel/ayn/qcs8550-modules" remote="astraloid-github" revision="lineage-24.0" />
-  <project name="LineageOS/android_kernel_ayn_common-modules" path="kernel/ayn/common-modules" remote="astraloid-github" revision="lineage-24.0" />
-  <project name="TheMuppets/proprietary_vendor_ayn_odin2thor" path="vendor/ayn/odin2thor" remote="astraloid-github" revision="lineage-24.0" />
-  <project name="TheMuppets/proprietary_vendor_ayn_qcs8550-common" path="vendor/ayn/qcs8550-common" remote="astraloid-github" revision="lineage-24.0" />
+  <project name="LineageOS/android_device_ayn_odin2thor" path="device/ayn/odin2thor" remote="device-github" revision="lineage-24.0" />
+  <project name="LineageOS/android_device_ayn_qcs8550-common" path="device/ayn/qcs8550-common" remote="device-github" revision="lineage-24.0" />
+  <project name="LineageOS/android_hardware_ayn" path="hardware/ayn" remote="device-github" revision="lineage-24.0" />
+  <project name="LineageOS/android_kernel_ayn_qcs8550" path="kernel/ayn/qcs8550" remote="device-github" revision="lineage-24.0" />
+  <project name="LineageOS/android_kernel_ayn_qcs8550-devicetrees" path="kernel/ayn/qcs8550-devicetrees" remote="device-github" revision="lineage-24.0" />
+  <project name="LineageOS/android_kernel_ayn_qcs8550-modules" path="kernel/ayn/qcs8550-modules" remote="device-github" revision="lineage-24.0" />
+  <project name="LineageOS/android_kernel_ayn_common-modules" path="kernel/ayn/common-modules" remote="device-github" revision="lineage-24.0" />
+  <project name="TheMuppets/proprietary_vendor_ayn_odin2thor" path="vendor/ayn/odin2thor" remote="device-github" revision="lineage-24.0" />
+  <project name="TheMuppets/proprietary_vendor_ayn_qcs8550-common" path="vendor/ayn/qcs8550-common" remote="device-github" revision="lineage-24.0" />
 </manifest>
