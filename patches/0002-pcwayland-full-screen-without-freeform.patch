@@ -1,0 +1,171 @@
+diff --git a/src/org/lineageos/pcwayland/Freeform.kt b/src/org/lineageos/pcwayland/Freeform.kt
+new file mode 100644
+index 0000000..2b771ec
+--- /dev/null
++++ b/src/org/lineageos/pcwayland/Freeform.kt
+@@ -0,0 +1,14 @@
++package org.lineageos.pcwayland
++
++import android.content.Context
++import android.content.pm.PackageManager
++
++/**
++ * Android's freeform window management, the only mode in which a task has bounds of its own
++ * (ActivityOptions.setLaunchBounds, AppTask.moveTaskTo). A device without it runs every Linux window
++ * as a full screen task on its display. Read from the system feature at runtime: no device is assumed.
++ */
++object Freeform {
++    fun isSupported(context: Context): Boolean =
++        context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
++}
+diff --git a/src/org/lineageos/pcwayland/TaskBounds.kt b/src/org/lineageos/pcwayland/TaskBounds.kt
+index 9411c48..3214b88 100644
+--- a/src/org/lineageos/pcwayland/TaskBounds.kt
++++ b/src/org/lineageos/pcwayland/TaskBounds.kt
+@@ -16,9 +16,15 @@ import org.lineageos.pcwayland.core.DisplaySpot
+ 
+ /**
+  * Where a Linux window's task is on the display, and moving it (AppTask.moveTaskTo: the desktop
+- * windowing shell places it). Bounds are display pixels.
++ * windowing shell places it). Bounds are display pixels. Without freeform window management a task
++ * fills its display and has no bounds to move: moveTo only runs its continuation.
+  */
+ class TaskBounds(private val activity: Activity) {
++    private val isFreeform = Freeform.isSupported(activity)
++
++    /** Whether the task can be placed at bounds of its own: freeform window management only. */
++    fun canMove(): Boolean = isFreeform
++
+     fun current(): Bounds = boundsOf(activity.windowManager.currentWindowMetrics.bounds)
+ 
+     fun display(): Bounds = boundsOf(activity.windowManager.maximumWindowMetrics.bounds)
+@@ -53,6 +59,10 @@ class TaskBounds(private val activity: Activity) {
+      * system answered.
+      */
+     fun moveTo(bounds: Bounds, displayId: Int = displayId(), then: () -> Unit = {}) {
++        if (!isFreeform) {
++            Log.i(TAG, "moveTo $displayId $bounds: this device has no freeform window management")
++            return then()
++        }
+         val task = activity.getSystemService(ActivityManager::class.java).appTasks
+             .firstOrNull { it.taskInfo?.taskId == activity.taskId }
+             ?: return then()
+diff --git a/src/org/lineageos/pcwayland/WindowActivity.kt b/src/org/lineageos/pcwayland/WindowActivity.kt
+index 340a9b4..ab0b75f 100644
+--- a/src/org/lineageos/pcwayland/WindowActivity.kt
++++ b/src/org/lineageos/pcwayland/WindowActivity.kt
+@@ -48,6 +48,9 @@ open class WindowActivity : Activity() {
+     override fun onStart() {
+         super.onStart()
+         isStopped = false
++        // Without freeform window management the window fills its display, as the whole panel a
++        // Linux app was started on; the bars come back with a swipe, as for an immersive app.
++        if (!task.canMove()) setSystemBarsHidden(true)
+         sendDisplay()
+         // Posted: requestFullscreenMode needs the Activity resumed, which is after onStart.
+         view?.post { onPendingRequest() }
+@@ -163,7 +166,11 @@ open class WindowActivity : Activity() {
+         hub.takePendingFullscreen(window)?.let { request -> moveToDisplay(display) { onClientRequest(request) } }
+     }
+ 
+-    /** Moves the task to [displayId] (centered, two thirds of it); [then] runs once it is there, at once when it already is. */
++    /**
++     * Moves the task to [displayId] (centered, two thirds of it); [then] runs once it is there, at once
++     * when it already is. Without freeform window management there is nothing to move: the task stays
++     * on the display Android gave it and its window follows (onMovedToDisplay).
++     */
+     fun moveToDisplay(displayId: Int?, then: () -> Unit) {
+         if (displayId == null || displayId == task.displayId()) return then()
+         val target = getSystemService(DisplayManager::class.java).getDisplay(displayId) ?: return then()
+@@ -177,6 +184,7 @@ open class WindowActivity : Activity() {
+ 
+     /** The client's own title bar moves or resizes the window (xdg_toplevel.move and resize). */
+     fun startDrag(edges: Int) {
++        if (!task.canMove()) return
+         view?.startDrag(edges, task)
+     }
+ 
+@@ -224,14 +232,17 @@ open class WindowActivity : Activity() {
+ 
+     // A game in full screen hides the status bar and the taskbar, like an Android app that goes immersive;
+     // a swipe from the edge brings them back for a moment. (`window` here is the Wayland window.)
++    // Without freeform window management the task fills its display and the bars stay hidden: the
++    // client's window is the whole panel, so no client request can give the bars their room back.
+     private fun setSystemBarsHidden(isHidden: Boolean) {
+         val bars = getWindow().insetsController ?: return
+         bars.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+-        if (isHidden) bars.hide(WindowInsets.Type.systemBars()) else bars.show(WindowInsets.Type.systemBars())
++        val hide = isHidden || !task.canMove()
++        if (hide) bars.hide(WindowInsets.Type.systemBars()) else bars.show(WindowInsets.Type.systemBars())
+     }
+ 
+     // A freeform window the person can resize: a maximized or full screen one has the size it must.
+-    private fun canResize() = isInMultiWindowMode && !isFullscreenRequested && !task.isMaximized()
++    private fun canResize() = task.canMove() && isInMultiWindowMode && !isFullscreenRequested && !task.isMaximized()
+ 
+     private fun sendStates() {
+         val isFullscreen = isFullscreenRequested && !isInMultiWindowMode
+diff --git a/src/org/lineageos/pcwayland/WindowHub.kt b/src/org/lineageos/pcwayland/WindowHub.kt
+index 0aed278..b244f0b 100644
+--- a/src/org/lineageos/pcwayland/WindowHub.kt
++++ b/src/org/lineageos/pcwayland/WindowHub.kt
+@@ -20,8 +20,9 @@ import org.lineageos.pcwayland.core.WindowRequest
+ 
+ /**
+  * Every Linux window the compositor maps, and the Activity showing it. Each xdg_toplevel gets its own
+- * task (multi-instance WindowActivity in desktop windowing's freeform mode, with Android's caption). A
+- * window that draws its own title bar gets SelfDecoratedWindowActivity: resize edges, no caption.
++ * task (multi-instance WindowActivity: a freeform window with Android's caption where freeform window
++ * management exists, a full screen task on its display otherwise, see Freeform). A window that draws
++ * its own title bar gets SelfDecoratedWindowActivity: resize edges, no caption.
+  * A window with a parent (a dialog) opens from its parent's Activity, on its display, over it.
+  */
+ class WindowHub(private val context: Context) : NativeCompositor.Listener {
+@@ -47,6 +48,7 @@ class WindowHub(private val context: Context) : NativeCompositor.Listener {
+     private val records = mutableMapOf<Int, Record>()
+     private val main = Handler(Looper.getMainLooper())
+     private val launches = LaunchDisplays()
++    private val isFreeform = Freeform.isSupported(context)
+ 
+     fun recordOf(window: Int): Record? = records[window]
+ 
+@@ -278,9 +280,14 @@ class WindowHub(private val context: Context) : NativeCompositor.Listener {
+             .setIdentifier(taskIdentifierOf(record))
+             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+         parent?.let { return openOver(it, intent, record, density, caption) }
+-        val metrics = shown.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+-        val b = WindowPlacement.launchBounds(record.width, record.height, density, metrics.width(), metrics.height(), caption)
+-        val options = ActivityOptions.makeBasic().setLaunchBounds(rectOf(b))
++        val options = ActivityOptions.makeBasic()
++        // Bounds belong to a freeform task. Without freeform window management the task fills its
++        // display and the client is configured to the Activity's size instead.
++        if (isFreeform) {
++            val metrics = shown.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
++            val b = WindowPlacement.launchBounds(record.width, record.height, density, metrics.width(), metrics.height(), caption)
++            options.setLaunchBounds(rectOf(b))
++        }
+         launchDisplay?.let(options::setLaunchDisplayId)
+         context.startActivity(intent, options.toBundle())
+     }
+@@ -299,12 +306,15 @@ class WindowHub(private val context: Context) : NativeCompositor.Listener {
+     // Started by the parent's Activity and on its display: the system would otherwise pick the display
+     // of whichever Linux window of ours was on top, maybe another monitor than the parent's.
+     private fun openOver(parent: Activity, intent: Intent, record: Record, density: Double, caption: Int) {
+-        val metrics = parent.windowManager
+-        val b = WindowPlacement.boundsOverParent(
+-            record.width, record.height, density, boundsOf(metrics.currentWindowMetrics.bounds),
+-            boundsOf(metrics.maximumWindowMetrics.bounds), caption,
+-        )
+-        val options = ActivityOptions.makeBasic().setLaunchBounds(rectOf(b)).setLaunchDisplayId(parent.display.displayId)
++        val options = ActivityOptions.makeBasic().setLaunchDisplayId(parent.display.displayId)
++        if (isFreeform) {
++            val metrics = parent.windowManager
++            val b = WindowPlacement.boundsOverParent(
++                record.width, record.height, density, boundsOf(metrics.currentWindowMetrics.bounds),
++                boundsOf(metrics.maximumWindowMetrics.bounds), caption,
++            )
++            options.setLaunchBounds(rectOf(b))
++        }
+         parent.startActivity(intent, options.toBundle())
+     }
+ 

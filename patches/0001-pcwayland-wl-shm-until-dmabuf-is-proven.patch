@@ -1,0 +1,177 @@
+diff --git a/native/android/jni.cc b/native/android/jni.cc
+index 1e66ef4..6b4ab14 100644
+--- a/native/android/jni.cc
++++ b/native/android/jni.cc
+@@ -293,7 +293,8 @@ void post(std::function<void(Server&, Presenter&)> task) {
+ }
+ 
+ jstring nativeStart(JNIEnv* env, jclass, jstring socketRoot, jint user, jfloat density, jint width, jint height,
+-                    jint refreshMilliHz, jstring renderNode, jint repeatRate, jint repeatDelay) {
++                    jint refreshMilliHz, jstring renderNode, jint repeatRate, jint repeatDelay,
++                    jboolean isDmabufOffered) {
+     std::lock_guard<std::mutex> lock(gMutex);
+     if (gCompositor) return nullptr;
+     StartOptions options;
+@@ -304,7 +305,9 @@ jstring nativeStart(JNIEnv* env, jclass, jstring socketRoot, jint user, jfloat d
+     options.config.displayHeightPx = height;
+     options.config.refreshMilliHz = refreshMilliHz;
+     options.config.renderDevice = findRenderDevice(stringOf(env, renderNode));
+-    options.config.eglFormats = queryEglFormats();
++    options.config.isDmabufOffered = isDmabufOffered;
++    // Only what linux-dmabuf will offer: no EGL query and no render node when clients use wl_shm.
++    options.config.eglFormats = isDmabufOffered ? queryEglFormats() : std::vector<FormatModifier>{};
+     options.config.repeatRate = repeatRate;
+     options.config.repeatDelayMs = repeatDelay;
+     std::string error;
+@@ -665,7 +668,7 @@ void nativeImeEdit(JNIEnv* env, jclass, jint window, jbyteArray preedit, jint cu
+ }
+ 
+ const JNINativeMethod kMethods[] = {
+-    {"nativeStart", "(Ljava/lang/String;IFIIILjava/lang/String;II)Ljava/lang/String;", reinterpret_cast<void*>(nativeStart)},
++    {"nativeStart", "(Ljava/lang/String;IFIIILjava/lang/String;IIZ)Ljava/lang/String;", reinterpret_cast<void*>(nativeStart)},
+     {"nativeStop", "()V", reinterpret_cast<void*>(nativeStop)},
+     {"nativeAttach", "(ILandroid/view/SurfaceControl;II)V", reinterpret_cast<void*>(nativeAttach)},
+     {"nativeResize", "(III)V", reinterpret_cast<void*>(nativeResize)},
+diff --git a/native/tests/test_wl_dmabuf.cc b/native/tests/test_wl_dmabuf.cc
+index 61bfd9b..9e20835 100644
+--- a/native/tests/test_wl_dmabuf.cc
++++ b/native/tests/test_wl_dmabuf.cc
+@@ -15,6 +15,7 @@ namespace {
+ 
+ pcwl::ServerConfig gpuConfig() {
+     pcwl::ServerConfig c;
++    c.isDmabufOffered = true;
+     c.renderDevice = makedev(226, 128);
+     c.eglFormats = {{pcwl::kDrmArgb8888, (uint64_t(0x02) << 56) | 0x5}};
+     return c;
+diff --git a/native/tests/test_wl_shell.cc b/native/tests/test_wl_shell.cc
+index c578c73..1cf46cd 100644
+--- a/native/tests/test_wl_shell.cc
++++ b/native/tests/test_wl_shell.cc
+@@ -21,7 +21,6 @@ static void theGlobalsAreAdvertised() {
+     CHECK_EQ(client.versions["wl_compositor"], 6u);
+     CHECK_EQ(client.versions["xdg_wm_base"], 6u);
+     CHECK_EQ(client.versions["wl_seat"], 9u);
+-    CHECK_EQ(client.versions["zwp_linux_dmabuf_v1"], 4u);
+     CHECK_EQ(client.versions["wl_output"], 4u);
+     CHECK(client.versions.count("zxdg_decoration_manager_v1"));
+     CHECK(client.versions.count("wp_fractional_scale_manager_v1"));
+@@ -29,6 +28,26 @@ static void theGlobalsAreAdvertised() {
+     CHECK(client.versions.count("wl_subcompositor"));
+ }
+ 
++// The copy path is always there; zero-copy only when Android asks for it.
++static void linuxDmabufIsOfferedOnlyWhenAsked() {
++    FakeScene scene;
++    pcwl::Server server(scene, {});
++    TestClient client(server);
++    CHECK(client.versions.count("wl_shm"));
++    CHECK(!client.versions.count("zwp_linux_dmabuf_v1"));
++    CHECK(client.dmabuf == nullptr);
++}
++
++static void askedLinuxDmabufIsOffered() {
++    FakeScene scene;
++    pcwl::ServerConfig config;
++    config.isDmabufOffered = true;
++    pcwl::Server server(scene, config);
++    TestClient client(server);
++    CHECK_EQ(client.versions["zwp_linux_dmabuf_v1"], 4u);
++    CHECK(client.dmabuf != nullptr);
++}
++
+ static void theInitialCommitGetsAConfigure() {
+     FakeScene scene;
+     pcwl::Server server(scene, {});
+@@ -249,6 +268,8 @@ static void hiddenWindowsGetThrottledFrames() {
+ 
+ int main() {
+     RUN(theGlobalsAreAdvertised);
++    RUN(linuxDmabufIsOfferedOnlyWhenAsked);
++    RUN(askedLinuxDmabufIsOffered);
+     RUN(theInitialCommitGetsAConfigure);
+     RUN(theFirstBufferAsksAndroidForAWindow);
+     RUN(aBufferBeforeTheAckIsAProtocolError);
+diff --git a/native/wl/server.cc b/native/wl/server.cc
+index a8ed3c9..c38a747 100644
+--- a/native/wl/server.cc
++++ b/native/wl/server.cc
+@@ -83,7 +83,7 @@ Server::Server(Scene& scene, ServerConfig config)
+     registerDecorations(*this);
+     outputs_ = std::make_unique<Outputs>(*this);
+     seat_ = std::make_unique<Seat>(*this);
+-    dmabuf_ = std::make_unique<Dmabuf>(*this);
++    if (config_.isDmabufOffered) dmabuf_ = std::make_unique<Dmabuf>(*this);
+     activation_ = std::make_unique<Activation>(*this);
+     tray_ = std::make_unique<Tray>(*this);
+     primarySelection_ = std::make_unique<PrimarySelection>(*this);
+diff --git a/native/wl/server.h b/native/wl/server.h
+index afcfd5a..21ebd45 100644
+--- a/native/wl/server.h
++++ b/native/wl/server.h
+@@ -38,6 +38,9 @@ struct ServerConfig {
+     int androidUser = 0;
+     dev_t renderDevice = 0;                // linux-dmabuf main device (the GPU's render node)
+     std::vector<FormatModifier> eglFormats;  // what the GPU's EGL can import
++    // linux-dmabuf (zero-copy) is offered only when Android asks for it: it needs an importer that
++    // accepts the container's buffers. Without it clients get wl_shm and the compositor copies.
++    bool isDmabufOffered = false;
+     int32_t repeatRate = 25;               // keys per second
+     int32_t repeatDelayMs = 600;
+ };
+diff --git a/src/org/lineageos/pcwayland/CompositorService.kt b/src/org/lineageos/pcwayland/CompositorService.kt
+index 79e2369..bf8d5a3 100644
+--- a/src/org/lineageos/pcwayland/CompositorService.kt
++++ b/src/org/lineageos/pcwayland/CompositorService.kt
+@@ -117,6 +117,7 @@ class CompositorService : Service() {
+                 SOCKET_ROOT, userId(), context.resources.displayMetrics.density, metrics.width(), metrics.height(),
+                 ((display?.refreshRate ?: 60f) * 1000).toInt(), "", readRepeatRate(context),
+                 Settings.Secure.getInt(context.contentResolver, KEY_REPEAT_TIMEOUT, ViewConfiguration.getKeyRepeatTimeout()),
++                DmabufOffer.isEnabled(),
+             )
+             if (error != null) Log.w(TAG, "compositor: $error")
+             isServing = error == null
+diff --git a/src/org/lineageos/pcwayland/DmabufOffer.kt b/src/org/lineageos/pcwayland/DmabufOffer.kt
+new file mode 100644
+index 0000000..65966ed
+--- /dev/null
++++ b/src/org/lineageos/pcwayland/DmabufOffer.kt
+@@ -0,0 +1,16 @@
++package org.lineageos.pcwayland
++
++import android.os.SystemProperties
++
++/**
++ * Whether the compositor offers linux-dmabuf, the zero-copy path: the client's GPU buffer goes to
++ * SurfaceFlinger as it is. It needs an importer that accepts the buffers the container's GPU makes,
++ * which is the device's GPU behind another driver; until a device proves it, clients get wl_shm and
++ * the compositor copies their pixels. A device whose importer is proven sets
++ * ro.pcwayland.dmabuf_import=1 in its product.
++ */
++object DmabufOffer {
++    private const val PROPERTY = "ro.pcwayland.dmabuf_import"
++
++    fun isEnabled(): Boolean = SystemProperties.getBoolean(PROPERTY, false)
++}
+diff --git a/src/org/lineageos/pcwayland/NativeCompositor.kt b/src/org/lineageos/pcwayland/NativeCompositor.kt
+index 605b652..984c5ec 100644
+--- a/src/org/lineageos/pcwayland/NativeCompositor.kt
++++ b/src/org/lineageos/pcwayland/NativeCompositor.kt
+@@ -211,11 +211,16 @@ object NativeCompositor {
+ 
+     fun sendTrayAction(id: Int, action: TrayAction, argument: Int = 0) = nativeTrayAction(id, action.code, argument)
+ 
+-    /** Null when serving, else why the socket could not be opened (for the log). */
++    /**
++     * Null when serving, else why the socket could not be opened (for the log). [isDmabufOffered]
++     * offers linux-dmabuf to the clients (the zero-copy path, see DmabufOffer); without it they get
++     * wl_shm and the compositor copies their pixels.
++     */
+     @JvmStatic
+     external fun nativeStart(
+         socketRoot: String, user: Int, density: Float, displayWidth: Int, displayHeight: Int,
+         refreshMilliHz: Int, renderNode: String, repeatRate: Int, repeatDelayMs: Int,
++        isDmabufOffered: Boolean,
+     ): String?
+ 
+     @JvmStatic external fun nativeStop()

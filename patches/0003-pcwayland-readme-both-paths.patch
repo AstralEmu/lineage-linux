@@ -1,0 +1,40 @@
+diff --git a/README.md b/README.md
+index 0610ed1..2d54453 100644
+--- a/README.md
++++ b/README.md
+@@ -4,7 +4,10 @@ The Wayland compositor of LineageOS for PCs. Linux apps running in the container
+ [PcTerminal](../PcTerminal) (`pc-containerd`) connect to it, and **every Linux window becomes its own
+ Android window**: its own task, freeform in desktop windowing, with Android's caption (title, icon,
+ minimize, maximize, close), or with no caption at all when the app draws its own title bar (GTK4 and
+-libadwaita header bars). Nothing is composed into one big surface: each Wayland surface is its own
++libadwaita header bars). A device without freeform window management
++(`android.software.freeform_window_management`, read at runtime in `Freeform.kt`) shows every
++Linux window full screen on its display instead: a task there has no bounds of its own, so no
++`AppTask.moveTaskTo`, no caption to resize and no side-by-side placement. Nothing is composed into one big surface: each Wayland surface is its own
+ `ASurfaceControl`, and client buffers go to SurfaceFlinger as they are (dmabufs without a copy).
+ 
+ ![Steam, an X11 app, running with the GPU through PcWayland.](docs/screenshots/01-steam-x11.png)
+@@ -84,7 +87,10 @@ Linux screen reader (Orca) can run in a container.
+    X11 window resizing itself) is reported (`onWindowSized`); after 300 ms with that size and no drag,
+    `TaskFit` resizes the freeform task by the difference (`AppTask.moveTaskTo`, top left corner kept), so
+    the frame matches the content instead of showing a black band at the right and bottom. Maximized and
+-   full screen windows are left alone.
++   full screen windows are left alone. Without freeform window management the task fills its display:
++   there is nothing to resize, drag, maximize or move (`TaskBounds.canMove`), the system bars stay
++   hidden (a swipe brings them back for a moment) and the client is configured to the Activity's
++   size, the whole panel.
+ 4. Title and app id (`set_title`, `set_app_id`) become the task description; the icon is the one the
+    app's desktop file names (looked up by app id).
+ 5. Unmapping or destroying the toplevel finishes the Activity. A user close never removes the task first:
+@@ -148,7 +154,10 @@ The client's header bar drives the window:
+ One `ASurfaceTransaction` per frame of a window, with every surface of its tree as one
+ `ASurfaceControl` (created with `ASurfaceControl_create`, parent first):
+ 
+-- **linux-dmabuf**: the client's dmabuf is wrapped, not copied. `native/core/gralloc_handle.cc` builds
++- **linux-dmabuf** (only when Android asks for it, `ServerConfig.isDmabufOffered`, from
++  `ro.pcwayland.dmabuf_import`): the client's dmabuf is wrapped, not copied. It needs an importer that
++  accepts the buffers the container's GPU makes; until a device proves one, the compositor offers
++  `wl_shm` only and every client buffer is copied, which a device without a proven importer can show. `native/core/gralloc_handle.cc` builds
+   minigbm's `cros_gralloc_handle` around the plane fds (plus a zero-filled metadata memfd; ids in a
+   range of their own per user so they never meet the allocator's), and `AHardwareBuffer_createFromHandle`
+   clones it. The buffer's implicit GPU fence is exported (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE`) as the
