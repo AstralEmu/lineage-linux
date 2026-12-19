@@ -140,8 +140,13 @@ def ensure_source(fetcher, srcdest, url, alias, sha256=None):
     dest = Path(srcdest) / alias
     if dest.is_file():
         sha512, got256 = _hash_file(dest)
-    else:
-        sha512, got256 = fetcher.download(url, dest)
+        if sha256 is None or got256 == sha256:
+            return sha512
+        # The alias is stable across upstream updates (SteamRT tarballs), so a
+        # cached copy with another hash is an older version, not a failure:
+        # replace it with the bytes the current SHA256SUMS vouches for.
+        dest.unlink(missing_ok=True)
+    sha512, got256 = fetcher.download(url, dest)
     if sha256 is not None and got256 != sha256:
         dest.unlink(missing_ok=True)
         raise ResolveError(

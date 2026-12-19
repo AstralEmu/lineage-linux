@@ -313,6 +313,27 @@ class ResolutionTest(unittest.TestCase):
                 [call for call in fetcher.calls if call[0] == "download"], downloads
             )
 
+    def test_stale_cached_source_is_replaced_when_checksum_changes(self):
+        responses, files = fex_responses()
+        url = apkrepo.STEAMRT_BASE + "/" + apkrepo.SDK_TARBALL
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "steamrt4-sdk-sysroot.tar.gz"
+            stale.write_bytes(b"previous steamrt release")
+            fetcher = FixtureFetcher(responses, files)
+            result = apkrepo.resolve_fex(fetcher, tmp)
+            self.assertIn(("download", url), fetcher.calls)
+            self.assertEqual(stale.read_bytes(), SDK_TARBALL)
+            self.assertIn(sha512(SDK_TARBALL), result["block"])
+        responses, files = fex_responses()
+        files[url] = b"tampered"
+        with tempfile.TemporaryDirectory() as tmp:
+            stale = Path(tmp) / "steamrt4-sdk-sysroot.tar.gz"
+            stale.write_bytes(b"previous steamrt release")
+            fetcher = FixtureFetcher(responses, files)
+            with self.assertRaisesRegex(apkrepo.ResolveError, "SHA-256 mismatch"):
+                apkrepo.resolve_fex(fetcher, tmp)
+            self.assertFalse(stale.exists())
+
     def test_resolve_all_rewrites_only_the_resolved_block(self):
         responses, files = fex_responses()
         with tempfile.TemporaryDirectory() as tmp:
