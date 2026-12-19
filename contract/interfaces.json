@@ -525,6 +525,72 @@
       "source": "PcWayland",
       "file": "native/wl/server.cc",
       "pattern": "^\\s*dmabuf_ = std::make_unique<Dmabuf>"
+    },
+    {
+      "id": "L9-gamepad-nodes",
+      "source": "PcTerminal",
+      "file": "containerd/src/hostdev.c",
+      "pattern": "^#define BTN_JOYSTICK_FIRST 0x120u$"
+    },
+    {
+      "id": "L9-input-nodes",
+      "source": "PcTerminal",
+      "file": "containerd/src/hostdev.c",
+      "pattern": "^#define INPUT_PREFIX \"/dev/input/\"$"
+    },
+    {
+      "id": "L9-host-devices-sync",
+      "source": "PcTerminal",
+      "file": "containerd/src/media.c",
+      "pattern": "sync_host_devices\\(s->env"
+    },
+    {
+      "id": "L9-gamepads-switch",
+      "source": "PcTerminal",
+      "file": "containerd/src/switches.c",
+      "pattern": "\\.gamepads = 1"
+    },
+    {
+      "id": "L9-node-attach",
+      "source": "PcTerminal",
+      "file": "containerd/src/hostdev.c",
+      "pattern": "ops->sync_nodes\\(env, &spec"
+    },
+    {
+      "id": "L9-touch-screen-capability",
+      "source": "PcWayland",
+      "file": "src/org/lineageos/pcwayland/InputDevices.kt",
+      "pattern": "supportsSource\\(InputDevice.SOURCE_TOUCHSCREEN\\)"
+    },
+    {
+      "id": "L9-wl-touch-down",
+      "source": "PcWayland",
+      "file": "native/wl/seat.cc",
+      "pattern": "wl_touch_send_down"
+    },
+    {
+      "id": "L9-keyboard-key",
+      "source": "PcWayland",
+      "file": "native/wl/seat.cc",
+      "pattern": "wl_keyboard_send_key"
+    },
+    {
+      "id": "L9-android-keys",
+      "source": "PcWayland",
+      "file": "src/org/lineageos/pcwayland/WindowActivity.kt",
+      "pattern": "override fun onKeyDown\\(keyCode: Int, event: KeyEvent\\): Boolean = sendKey\\(event, true\\)"
+    },
+    {
+      "id": "L9-launch-display",
+      "source": "PcWayland",
+      "file": "src/org/lineageos/pcwayland/WindowHub.kt",
+      "pattern": "setLaunchDisplayId"
+    },
+    {
+      "id": "L9-launch-memory",
+      "source": "PcWayland",
+      "file": "core/src/org/lineageos/pcwayland/core/LaunchDisplays.kt",
+      "pattern": "TTL_MS = 30_000L"
     }
   ],
   "tree": [
