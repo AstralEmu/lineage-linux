@@ -168,6 +168,175 @@
       ]
     },
     {
+      "id": "audio-pipes",
+      "values": {
+        "dir": "audio",
+        "out": ".out",
+        "in": ".in",
+        "guest": "/run/pc-wayland",
+        "host": "/data/misc/pc-wayland",
+        "conf": "etc/pipewire/pipewire.conf.d",
+        "sink": "android",
+        "source": "android-mic",
+        "format": "S16LE",
+        "rate": "48000",
+        "rate_kotlin": "48_000",
+        "stereo": "2",
+        "mono": "1"
+      },
+      "evidence": [        {
+          "source": "PcTerminal",
+          "file": "containerd/src/audio.h",
+          "pattern": "^#define AUDIO_DIR \"{dir}\"$"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/audio.h",
+          "pattern": "^#define AUDIO_OUT_SUFFIX \"{out}\"$"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/audio.h",
+          "pattern": "^#define AUDIO_IN_SUFFIX \"{in}\"$"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/audio.h",
+          "pattern": "^#define AUDIO_DIR_IN_CONTAINER \"{guest}/\" AUDIO_DIR$"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/session.c",
+          "pattern": "^#define AUDIO_CONF_DIR \"{conf}\"$"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/session.c",
+          "pattern": "node\\.name = {sink}"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/session.c",
+          "pattern": "node\\.name = {source}"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/session.c",
+          "pattern": "audio\\.format = {format}"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/session.c",
+          "pattern": "audio\\.rate = {rate}"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/session.c",
+          "pattern": "audio\\.channels = {stereo}"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/session.c",
+          "pattern": "audio\\.channels = {mono}"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/session.c",
+          "pattern": "audio\\.position = \\[ FL FR \\]"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "containerd/src/session.c",
+          "pattern": "audio\\.position = \\[ MONO \\]"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "README.md",
+          "pattern": "`{guest}/{dir}/<name>{out}`"
+        },
+        {
+          "source": "PcTerminal",
+          "file": "README.md",
+          "pattern": "`/{conf}/pc-android\\.conf`"
+        },
+        {
+          "source": "PcWayland",
+          "file": "core/src/org/lineageos/pcwayland/core/AudioOut.kt",
+          "pattern": "const val DIR_NAME = \"{dir}\"$"
+        },
+        {
+          "source": "PcWayland",
+          "file": "core/src/org/lineageos/pcwayland/core/AudioOut.kt",
+          "pattern": "const val OUT_SUFFIX = \"{out}\"$"
+        },
+        {
+          "source": "PcWayland",
+          "file": "core/src/org/lineageos/pcwayland/core/AudioOut.kt",
+          "pattern": "const val IN_SUFFIX = \"{in}\"$"
+        },
+        {
+          "source": "PcWayland",
+          "file": "core/src/org/lineageos/pcwayland/core/AudioOut.kt",
+          "pattern": "const val SAMPLE_RATE = {rate_kotlin}$"
+        },
+        {
+          "source": "PcWayland",
+          "file": "core/src/org/lineageos/pcwayland/core/AudioOut.kt",
+          "pattern": "const val CHANNELS = {stereo}$"
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/AudioPlayer.kt",
+          "pattern": "AudioFormat\\.ENCODING_PCM_16BIT"
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/MicIn.kt",
+          "pattern": "AudioFormat\\.CHANNEL_IN_MONO"
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/MicIn.kt",
+          "pattern": "AudioFormat\\.ENCODING_PCM_16BIT"
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/MicIn.kt",
+          "pattern": "MicInFormat\\.SAMPLE_RATE"
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/AudioHub.kt",
+          "pattern": "AudioOutFormat\\.OUT_SUFFIX"
+        },
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/AudioHub.kt",
+          "pattern": "MicInFormat\\.IN_SUFFIX"
+        },
+        {
+          "source": "PcWayland",
+          "file": "README.md",
+          "pattern": "default sink \\(`{sink}`\\)"
+        },
+        {
+          "source": "PcWayland",
+          "file": "README.md",
+          "pattern": "default source \\(`{source}`\\)"
+        },
+        {
+          "source": "PcWayland",
+          "file": "README.md",
+          "pattern": "in `{guest}/{dir}`"
+        },
+        {
+          "source": "PcWayland",
+          "file": "README.md",
+          "pattern": "`{host}/<user>/{dir}`"
+        }
+      ]
+    },
+    {
       "id": "launcher-shortcuts",
       "values": {
         "package": "org.lineageos.pcwayland",
