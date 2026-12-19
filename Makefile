@@ -30,3 +30,11 @@ wt-prune:
 
 wt-list:
 	git worktree list
+
+# C, C++ and Kotlin: tk gate has no built-in stage for these languages, and the
+# only sources of this repository in them are the L9 tests of the input paths.
+# Every stage runs that suite: it compiles the C and C++ against the pinned
+# upstream sources with -Wall -Wextra -Werror and runs the Kotlin checks with
+# the tree's kotlinc (or says NOT RUN when no tree is present, as CI does).
+gate-lint-c gate-tests-c gate-lint-c++ gate-tests-c++ gate-lint-kotlin gate-tests-kotlin:
+	bash tests/l9/test.sh
