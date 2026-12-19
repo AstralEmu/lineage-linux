@@ -94,9 +94,6 @@ jobs:
           set -euo pipefail
           home="${ASTRALOID_HOME:?ASTRALOID_HOME is not set}"
           tree="$home/tree"
-          if [ -d "$tree/.repo" ]; then
-              exit 0
-          fi
           mkdir -p "$tree" "$home/home"
           engine=${CONTAINER_ENGINE:-podman}
           image=${ASTRALOID_BUILD_IMAGE:-localhost/astraloid-build:latest}
