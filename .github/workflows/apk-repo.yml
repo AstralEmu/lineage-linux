@@ -1,0 +1,113 @@
+name: apk-repo
+
+# Rolling Steam apk repository published to GitHub Pages at
+# https://astralemu.github.io/lineage-linux/apk/<arch>/ (here aarch64).
+#
+# What rolls: the latest FEX release tag and its submodules, the SteamRT4
+# arm64 SDK sysroot, Valve Steam Linux Runtime 4 for arm64 from
+# latest-public-stable, and the newest Valve steam-launcher version. The
+# versions are resolved at build time (apk-repo/apkrepo.py resolve); nothing
+# is pinned in the repository. Weekly cron, pushes and manual runs rebuild.
+# There is no pull-request trigger: the signing secrets are only exposed to
+# trusted events and a fork cannot make the job deploy.
+#
+# Signing: every .apk and APKINDEX.tar.gz is signed with the APK_SIGNING_KEY
+# repository secret and its public key (APK_SIGNING_PUB) is published beside
+# the packages. When either secret is absent the job fails; nothing unsigned
+# is ever built or deployed. The repository itself is signed only: build.sh
+# runs apk verify on every package and on the index before the deploy job
+# receives the artifact.
+#
+# Where the repository is used: the distro image adds
+# https://astralemu.github.io/lineage-linux/apk/$arch as an apk repository
+# (with the published astraloid.rsa.pub in /etc/apk/keys), so Discover and
+# PackageKit list fex-emu, steam-runtime-arm64 and steam and installing Steam
+# stays the user choice. The Steam client is not redistributed: the steam
+# package downloads it from Valve at install time.
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-repo-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build and sign (aarch64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: signing keys are present
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+          APK_SIGNING_PUB: ${{ secrets.APK_SIGNING_PUB }}
+        run: |
+          set -eu
+          if [ -z "$APK_SIGNING_KEY" ] || [ -z "$APK_SIGNING_PUB" ]; then
+            echo "error: APK_SIGNING_KEY and APK_SIGNING_PUB repository secrets are required; refusing to build an unsigned repository" >&2
+            exit 1
+          fi
+          keys="$RUNNER_TEMP/apk-keys"
+          rm -rf "$keys"
+          mkdir -m 700 "$keys"
+          (umask 077 && printf "%s\n" "$APK_SIGNING_KEY" > "$keys/astraloid.rsa")
+          printf "%s\n" "$APK_SIGNING_PUB" > "$keys/astraloid.rsa.pub"
+          chmod 600 "$keys/astraloid.rsa"
+          chmod 644 "$keys/astraloid.rsa.pub"
+      - name: restore the source cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/apkrepo-srcdest
+          key: apk-repo-srcdest-${{ github.run_id }}
+          restore-keys: |
+            apk-repo-srcdest-
+      - name: build and sign in an Alpine container
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/apkrepo-out" "$RUNNER_TEMP/apkrepo-srcdest"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$RUNNER_TEMP/apkrepo-out:/out" \
+            -v "$RUNNER_TEMP/apkrepo-srcdest:/cache/srcdest" \
+            -v "$RUNNER_TEMP/apk-keys:/keys:ro" \
+            -e GITHUB_TOKEN \
+            alpine@sha256:2dea97a48e36f00d50cb2bb9dda99384da355affd1e2041e85dcf20321d9cc83 \
+            sh /repo/apk-repo/build.sh /repo /out /cache/srcdest /keys
+      - name: save the source cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/apkrepo-srcdest
+          key: apk-repo-srcdest-${{ github.run_id }}
+      - name: upload the Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/apkrepo-out/site
+
+  deploy:
+    name: deploy to GitHub Pages
+    needs: build
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: deploy https://astralemu.github.io/lineage-linux/apk/aarch64/
+        id: deployment
+        uses: actions/deploy-pages@v5

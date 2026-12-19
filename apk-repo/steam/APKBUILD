@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# steam: wrapper that runs Valve's Steam client through FEX on the arm64
+# postmarketOS rootfs.
+#
+# What rolls: Valve publishes the steam-launcher version in its stable archive
+# listing; apkrepo.py resolve takes the newest steam-launcher_<version>_amd64.deb
+# as pkgver and writes the resolved block below at build time. The Steam client
+# itself is NOT redistributed: the post-install script downloads the launcher
+# from Valve (steam_latest.deb) at install time and the user accepts the Steam
+# Subscriber Agreement when starting Steam.
+#
+# Where the result is used: /usr/bin/steam starts FEXBash (fex-emu) on the
+# Valve client inside the amd64/i386 SteamRT4 runtime used as FEX rootfs, with
+# the arm64 Steam Linux Runtime (steam-runtime-arm64) as Steam compatibility
+# tool. The package lives in https://astralemu.github.io/lineage-linux/apk/aarch64/,
+# the apk repository the distro image adds so Discover and PackageKit offer
+# Steam and installing it stays the user's choice.
+
+# >>> resolved
+pkgver=
+# <<< resolved
+
+pkgname=steam
+pkgrel=0
+pkgdesc="Steam client launcher running through FEX (downloads the client from Valve at install time)"
+url="https://store.steampowered.com/"
+arch="aarch64"
+license="custom:Valve-Steam-Subscriber-Agreement"
+depends="fex-emu steam-runtime-arm64 curl ca-certificates libarchive-tools xz"
+makedepends=""
+install="$pkgname.post-install"
+options="!check !strip !tracedeps"
+source="steam.sh
+	steam.desktop"
+sha512sums="
+	c2837ca57cda8e726e8dccb8b4de1f9d50d0d27eb8080cd7903d2e29c06c7e0c635b33111f95b27aeae65aaebbb18c60486aa43b79834d67ae539e0adcc35e26  steam.sh
+	c8fbf81587d08c21473aa1b21a5387e1d6a26a8f6ae1ff6a58af810cff5ac7e147e27b16a76bdf2cbc50fe510538009f92461bd48f9088f5d9de7ae732424af4  steam.desktop
+"
+package() {
+	install -Dm755 "$srcdir/steam.sh" "$pkgdir/usr/bin/steam"
+	install -Dm644 "$srcdir/steam.desktop" "$pkgdir/usr/share/applications/steam.desktop"
+}
