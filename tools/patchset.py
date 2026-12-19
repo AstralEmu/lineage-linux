@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Apply the patch sets of this repository to the projects they patch, and undo them.
+
+A patch set is the directory patches/<source>/: the git patches this repository
+applies to one project of the contract, in file-name order. The contract names
+every project, its pin and, for a synced tree, the path it takes there; nothing
+here knows a device, a tree path or a ticket. check reads the layout offline and
+refuses a loose patch, a set with no source, an empty set and a file that is not
+a git patch; a patch that no longer applies stops the run, names it, and leaves
+the checkout as it was.
+
+  patchset.py check    [--contract FILE] [--patches DIR]
+  patchset.py list     [--contract FILE] [--patches DIR]
+  patchset.py apply    (--cache DIR | --tree DIR) [--source NAME]... [--any-revision]
+  patchset.py restore  (--cache DIR | --tree DIR) [--source NAME]...
+  patchset.py status   (--cache DIR | --tree DIR)
+
+--cache holds one checkout per project under DIR, fetched at its pin; apply
+leaves the patches applied there and restore takes them back off. --tree is a
+synced tree: each project is patched at the path the contract gives it, and its
+HEAD must be the pin unless --any-revision says otherwise, so a patch is never
+silently applied to sources it was not written against. restore is safe to run
+on a tree that carries no patch (the build calls it before every sync).
+
+Exit status: 0 success, 1 a check failed, 2 the contract or the layout is unusable.
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import projects
+
+ROOT = Path(__file__).resolve().parent.parent
+CONTRACT = ROOT / "contract/interfaces.json"
+PATCHES = ROOT / "patches"
+# Four digits order a set: the file-name order is the order they are applied in.
+ORDER = re.compile(r"^[0-9]{4}-[^\s/]+\.patch$")
+
+
+class CheckError(Exception):
+    """A patch set does not match the sources it is applied to."""
+
+
+def git(*args, cwd=None):
+    """Run git; return (returncode, stdout, stderr) instead of raising."""
+    done = subprocess.run(
+        ["git", *args], check=False, cwd=cwd, capture_output=True, text=True
+    )
+    return done.returncode, done.stdout, done.stderr
+
+
+def git_ok(*args, cwd=None):
+    code, out, err = git(*args, cwd=cwd)
+    if code != 0:
+        where = f" in {cwd}" if cwd else ""
+        raise projects.ProjectError(
+            f"git {' '.join(args)}{where}: {err.strip() or out.strip()}"
+        )
+    return out
+
+
+def patch_problems(path):
+    """The reasons this file is not a usable git patch, in reading order."""
+    data = path.read_bytes()
+    if not data:
+        return ["the file is empty"]
+    problems = []
+    if not data.endswith(b"\n"):
+        problems.append("the file does not end with a newline (truncated?)")
+    if b"\r\n" in data:
+        problems.append("the file has CRLF line endings")
+    if b"\ndiff --git " not in data and not data.startswith(b"diff --git "):
+        problems.append('no "diff --git" header')
+    for line in data.split(b"\n"):
+        if not line.startswith((b"--- ", b"+++ ")):
+            continue
+        target = line[4:].split(b"\t")[0].decode("utf-8", "replace")
+        if target == "/dev/null":
+            continue
+        name = target[2:] if target[:2] in ("a/", "b/") else target
+        if not name or name.startswith("/") or ".." in name.split("/"):
+            problems.append(f"the header names an absolute or escaping path: {target}")
+    return problems
+
+
+def load_sets(contract, patches):
+    """{source: [patch paths in order]} plus every layout problem found."""
+    if not patches.is_dir():
+        raise projects.ProjectError(f"{patches}: no patch directory")
+    sets, problems = {}, []
+    for entry in sorted(patches.iterdir()):
+        if entry.is_symlink():
+            problems.append(f"{entry.name}: a patch set is a directory, not a link")
+            continue
+        if entry.name.startswith("."):
+            problems.append(f"{entry.name}: a hidden entry is not a patch set")
+            continue
+        if not entry.is_dir():
+            problems.append(
+                f"{entry.name}: a loose patch; it belongs in patches/<source>/"
+            )
+            continue
+        if entry.name not in contract:
+            problems.append(f"{entry.name}: no source of this name in the contract")
+        files = sorted(p for p in entry.iterdir() if p.suffix == ".patch")
+        for other in sorted(p for p in entry.iterdir() if p.suffix != ".patch"):
+            problems.append(f"{entry.name}/{other.name}: not a .patch file")
+        if not files:
+            problems.append(f"{entry.name}: the patch set is empty")
+        for patch in files:
+            if patch.is_symlink() or not patch.is_file():
+                problems.append(f"{entry.name}/{patch.name}: not a regular file")
+                continue
+            if not ORDER.match(patch.name):
+                problems.append(
+                    f"{entry.name}/{patch.name}: the name must be NNNN-<slug>.patch "
+                    "(the four digits order the set)"
+                )
+            for problem in patch_problems(patch):
+                problems.append(f"{entry.name}/{patch.name}: {problem}")
+        sets[entry.name] = files
+    return sets, problems
+
+
+def chosen(sets, contract, only):
+    if not only:
+        return sorted(sets)
+    missing = sorted(name for name in only if name not in contract)
+    if missing:
+        raise projects.ProjectError(
+            f"no source named {', '.join(missing)} in the contract"
+        )
+    empty = sorted(name for name in only if name not in sets)
+    if empty:
+        raise projects.ProjectError(f"no patch set for {', '.join(empty)}")
+    return sorted(set(only))
+
+
+def cache_checkout(cache, name, source):
+    """The project checked out at its pin under cache, fetched on first use."""
+    dest = cache / name
+    if not (dest / ".git").exists():
+        dest.mkdir(parents=True, exist_ok=True)
+        git_ok("init", "-q", str(dest))
+        git_ok(
+            "fetch",
+            "-q",
+            "--depth",
+            "1",
+            source["url"],
+            source["commit"],
+            cwd=str(dest),
+        )
+        git_ok("checkout", "-q", "FETCH_HEAD", cwd=str(dest))
+    head = git_ok("rev-parse", "HEAD", cwd=str(dest)).strip()
+    if head != source["commit"]:
+        raise CheckError(
+            f"{name}: {dest} is at {head}, not at the pin {source['commit']}: remove it"
+        )
+    return dest
+
+
+def tree_checkout(dest, name, source, any_revision):
+    """The project of a synced tree, refused when it is not at its pin."""
+    if not dest.is_dir():
+        raise projects.ProjectError(
+            f"{dest}: the contract path of {name} is missing from the tree"
+        )
+    if git("rev-parse", "--show-toplevel", cwd=str(dest))[0] != 0:
+        raise projects.ProjectError(f"{dest}: not a git checkout ({name})")
+    head = git_ok("rev-parse", "HEAD", cwd=str(dest)).strip()
+    if not any_revision and head != source["commit"]:
+        raise CheckError(
+            f"{name}: {dest} is at {head}, not at the pin {source['commit']}: "
+            "sync, move the pin with the patches, or pass --any-revision"
+        )
+    return dest
+
+
+def require_clean(dest, action):
+    code, out, _ = git("status", "--porcelain", cwd=str(dest))
+    if code != 0:
+        raise projects.ProjectError(f"{dest}: cannot read the working tree status")
+    lines = out.strip().splitlines()
+    if lines:
+        more = f" (and {len(lines) - 1} more)" if len(lines) > 1 else ""
+        raise CheckError(f"{dest}: modified before {action}: {lines[0]}{more}")
+
+
+def rollback(dest, applied):
+    for patch in reversed(applied):
+        code, _, err = git("apply", "-R", str(patch), cwd=str(dest))
+        if code != 0:
+            raise CheckError(
+                f"{patch.name}: the rollback failed in {dest}: {err.strip()}; "
+                "the checkout was left partly patched"
+            )
+
+
+def apply_set(dest, files):
+    applied = []
+    for patch in files:
+        code, _, err = git("apply", "--check", str(patch), cwd=str(dest))
+        if code != 0:
+            rollback(dest, applied)
+            raise CheckError(f"{patch.name}: does not apply to {dest}: {err.strip()}")
+        code, _, err = git("apply", str(patch), cwd=str(dest))
+        if code != 0:
+            rollback(dest, applied)
+            raise CheckError(f"{patch.name}: git apply failed in {dest}: {err.strip()}")
+        applied.append(patch)
+    if not git("status", "--porcelain", cwd=str(dest))[1].strip():
+        raise CheckError(f"{dest}: the patches changed nothing")
+    return len(applied)
+
+
+def restore_set(dest, files):
+    """Take the patches off in reverse order; return (restored, already off)."""
+    restored, already = 0, 0
+    for patch in reversed(files):
+        if git("apply", "-R", "--check", str(patch), cwd=str(dest))[0] == 0:
+            code, _, err = git("apply", "-R", str(patch), cwd=str(dest))
+            if code != 0:
+                raise CheckError(
+                    f"{patch.name}: git apply -R failed in {dest}: {err.strip()}"
+                )
+            restored += 1
+        elif git("apply", "--check", str(patch), cwd=str(dest))[0] == 0:
+            already += 1
+        else:
+            raise CheckError(
+                f"{patch.name}: {dest} holds neither side of this patch: "
+                "the checkout moved or something else changed it"
+            )
+    lines = git("status", "--porcelain", cwd=str(dest))[1].strip().splitlines()
+    if lines:
+        more = f" (and {len(lines) - 1} more)" if len(lines) > 1 else ""
+        raise CheckError(f"{dest}: changes remain after the restore: {lines[0]}{more}")
+    return restored, already
+
+
+def status_set(dest, files):
+    states = []
+    for patch in files:
+        if git("apply", "-R", "--check", str(patch), cwd=str(dest))[0] == 0:
+            states.append((patch.name, "applied"))
+        elif git("apply", "--check", str(patch), cwd=str(dest))[0] == 0:
+            states.append((patch.name, "not applied"))
+        else:
+            states.append((patch.name, "does not match"))
+    return states
+
+
+def main(argv=None):
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--contract", default=CONTRACT)
+    common.add_argument("--patches", default=PATCHES)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check", parents=[common])
+    commands.add_parser("list", parents=[common])
+    for name in ("apply", "restore", "status"):
+        command = commands.add_parser(name, parents=[common])
+        where = command.add_mutually_exclusive_group(required=True)
+        where.add_argument("--cache")
+        where.add_argument("--tree")
+        command.add_argument("--source", action="append", default=[])
+        if name == "apply":
+            command.add_argument("--any-revision", action="store_true")
+    args = parser.parse_args(argv)
+
+    try:
+        contract = projects.load(args.contract)
+        sets, problems = load_sets(contract, Path(args.patches))
+    except projects.ProjectError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    total = sum(len(files) for files in sets.values())
+    if args.command == "check":
+        for problem in problems:
+            print(f"FAIL {problem}", file=sys.stderr)
+        print(
+            f"check: {len(sets)} patch set(s), {total} patch(es), {len(contract)} project(s)"
+        )
+        return 1 if problems else 0
+    if problems:
+        for problem in problems:
+            print(f"FAIL {problem}", file=sys.stderr)
+        print("error: the layout is unusable; run check", file=sys.stderr)
+        return 2
+    if args.command == "list":
+        for name in sorted(sets):
+            print(f"{name} {contract[name]['commit']}")
+            for patch in sets[name]:
+                print(f"  {patch.name}")
+        return 0
+
+    counts = {}
+    try:
+        for name in chosen(sets, contract, args.source):
+            source = contract[name]
+            if args.cache:
+                dest = cache_checkout(Path(args.cache), name, source)
+            else:
+                if not source["path"]:
+                    raise projects.ProjectError(
+                        f"{name}: the contract gives no path, so it is not in the tree"
+                    )
+                dest = tree_checkout(
+                    Path(args.tree) / source["path"],
+                    name,
+                    source,
+                    getattr(args, "any_revision", False),
+                )
+            if args.command == "apply":
+                require_clean(dest, "apply")
+                counts[name] = apply_set(dest, sets[name])
+                print(
+                    f"apply: {name}: {counts[name]} patch(es) at {source['commit'][:12]} in {dest}"
+                )
+            elif args.command == "restore":
+                restored, already = restore_set(dest, sets[name])
+                counts[name] = restored
+                print(
+                    f"restore: {name}: {restored} restored, {already} already off, in {dest}"
+                )
+            else:
+                for patch, state in status_set(dest, sets[name]):
+                    print(f"status: {name}: {patch}: {state}")
+    except projects.ProjectError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    except CheckError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    if args.command in ("apply", "restore"):
+        verb = "applied" if args.command == "apply" else "restored"
+        print(f"{verb} {sum(counts.values())} patch(es) on {len(counts)} project(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
