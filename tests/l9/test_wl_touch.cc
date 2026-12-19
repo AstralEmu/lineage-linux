@@ -6,7 +6,7 @@
 // a real wl_touch client gets. The second screen of the Thor is its touch screen, so these are the
 // events that make a Linux app on that panel tappable.
 //
-// The harness binds wl_touch through patches/PcWayland/0005-pcwayland-test-harness-touch.patch.
+// The harness binds wl_touch through patches/PcWayland/0006-pcwayland-test-harness-touch.patch.
 #include "tests/check.hh"
 #include "tests/harness.hh"
 #include "wl/seat.h"
