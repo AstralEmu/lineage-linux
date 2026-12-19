@@ -49,7 +49,9 @@ permissions:
 # exactly the same ref supersedes the older run.
 # The tk CLI is vendored in the repository (tk align --fix tk): a runner starts without it.
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow keeps this group apart from the other workflows of the repository:
+  # a shared group would make them cancel each other on the same ref.
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
