@@ -7,6 +7,7 @@ LineageOS tree, the path it takes there. The patch applier, the local manifest
 generator and their tests load projects through this module, so a rule is
 written once.
 """
+
 import json
 import re
 from pathlib import PurePosixPath
@@ -24,7 +25,12 @@ class ProjectError(Exception):
 
 def safe_path(value):
     """True when value is a relative POSIX path that stays inside the tree."""
-    if not isinstance(value, str) or not value or "\\" in value or value.startswith("/"):
+    if (
+        not isinstance(value, str)
+        or not value
+        or "\\" in value
+        or value.startswith("/")
+    ):
         return False
     path = PurePosixPath(value)
     return ".." not in path.parts and str(path) == value and value not in (".", "./")
@@ -43,23 +49,39 @@ def load(path):
     projects, paths = {}, {}
     for name, source in sources.items():
         if not NAME.match(name):
-            raise ProjectError(f"{path}: source name {name!r} is not [A-Za-z][A-Za-z0-9_.-]*")
+            raise ProjectError(
+                f"{path}: source name {name!r} is not [A-Za-z][A-Za-z0-9_.-]*"
+            )
         if not isinstance(source, dict):
             raise ProjectError(f"{path}: source {name} is not an object")
-        url, commit, tree_path = source.get("url"), source.get("commit"), source.get("path")
+        url, commit, tree_path = (
+            source.get("url"),
+            source.get("commit"),
+            source.get("path"),
+        )
         # An https URL, or a local path a test or a mirror may use; never an option.
-        if (not isinstance(url, str) or not url or url.startswith("-")
-                or any(ord(char) < 32 for char in url)):
+        if (
+            not isinstance(url, str)
+            or not url
+            or url.startswith("-")
+            or any(ord(char) < 32 for char in url)
+        ):
             raise ProjectError(f"{path}: source {name}: url is missing or unusable")
         if CREDENTIALS.match(url):
             raise ProjectError(f"{path}: source {name}: the url carries credentials")
         if not isinstance(commit, str) or not COMMIT.match(commit):
-            raise ProjectError(f"{path}: source {name}: commit is not a 40-digit lowercase sha1")
+            raise ProjectError(
+                f"{path}: source {name}: commit is not a 40-digit lowercase sha1"
+            )
         if tree_path is not None:
             if not safe_path(tree_path):
-                raise ProjectError(f"{path}: source {name}: path {tree_path!r} is not a relative path inside the tree")
+                raise ProjectError(
+                    f"{path}: source {name}: path {tree_path!r} is not a relative path inside the tree"
+                )
             if tree_path in paths:
-                raise ProjectError(f"{path}: sources {paths[tree_path]} and {name} share the path {tree_path}")
+                raise ProjectError(
+                    f"{path}: sources {paths[tree_path]} and {name} share the path {tree_path}"
+                )
             paths[tree_path] = name
         projects[name] = {"url": url, "commit": commit, "path": tree_path}
     return projects
