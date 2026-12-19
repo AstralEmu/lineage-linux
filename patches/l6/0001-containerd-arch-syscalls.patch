@@ -1,0 +1,157 @@
+diff --git a/containerd/src/inroot.c b/containerd/src/inroot.c
+index 43e3507..4d5c941 100644
+--- a/containerd/src/inroot.c
++++ b/containerd/src/inroot.c
+@@ -10,9 +10,7 @@
+ #include <sys/syscall.h>
+ #include <unistd.h>
+ 
+-#ifndef SYS_openat2
+-#define SYS_openat2 437
+-#endif
++#include "sys_compat.h"
+ 
+ static int is_skipped(const char *part, size_t len)
+ {
+diff --git a/containerd/src/sys_compat.h b/containerd/src/sys_compat.h
+index bfa3079..bf0c128 100644
+--- a/containerd/src/sys_compat.h
++++ b/containerd/src/sys_compat.h
+@@ -1,19 +1,55 @@
+-/* System calls newer than the headers of some toolchains (bionic's), by their x86_64 numbers. */
++/*
++ * The numbers of the calls the daemon makes through syscall(2), per architecture. A C library or toolchain
++ * whose headers lack one of them gets the number below; on an architecture whose table is not here, the
++ * build stops instead of making another architecture's call.
++ *
++ * openat2, the mount API (open_tree, move_mount, mount_setattr), close_range and the pidfd calls have the
++ * same number in the generic table (arm64) and on x86_64. pivot_root belongs to each architecture's own
++ * table, so its number differs.
++ */
+ #pragma once
+ #include <sys/syscall.h>
+ 
+-#ifndef SYS_pivot_root
+-#define SYS_pivot_root 155
++#if defined(__x86_64__) || defined(__aarch64__)
++#define PC_SYS_openat2 437
++#define PC_SYS_open_tree 428
++#define PC_SYS_move_mount 429
++#define PC_SYS_mount_setattr 442
++#define PC_SYS_close_range 436
++#define PC_SYS_pidfd_send_signal 424
++#define PC_SYS_pidfd_open 434
++#endif
++#if defined(__x86_64__)
++#define PC_SYS_pivot_root 155
++#elif defined(__aarch64__)
++#define PC_SYS_pivot_root 41
++#endif
++
++#if defined(PC_SYS_openat2)
++#ifndef SYS_openat2
++#define SYS_openat2 PC_SYS_openat2
+ #endif
+ #ifndef SYS_open_tree
+-#define SYS_open_tree 428
++#define SYS_open_tree PC_SYS_open_tree
+ #endif
+ #ifndef SYS_move_mount
+-#define SYS_move_mount 429
++#define SYS_move_mount PC_SYS_move_mount
+ #endif
+ #ifndef SYS_mount_setattr
+-#define SYS_mount_setattr 442
++#define SYS_mount_setattr PC_SYS_mount_setattr
+ #endif
+ #ifndef SYS_close_range
+-#define SYS_close_range 436
++#define SYS_close_range PC_SYS_close_range
++#endif
++#ifndef SYS_pidfd_send_signal
++#define SYS_pidfd_send_signal PC_SYS_pidfd_send_signal
++#endif
++#ifndef SYS_pidfd_open
++#define SYS_pidfd_open PC_SYS_pidfd_open
++#endif
++#endif
++
++#if !defined(SYS_openat2) || !defined(SYS_open_tree) || !defined(SYS_move_mount) || !defined(SYS_mount_setattr) || \
++	!defined(SYS_close_range) || !defined(SYS_pidfd_send_signal) || !defined(SYS_pidfd_open) || !defined(SYS_pivot_root)
++#error "sys_compat.h: this architecture's syscall numbers are unknown: add them above"
+ #endif
+diff --git a/containerd/src/sysops_linux.c b/containerd/src/sysops_linux.c
+index 31655b1..823b195 100644
+--- a/containerd/src/sysops_linux.c
++++ b/containerd/src/sysops_linux.c
+@@ -1050,24 +1050,17 @@ static int linux_send_signal(int pid, int sig)
+ 	return kill(pid, sig);
+ }
+ 
+-/* pidfd_open and pidfd_send_signal by number: older C libraries have no wrappers. */
+-#ifndef __NR_pidfd_send_signal
+-#define __NR_pidfd_send_signal 424
+-#endif
+-#ifndef __NR_pidfd_open
+-#define __NR_pidfd_open 434
+-#endif
+-
++/* pidfd_open and pidfd_send_signal by number (sys_compat.h): older C libraries have no wrappers. */
+ static int linux_open_process(int pid)
+ {
+ 	if (pid <= 1)
+ 		return errno = EINVAL, -1;
+-	return (int)syscall(__NR_pidfd_open, pid, 0);
++	return (int)syscall(SYS_pidfd_open, pid, 0);
+ }
+ 
+ static int linux_signal_process(int handle, int sig)
+ {
+-	return (int)syscall(__NR_pidfd_send_signal, handle, sig, NULL, 0);
++	return (int)syscall(SYS_pidfd_send_signal, handle, sig, NULL, 0);
+ }
+ 
+ /* A pidfd becomes readable when its process ends. */
+diff --git a/containerd/tests/test_syscalls.c b/containerd/tests/test_syscalls.c
+new file mode 100644
+index 0000000..7d547ca
+--- /dev/null
++++ b/containerd/tests/test_syscalls.c
+@@ -0,0 +1,37 @@
++/* The fallback numbers of sys_compat.h are the C library's own on each architecture: a toolchain without
++ * one of these headers would make the same call. */
++#include <stdio.h>
++
++#include "check.h"
++#include "sys_compat.h"
++
++#if defined(PC_SYS_openat2)
++static void the_fallbacks_name_the_librarys_calls(void)
++{
++	CHECK(PC_SYS_openat2 == SYS_openat2);
++	CHECK(PC_SYS_open_tree == SYS_open_tree);
++	CHECK(PC_SYS_move_mount == SYS_move_mount);
++	CHECK(PC_SYS_mount_setattr == SYS_mount_setattr);
++	CHECK(PC_SYS_close_range == SYS_close_range);
++	CHECK(PC_SYS_pidfd_send_signal == SYS_pidfd_send_signal);
++	CHECK(PC_SYS_pidfd_open == SYS_pidfd_open);
++}
++#endif
++
++#if defined(PC_SYS_pivot_root)
++static void pivot_root_has_this_architectures_number(void)
++{
++	CHECK(PC_SYS_pivot_root == SYS_pivot_root);
++}
++#endif
++
++int main(void)
++{
++#if defined(PC_SYS_openat2)
++	RUN(the_fallbacks_name_the_librarys_calls);
++	RUN(pivot_root_has_this_architectures_number);
++#else
++	printf("skip the_fallbacks_name_the_librarys_calls (this architecture has no fallback table)\n");
++#endif
++	return CHECK_DONE();
++}

@@ -1,0 +1,149 @@
+diff --git a/core/src/org/lineageos/pcterminal/core/DeviceArch.kt b/core/src/org/lineageos/pcterminal/core/DeviceArch.kt
+new file mode 100644
+index 0000000..fe4aa10
+--- /dev/null
++++ b/core/src/org/lineageos/pcterminal/core/DeviceArch.kt
+@@ -0,0 +1,13 @@
++package org.lineageos.pcterminal.core
++
++/**
++ * The architecture of the distro images this device runs. images.linuxcontainers.org names each build by
++ * the architecture of its binaries, and a container of another architecture cannot start on the device,
++ * so only the ABIs the device really has are accepted: no image at all beats a foreign rootfs.
++ */
++object DeviceArch {
++    private val IMAGE_ARCH = mapOf("arm64-v8a" to "arm64", "x86_64" to "amd64")
++
++    /** The image server's architecture for the first ABI it knows in [abis] (Build.SUPPORTED_ABIS order), or null. */
++    fun of(abis: List<String>): String? = abis.firstNotNullOfOrNull { IMAGE_ARCH[it] }
++}
+diff --git a/core/src/org/lineageos/pcterminal/core/ImageIndex.kt b/core/src/org/lineageos/pcterminal/core/ImageIndex.kt
+index 55703d5..753ca6c 100644
+--- a/core/src/org/lineageos/pcterminal/core/ImageIndex.kt
++++ b/core/src/org/lineageos/pcterminal/core/ImageIndex.kt
+@@ -12,13 +12,13 @@ data class DistroGroup(val distro: String, val images: List<DistroImage>)
+ object ImageIndex {
+     const val SERVER = "https://images.linuxcontainers.org"
+     const val INDEX_URL = "$SERVER/meta/1.0/index-system"
+-    private const val ARCH = "amd64"
+     private const val VARIANT = "default"
+     private const val FIELDS = 6
+ 
+-    fun parse(text: String): List<DistroImage> = text.lineSequence()
++    /** The newest default build of each release whose binaries run on [arch] (DeviceArch). */
++    fun parse(text: String, arch: String): List<DistroImage> = text.lineSequence()
+         .map { it.trim().split(';') }
+-        .filter { it.size == FIELDS && it[2] == ARCH && it[3] == VARIANT }
++        .filter { it.size == FIELDS && it[2] == arch && it[3] == VARIANT }
+         .map { DistroImage(it[0], it[1], it[4], it[5]) }
+         .groupBy { it.distro to it.release }
+         .values.map { builds -> builds.maxBy { it.serial } }
+diff --git a/core/tests/org/lineageos/pcterminal/core/DeviceArchTest.kt b/core/tests/org/lineageos/pcterminal/core/DeviceArchTest.kt
+new file mode 100644
+index 0000000..5c17bb7
+--- /dev/null
++++ b/core/tests/org/lineageos/pcterminal/core/DeviceArchTest.kt
+@@ -0,0 +1,24 @@
++package org.lineageos.pcterminal.core
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++class DeviceArchTest {
++    @Test
++    fun readsTheImageArchitectureOfTheDevice() {
++        assertEquals("arm64", DeviceArch.of(listOf("arm64-v8a", "armeabi-v7a")))
++        assertEquals("amd64", DeviceArch.of(listOf("x86_64", "x86")))
++    }
++
++    @Test
++    fun takesTheFirstAbiItKnows() {
++        assertEquals("arm64", DeviceArch.of(listOf("mips64", "arm64-v8a", "armeabi-v7a")))
++    }
++
++    @Test
++    fun noImageArchitectureIsNullNeverAGuess() {
++        assertNull(DeviceArch.of(listOf("armeabi-v7a", "x86")))
++        assertNull(DeviceArch.of(emptyList()))
++    }
++}
+diff --git a/core/tests/org/lineageos/pcterminal/core/ImageIndexTest.kt b/core/tests/org/lineageos/pcterminal/core/ImageIndexTest.kt
+index 51b0b0a..99d5038 100644
+--- a/core/tests/org/lineageos/pcterminal/core/ImageIndexTest.kt
++++ b/core/tests/org/lineageos/pcterminal/core/ImageIndexTest.kt
+@@ -11,6 +11,7 @@ class ImageIndexTest {
+         debian;trixie;amd64;default;20261117_05:24;/images/debian/trixie/amd64/default/20261117_05:24/
+         debian;bookworm;amd64;default;20261118_05:24;/images/debian/bookworm/amd64/default/20261118_05:24/
+         debian;trixie;arm64;default;20261118_05:24;/images/debian/trixie/arm64/default/20261118_05:24/
++        debian;trixie;arm64;default;20261117_05:24;/images/debian/trixie/arm64/default/20261117_05:24/
+         alpine;3.24;amd64;default;20261117_13:00;/images/alpine/3.24/amd64/default/20261117_13:00/
+         broken line
+         ubuntu;noble;amd64;default;20261118_07:42;/images/ubuntu/noble/amd64/default/20261118_07:42/
+@@ -18,7 +19,7 @@ class ImageIndexTest {
+ 
+     @Test
+     fun keepsTheNewestDefaultAmd64ImageOfEachRelease() {
+-        val images = ImageIndex.parse(index)
++        val images = ImageIndex.parse(index, "amd64")
+         assertEquals(listOf("alpine 3.24", "debian bookworm", "debian trixie", "ubuntu noble"), images.map { "${it.distro} ${it.release}" })
+         val trixie = images.first { it.release == "trixie" }
+         assertEquals("20261118_05:24", trixie.serial)
+@@ -26,9 +27,22 @@ class ImageIndexTest {
+         assertEquals("https://images.linuxcontainers.org/images/debian/trixie/amd64/default/20261118_05:24/SHA256SUMS", trixie.sumsUrl)
+     }
+ 
++    @Test
++    fun keepsTheArm64BuildWhenThatIsTheDevice() {
++        val images = ImageIndex.parse(index, "arm64")
++        assertEquals(listOf("debian trixie"), images.map { "${it.distro} ${it.release}" })
++        assertEquals("20261118_05:24", images.single().serial)
++        assertEquals("https://images.linuxcontainers.org/images/debian/trixie/arm64/default/20261118_05:24/rootfs.tar.xz", images.single().rootfsUrl)
++    }
++
++    @Test
++    fun anArchitectureWithoutABuildHasNoImage() {
++        assertEquals(emptyList<DistroImage>(), ImageIndex.parse(index, "s390x"))
++    }
++
+     @Test
+     fun groupsReleasesByDistro() {
+-        val groups = ImageIndex.groupByDistro(ImageIndex.parse(index))
++        val groups = ImageIndex.groupByDistro(ImageIndex.parse(index, "amd64"))
+         assertEquals(listOf("alpine", "debian", "ubuntu"), groups.map { it.distro })
+         assertEquals(listOf("trixie", "bookworm"), groups[1].images.map { it.release }) // newest name first
+     }
+diff --git a/src/org/lineageos/pcterminal/Installer.kt b/src/org/lineageos/pcterminal/Installer.kt
+index 0b8a042..a73c693 100644
+--- a/src/org/lineageos/pcterminal/Installer.kt
++++ b/src/org/lineageos/pcterminal/Installer.kt
+@@ -1,5 +1,6 @@
+ package org.lineageos.pcterminal
+ 
++import android.os.Build
+ import android.os.ParcelFileDescriptor
+ import java.io.BufferedInputStream
+ import java.io.File
+@@ -10,6 +11,7 @@ import java.net.URL
+ import org.lineageos.pcterminal.core.Container
+ import org.lineageos.pcterminal.core.ContainerError
+ import org.lineageos.pcterminal.core.DaemonResult
++import org.lineageos.pcterminal.core.DeviceArch
+ import org.lineageos.pcterminal.core.DistroImage
+ import org.lineageos.pcterminal.core.Downloads
+ import org.lineageos.pcterminal.core.ImageIndex
+@@ -33,8 +35,12 @@ sealed interface InstallOutcome {
+  * Downloads a rootfs.tar.xz into the cache, checks it against the server's SHA256SUMS, then streams it
+  * decoded through a pipe to pc-containerd, which extracts it. Blocking: call it off the main thread.
+  */
+-class Installer(private val cacheDir: File) {
+-    fun fetchImages(): List<DistroImage> = ImageIndex.parse(readText(ImageIndex.INDEX_URL))
++class Installer(private val cacheDir: File, private val abis: List<String> = Build.SUPPORTED_ABIS.toList()) {
++    /** The catalog of this device's architecture; a device no image runs on fails like an unreachable server. */
++    fun fetchImages(): List<DistroImage> {
++        val arch = DeviceArch.of(abis) ?: throw IOException("no distro image for the device's ABIs: $abis")
++        return ImageIndex.parse(readText(ImageIndex.INDEX_URL), arch)
++    }
+ 
+     fun install(image: DistroImage, name: String, user: String, isOwnHome: Boolean, onStep: (InstallStep) -> Unit): InstallOutcome {
+         val file = File(cacheDir, "rootfs-${image.distro}-${image.release}.tar.xz")
