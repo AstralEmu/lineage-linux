@@ -3,15 +3,18 @@
   "sources": {
     "PcWayland": {
       "url": "https://github.com/mateusseiboth/android_packages_apps_PcWayland",
-      "commit": "ed9ac8043cd8c9abccc63d61d66c808ace64f299"
+      "commit": "ed9ac8043cd8c9abccc63d61d66c808ace64f299",
+      "path": "packages/apps/PcWayland"
     },
     "PcTerminal": {
       "url": "https://github.com/mateusseiboth/android_packages_apps_PcTerminal",
-      "commit": "9c69fe94cb76698167b580dd24d7a0bc4f7ccd4d"
+      "commit": "9c69fe94cb76698167b580dd24d7a0bc4f7ccd4d",
+      "path": "packages/apps/PcTerminal"
     },
     "Launcher3": {
       "url": "https://github.com/mateusseiboth/android_packages_apps_Launcher3",
-      "commit": "0d4b98ed5b7e2119c4b4d27f319302d39945be09"
+      "commit": "0d4b98ed5b7e2119c4b4d27f319302d39945be09",
+      "path": "packages/apps/Launcher3"
     }
   },
   "interfaces": [
