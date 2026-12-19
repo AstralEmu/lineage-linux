@@ -1,24 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
 name: build
 # ROM build of the Linux stack of this repository on the self-hosted runner, in
-# one of two modes chosen by the astraloid_ref input:
-# - standalone (astraloid_ref empty, the default): the first run syncs a
-#   LineageOS tree for this repository (tools/local_manifest.py writes the local
-#   manifest of the chosen sources, manifests/device.xml the device projects),
-#   then tools/integrate.py installs the integration into the tree, the build
-#   container builds it, then verify and check-output read the tree and the
-#   built product.
+# one of two modes chosen by the astraloid_ref input. Both modes share the same
+# persistent home next to the runner's workspace (ASTRALOID_HOME, by default
+# <runner workspace parent>/astraloid): the warm tree, out and ccache of
+# Astraloid's own builds, so neither mode downloads a second LineageOS tree.
+# - standalone (astraloid_ref empty, the default): pure LineageOS on that shared
+#   tree. tools/pure_tree.py restores the projects Astraloid patched to HEAD
+#   (reset and clean of every dirty project) and drops vendor/extra and the
+#   Astraloid local manifest, then the first run syncs the tree
+#   (tools/local_manifest.py writes the local manifest of the chosen sources,
+#   manifests/device.xml the device projects), tools/integrate.py installs the
+#   integration into the tree, the build container builds it, then verify and
+#   check-output read the tree and the built product. The old standalone home
+#   next to the runner's workspace (lineage-linux) is removed by
+#   tools/cleanup_home.py when it is not the chosen home and holds only the
+#   partial tree of the cancelled first sync.
 # - connected (astraloid_ref set): the ROM of the Astraloid overlay
-#   (AstralEmu/Astraloid at that ref, in its own persistent home next to the
-#   runner's workspace, with a warm tree) with this repository's Linux stack
-#   added to the same tree. Astraloid's CLI syncs the tree with its own manifest
+#   (AstralEmu/Astraloid at that ref) with this repository's Linux stack added
+#   to the same tree. Astraloid's CLI syncs the tree with its own manifest
 #   (astraloid.xml) and this repository's linux.xml; its prepare phase runs,
 #   then tools/integrate.py apply right after it in that same keyless prepare
 #   container (tools/connected-engine.sh completes the prepare run), then its
 #   compile phase with the signing keys and the ccache; Astraloid's own
-#   check-product, integrate.py verify and check-output read the result. The
-#   Astraloid home is shared with Astraloid's own builds: never run a connected
-#   build while an Astraloid ROM build is running.
+#   check-product, integrate.py verify and check-output read the result.
+# Both jobs refuse to start when a build container of that shared home exists
+# (an Astraloid build, a connected build or a standalone build left by a
+# cancelled job): never run one while another holds the home.
 # The console flash stays out of CI: integrate.py flash runs on the host where
 # the device is attached.
 # Never add pull_request here: the build job runs on a self-hosted runner, where
@@ -52,7 +60,7 @@ on:
         type: string
         default: AstralEmu/Astraloid
       astraloid_home:
-        description: Persistent build directory on the runner of the connected mode; empty uses the repository variable or the Astraloid home next to the runner's workspace
+        description: Persistent build directory shared with Astraloid on the runner (both modes); empty uses the repository variable or the Astraloid home next to the runner's workspace
         required: false
         type: string
         default: ''
@@ -117,9 +125,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${ASTRALOID_HOME:-}" ]; then
-              # The tree of this repository lives next to the runner's workspace, apart
-              # from any other ROM built on the same runner.
-              home=$(dirname "$RUNNER_WORKSPACE")/lineage-linux
+              # The Astraloid home next to the runner's workspace: its warm tree, out
+              # and ccache are shared by Astraloid's own builds and both modes.
+              home=$(dirname "$RUNNER_WORKSPACE")/astraloid
               echo "ASTRALOID_HOME=$home" >> "$GITHUB_ENV"
               ASTRALOID_HOME=$home
           fi
@@ -127,8 +135,33 @@ jobs:
               /*) ;;
               *) echo "::error::ASTRALOID_HOME must be an absolute path: $ASTRALOID_HOME"; exit 1 ;;
           esac
+          # The old standalone home next to the runner's workspace holds only the
+          # partial tree of the cancelled first sync; cleanup_home.py refuses it
+          # unless it has the old name, is not the active home and is not the
+          # Astraloid home, and logs its size before the removal.
+          python3 tools/cleanup_home.py "$(dirname "$RUNNER_WORKSPACE")/lineage-linux" "$ASTRALOID_HOME"
           mkdir -p "$ASTRALOID_HOME"
           df -h "$ASTRALOID_HOME"
+      - name: Refuse a running build container of the Astraloid home
+        run: |
+          set -euo pipefail
+          engine=${CONTAINER_ENGINE:-}
+          if [ -z "$engine" ]; then
+              for candidate in podman docker; do
+                  if command -v "$candidate" >/dev/null 2>&1; then engine=$candidate; break; fi
+              done
+          fi
+          [ -n "$engine" ] || { echo "::error::podman or docker is required on the runner"; exit 1; }
+          # Same name as Astraloid's scripts/lib.sh build_container_name.
+          name=astraloid-build-$(printf '%s' "$ASTRALOID_HOME" | sha256sum | cut -c1-12)
+          if "$engine" container inspect "$name" >/dev/null 2>&1; then
+              echo "::error::$name exists: an Astraloid or connected build holds $ASTRALOID_HOME; wait for it to finish (a container left by a cancelled job is stopped on the runner with ./astraloid stop)"
+              exit 1
+          fi
+      - name: Restore the shared tree to pure LineageOS
+        run: |
+          set -euo pipefail
+          python3 tools/pure_tree.py "$ASTRALOID_HOME/tree"
       - name: Sync the LineageOS tree when missing
         run: |
           set -euo pipefail
