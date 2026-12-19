@@ -4,9 +4,10 @@
 
 The manifest adds the projects of contract/interfaces.json (the Linux stack) to
 a synced LineageOS tree, at the path and the revision the contract gives them.
-repo merges a local manifest over the tree's own default.xml, so a project that
-takes the path of an existing one replaces it. Nothing device-specific is
-written here: add a project to the contract and regenerate.
+repo merges a local manifest over the tree's own default.xml; each project is
+preceded by a remove-project, so a project that takes the path of an existing
+one (external/zstd) replaces it instead of colliding with it. Nothing
+device-specific is written here: add a project to the contract and regenerate.
 
   local_manifest.py [--contract FILE] [--output FILE] [--check] [--source NAME]...
 
@@ -78,6 +79,9 @@ def render(contract):
             f"  <remote name={quoteattr(remote)} fetch={quoteattr(remotes[remote])} />"
         )
     for path, project, commit, remote in sorted(rows):
+        # A project of the base manifest on the same path (external/zstd) is replaced
+        # only after it is removed; optional keeps a new project of our own accepted.
+        lines.append(f'  <remove-project name={quoteattr(project)} optional="true" />')
         lines.append(
             f"  <project name={quoteattr(project)} path={quoteattr(path)} "
             f"revision={quoteattr(commit)} remote={quoteattr(remote)} />"
