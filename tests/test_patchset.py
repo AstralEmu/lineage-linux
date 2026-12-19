@@ -235,6 +235,57 @@ class PatchsetTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("0 restored, 1 already off", out)
 
+    def test_a_dependent_set_is_judged_as_a_whole(self):
+        # 0002 edits the line 0001 wrote: alone it cannot apply to the base, so a
+        # per-patch check called the clean checkout moved. The set is ordered.
+        self.add_patch("0002-change-again.patch", "change.txt", "two", "three")
+        code, out, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("0 restored, 2 already off", out)
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
+        code, out, _ = self.run_tool("status", "--cache", self.cache())
+        self.assertEqual(code, 0)
+        self.assertIn("0002-change-again.patch: not applied", out)
+        code, _, err = self.run_tool("apply", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "three\n")
+        code, out, _ = self.run_tool("status", "--cache", self.cache())
+        self.assertEqual(code, 0)
+        self.assertIn("0002-change-again.patch: applied", out)
+        code, out, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("2 restored, 0 already off", out)
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
+        self.assertEqual(
+            self.git(self.tmp / "cache" / "Demo", "status", "--porcelain"), ""
+        )
+
+    def test_status_shows_a_partially_applied_dependent_set(self):
+        self.add_patch("0002-change-again.patch", "change.txt", "two", "three")
+        self.run_tool("restore", "--cache", self.cache())
+        self.git(
+            f"{self.cache()}/Demo",
+            "apply",
+            str(self.patches / "Demo" / "0001-change.patch"),
+        )
+        code, out, _ = self.run_tool("status", "--cache", self.cache())
+        self.assertEqual(code, 0)
+        self.assertIn("0001-change.patch: applied", out)
+        self.assertIn("0002-change-again.patch: not applied", out)
+
+    def test_restore_takes_off_a_dependent_set_applied_in_part(self):
+        self.add_patch("0002-change-again.patch", "change.txt", "two", "three")
+        self.run_tool("restore", "--cache", self.cache())
+        self.git(
+            f"{self.cache()}/Demo",
+            "apply",
+            str(self.patches / "Demo" / "0001-change.patch"),
+        )
+        code, out, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("1 restored, 1 already off", out)
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
+
     def test_restore_reports_a_checkout_that_moved(self):
         self.run_tool("apply", "--cache", self.cache())
         self.cached_file().write_text("other\n", encoding="utf-8")
@@ -460,6 +511,16 @@ class PatchsetTest(unittest.TestCase):
     def test_a_restore_failure_is_reported(self):
         patch = self.patches / "Demo" / "0001-change.patch"
         answers = [(0, "", ""), (1, "", "boom")]
+        with (
+            mock.patch.object(patchset, "git", side_effect=answers),
+            self.assertRaises(patchset.CheckError) as caught,
+        ):
+            patchset.restore_set(self.tmp, [patch])
+        self.assertIn("git apply -R failed", str(caught.exception))
+
+    def test_a_restore_failure_in_the_partial_fallback_is_reported(self):
+        patch = self.patches / "Demo" / "0001-change.patch"
+        answers = [(1, "", ""), (1, "", ""), (0, "", ""), (1, "", "boom")]
         with (
             mock.patch.object(patchset, "git", side_effect=answers),
             self.assertRaises(patchset.CheckError) as caught,
