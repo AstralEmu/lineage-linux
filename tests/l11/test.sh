@@ -36,7 +36,7 @@ fetch() { # <name> <url> <pin>: the checkout, at its pin
     printf '%s\n' "${checkout}"
 }
 for pin in "${wayland_pin}" "${launcher_pin}"; do
-    printf '%s' "${pin}" | grep -Eq '^[0-9a-f]{40}$' || die "the contract pin '${pin}' is not a commit"
+    grep -Eq '^[0-9a-f]{40}$' <<< "${pin}" || die "the contract pin '${pin}' is not a commit"
 done
 wayland=$(fetch PcWayland "${wayland_url}" "${wayland_pin}")
 launcher=$(fetch Launcher3 "${launcher_url}" "${launcher_pin}")
@@ -45,7 +45,7 @@ check() { python3 -I "${here}/check.py" "$1" "$2"; }
 
 # ---- the pins --------------------------------------------------------------------------------
 out=$(check "${wayland}" "${launcher}") || { printf '%s\n' "${out}" >&2; die "a check fails on the pins"; }
-printf '%s\n' "${out}" | grep -Eq '^[0-9]+ checks, 0 failed$' \
+grep -Eq '^[0-9]+ checks, 0 failed$' <<< "${out}" \
     || die "unexpected summary: $(printf '%s\n' "${out}" | tail -n 1)"
 printf '%s\n' "${out}" | sed -n 's/^ok /  /p'
 printf 'pins: PcWayland %s, Launcher3 %s\n' "${wayland_pin}" "${launcher_pin}"
@@ -60,11 +60,11 @@ copy_of() { # <destination> <checkout>: a copy, so a mutated file never touches 
     [ -d "$1/.git" ] || die "cannot copy $2 to $1"
 }
 red() { # <label> <PcWayland|Launcher3> <expected id> <sed expression> <file>...
-    local label=$1 which=$2 want=$3 expression=$4 copy out= status=0 file
+    local label=$1 which=$2 want=$3 expression=$4 copy out='' status=0 file
     shift 4
     copy=${work}/${label}
     if [ "${which}" = PcWayland ]; then copy_of "${copy}" "${wayland}"; else copy_of "${copy}" "${launcher}"; fi
-    for file in "$*"; do
+    for file in "$@"; do
         sed -i "${expression}" "${copy}/${file}" || die "${label}: cannot mutate ${file}"
     done
     if [ "${which}" = PcWayland ]; then
@@ -73,7 +73,7 @@ red() { # <label> <PcWayland|Launcher3> <expected id> <sed expression> <file>...
         out=$(check "${wayland}" "${copy}") || status=$?
     fi
     [ "${status}" -ne 0 ] || die "${label}: every check still passes with ${want}'s anchor changed"
-    printf '%s\n' "${out}" | grep -q "^FAIL ${want} " \
+    grep -q "^FAIL ${want} " <<< "${out}" \
         || die "${label}: ${want} did not go red: $(printf '%s\n' "${out}" | grep '^FAIL' | head -n 3)"
     [ "$(printf '%s\n' "${out}" | grep -c '^FAIL ')" = 1 ] \
         || die "${label}: more than one check went red: $(printf '%s\n' "${out}" | grep '^FAIL')"
