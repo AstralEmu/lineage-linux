@@ -358,6 +358,7 @@ class ShareTest(unittest.TestCase):
         self.assertIn("runs:\n  using: composite\n", self.action)
         for name in (
             "tree",
+            "module",
             "sources",
             "repository",
             "ref",
@@ -368,7 +369,11 @@ class ShareTest(unittest.TestCase):
             "sync",
         ):
             self.assertIn(f"\n  {name}:\n", self.action)
-        self.assertIn("default: PcWayland PcTerminal zstd", self.action)
+        self.assertIn("\n  module:\n", self.action)
+        self.assertIn("default: linux", self.action)
+        self.assertIn("default: ''", self.action)
+        self.assertIn("modules\n", self.action)
+        self.assertIn("LINUX_ANDROID_MODULE", self.action)
         self.assertIn("tools/use_linux_android.py", self.action)
         self.assertIn("persist-credentials: false", self.action)
         self.assertIn("shell: bash", self.action)
@@ -386,6 +391,7 @@ class ShareTest(unittest.TestCase):
         for name in (
             "branch",
             "variant",
+            "module",
             "sources",
             "manifest_url",
             "tree",
@@ -395,6 +401,7 @@ class ShareTest(unittest.TestCase):
             "stack_ref",
         ):
             self.assertIn(f"\n      {name}:\n", self.integrate)
+        self.assertIn('--module "$LINUX_ANDROID_MODULE"', self.integrate)
         self.assertIn("permissions:\n  contents: read\n", self.integrate)
         self.assertNotIn("pull_request", self.integrate)
         self.assertIn("tools/use_linux_android.py", self.integrate)
@@ -438,6 +445,7 @@ class ShareTest(unittest.TestCase):
             listed,
             {
                 "tree",
+                "module",
                 "sources",
                 "engine",
                 "image",
@@ -454,6 +462,27 @@ class ShareTest(unittest.TestCase):
     def test_readme_workflow_inputs_match_the_workflow(self):
         start = self.readme.index("Inputs: `device`")
         paragraph = self.readme[start : self.readme.index("\n\n", start)]
-        for name in ("device", "branch", "variant", "sources", "build", "runs_on"):
+        for name in (
+            "device",
+            "branch",
+            "variant",
+            "module",
+            "sources",
+            "build",
+            "runs_on",
+        ):
             self.assertIn(f"`{name}`", paragraph)
             self.assertIn(f"\n      {name}:\n", self.integrate)
+
+    def test_readme_documents_extension_modules(self):
+        self.assertIn("## Extension modules", self.readme)
+        for name in ("modules/<name>/", "modules/linux", "contract/interfaces.json"):
+            self.assertIn(name, self.readme)
+        self.assertIn("One step per module", self.readme)
+        module_block = yaml_blocks(self.readme)[2]
+        self.assertIn("module: linux", module_block)
+        self.assertIn(
+            "uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow",
+            module_block,
+        )
+        self.assertIn("tools/local_manifest.py", self.readme)

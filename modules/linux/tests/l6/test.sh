@@ -2,15 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # L6: pc-containerd on arm64, with its host tests on both architectures.
 #
-# Fetches the pinned PcTerminal checkout (contract/interfaces.json), applies patches/PcTerminal/*.patch
-# in sorted order, then runs tests/l6/run.sh on the result: the containerd host tests natively,
+# Fetches the pinned PcTerminal checkout (contract/interfaces.json), applies modules/linux/patches/PcTerminal/*.patch
+# in sorted order, then runs modules/linux/tests/l6/run.sh on the result: the containerd host tests natively,
 # the same tests cross-built for aarch64 and run under the user-mode emulator, the app's Kotlin
 # core when ANDROID_BUILD_TOP names a synced tree, and the red run that proves each check bites.
 #
 # The aarch64 toolchain comes from the host when it has one, otherwise from the container of
-# tests/Containerfile.l6, built here once.
+# modules/linux/tests/Containerfile.l6, built here once.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l6-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -34,19 +34,19 @@ fi
 
 # A scratch copy: the patches are applied here, the cache stays at the pin.
 cp -a "$cache" "$work/tree"
-for patch in "$root"/patches/PcTerminal/*.patch; do
+for patch in "$root"/modules/linux/patches/PcTerminal/*.patch; do
     git -C "$work/tree" apply --check "$patch" || die "$(basename "$patch") does not apply to the pin"
     git -C "$work/tree" apply "$patch"
 done
-printf 'patched: %s patch(es) on %s\n' "$(find "$root/patches/PcTerminal" -name '*.patch' | wc -l)" "$commit"
+printf 'patched: %s patch(es) on %s\n' "$(find "$root/modules/linux/patches/PcTerminal" -name '*.patch' | wc -l)" "$commit"
 
-# The aarch64 toolchain of tests/Containerfile.l6, when this host has none.
+# The aarch64 toolchain of modules/linux/tests/Containerfile.l6, when this host has none.
 if ! command -v aarch64-linux-gnu-gcc >/dev/null || ! command -v qemu-aarch64 >/dev/null; then
-    command -v podman >/dev/null || die 'no aarch64 cross toolchain here and no podman for tests/Containerfile.l6'
+    command -v podman >/dev/null || die 'no aarch64 cross toolchain here and no podman for modules/linux/tests/Containerfile.l6'
     L6_IMAGE=localhost/lineage-linux-l6-test
-    podman build -q -t "$L6_IMAGE" -f "$root/tests/Containerfile.l6" "$root/tests" >/dev/null
+    podman build -q -t "$L6_IMAGE" -f "$root/modules/linux/tests/Containerfile.l6" "$root/modules/linux/tests" >/dev/null
     export L6_IMAGE
 fi
 
-bash "$root/tests/l6/run.sh" "$work/tree"
+bash "$root/modules/linux/tests/l6/run.sh" "$work/tree"
 echo 'l6 tests passed'

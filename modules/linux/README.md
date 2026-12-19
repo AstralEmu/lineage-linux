@@ -1,0 +1,44 @@
+# Linux extension module
+
+The Linux application stack for a LineageOS 24 tree: the PcWayland compositor,
+the PcTerminal container daemon (pc-containerd), the zstd it needs and the
+container kernel fragment. This is the module the L12/L23 integration installs,
+unchanged.
+
+## What it adds to a tree
+
+- `manifest.xml`: the local manifest of the pinned projects (PcWayland,
+  PcTerminal, zstd), copied to `.repo/local_manifests/linux.xml`.
+- `patches/PcWayland`, `patches/PcTerminal`, `patches/zstd`: the patch sets
+  applied to those projects at their pins.
+- `overlay/BoardConfigExtra.mk`: the board block written to
+  `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
+  daemon and the container kernel fragment name).
+- `overlay/kernel/container.config`: the kernel fragment copied into the kernel
+  configs directory before the build.
+- The product fragment `vendor/extra/linux/product.mk`, generated from the
+  Android.bp files of the sources by `tools/integrate.py`.
+
+## One step in a workflow
+
+```yaml
+      - name: Add the linux extension module
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          module: linux
+          tree: ${{ github.workspace }}/lineage
+```
+
+Or from the command line, on a synced tree:
+
+    python3 tools/use_linux_android.py --tree /path/to/lineage --stack . --module linux
+
+`--module linux` is also the default when the input or option is omitted.
+
+## Tests
+
+The module carries its own tests under `tests/`: `tests/kernel/test.sh`
+(kernel fragment and its merge), `tests/l6`, `tests/l7`, `tests/l8`,
+`tests/l9`, `tests/l10`, `tests/l11`, `tests/l14` and the container
+definitions `tests/Containerfile.l*`. Run one from the repository root, for
+example `bash modules/linux/tests/kernel/test.sh`; CI runs the same scripts.

@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Integrate the Linux stack of the contract into a synced LineageOS tree, and check it.
+"""Integrate a module of the contract into a synced LineageOS tree, and check it.
 
 The tree is built by the build system, never by hand: the local manifest of the
-chosen sources, the patch sets of this repository, the product fragment that
-installs every app and daemon they declare, the board settings they need and the
-kernel fragment are all written here. Every name comes from contract/interfaces.json
-and from the Android.bp files of the sources, none is written by hand.
+module's sources, its patch sets, the product fragment that installs every app
+and daemon they declare, the board settings they need and its kernel fragment are
+all written here. Every name comes from contract/interfaces.json (the declared
+modules and sources) and from the Android.bp files of the sources, none is
+written by hand. --module names a declared module (default: linux); --source
+still selects sources one by one, for a contract without modules.
 
-  integrate.py apply        <tree> --source NAME [--source NAME]...
-  integrate.py verify       <tree> --source NAME [--source NAME]...
-  integrate.py check-output <product-out> --source NAME... [--tree TREE]
+  integrate.py apply        <tree> [--module NAME | --source NAME...]
+  integrate.py verify       <tree> [--module NAME | --source NAME...]
+  integrate.py check-output <product-out> --tree TREE [--module NAME | --source NAME...]
   integrate.py flash        <zip> --serial SERIAL
 
 apply is idempotent: a patch already applied is left alone, a file already written
@@ -33,30 +35,68 @@ from pathlib import Path
 
 import kernel_config
 import local_manifest
+import module_registry as modules
 import patchset
 import projects
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = ROOT / "contract/interfaces.json"
-PATCHES = ROOT / "patches"
-FRAGMENT = ROOT / "overlay/kernel/container.config"
-# The local manifest of this repository is one file; repo reads every *.xml below
-# .repo/local_manifests, so a tree patched by hand earlier must not keep another.
-MANIFEST = Path(".repo/local_manifests/linux.xml")
+# A contract without modules (older layout, tests) keeps the tree-top folders;
+# the module layout is the default otherwise.
+_LEGACY_PATCHES = ROOT / "patches"
+PATCHES = (
+    _LEGACY_PATCHES
+    if _LEGACY_PATCHES.is_dir()
+    else ROOT / "modules" / modules.DEFAULT / "patches"
+)
+_LEGACY_FRAGMENT = ROOT / "overlay/kernel/container.config"
+FRAGMENT = (
+    _LEGACY_FRAGMENT
+    if _LEGACY_FRAGMENT.exists()
+    else ROOT / "modules" / modules.DEFAULT / "overlay/kernel/container.config"
+)
 EXTRA = Path("vendor/extra")
-PRODUCT = EXTRA / "linux/product.mk"
 BOARD = EXTRA / "BoardConfigExtra.mk"
-INHERIT = "$(call inherit-product-if-exists, vendor/extra/linux/product.mk)"
+
+
+def paths_of(module):
+    """The tree paths one module writes: its local manifest, product fragment,
+    product inherit line and board block markers."""
+    return {
+        "manifest": Path(f".repo/local_manifests/{module}.xml"),
+        "product": EXTRA / module / "product.mk",
+        "inherit": f"$(call inherit-product-if-exists, vendor/extra/{module}/product.mk)",
+        "product_begin": (
+            f"# >>> {module} (product): written by tools/integrate.py, "
+            "re-run it instead of editing this block"
+        ),
+        "product_end": f"# <<< {module} (product)",
+        "begin": (
+            f"# >>> {module}: written by tools/integrate.py, "
+            "re-run it instead of editing this block"
+        ),
+        "end": f"# <<< {module}",
+    }
+
+
+# The tree paths of the default module, kept as plain names for callers that read them.
+_DEFAULT = paths_of(modules.DEFAULT)
+# The local manifest of this repository is one file per module; repo reads every
+# *.xml below .repo/local_manifests, so a tree patched by hand earlier must not
+# keep another.
+MANIFEST = _DEFAULT["manifest"]
+PRODUCT = _DEFAULT["product"]
+INHERIT = _DEFAULT["inherit"]
 # LineageOS inherits vendor/extra/product.mk from vendor/lineage/config/common.mk;
 # other AOSP-based ROMs do not, so when no makefile the product build reads includes
 # it, the inherit is added to the device product makefile instead.
 INHERIT_PRODUCT = "$(call inherit-product-if-exists, vendor/extra/product.mk)"
 PRODUCT_INCLUDE = "vendor/extra/product.mk"
-PRODUCT_BEGIN = "# >>> linux (product): written by tools/integrate.py, re-run it instead of editing this block"
-PRODUCT_END = "# <<< linux (product)"
+PRODUCT_BEGIN = _DEFAULT["product_begin"]
+PRODUCT_END = _DEFAULT["product_end"]
 LOCAL_DIR_MK = re.compile(r"\$\(LOCAL_DIR\)/([^\s:]+\.mk)")
-BEGIN = "# >>> linux: written by tools/integrate.py, re-run it instead of editing this block"
-END = "# <<< linux"
+BEGIN = _DEFAULT["begin"]
+END = _DEFAULT["end"]
 ROM_ZIP = re.compile(r"^lineage-[^-]+-[0-9]{8}-[A-Za-z]+-[A-Za-z0-9_-]+\.zip$")
 # Soong blocks that reach PRODUCT_PACKAGES, with the partition property that
 # decides where the build installs them.
@@ -227,26 +267,29 @@ def product_text(packages):
     return "\n".join(lines) + "\n"
 
 
-def board_block(lines):
-    return "\n".join([BEGIN, *lines, END]) + "\n"
+def board_block(lines, module=modules.DEFAULT):
+    paths = paths_of(module)
+    return "\n".join([paths["begin"], *lines, paths["end"]]) + "\n"
 
 
-def board_text(current, lines):
-    """The board file with this repository's block replaced, its other lines kept."""
-    if BEGIN in current:
-        head, rest = current.split(BEGIN, 1)
-        tail = rest.split(END, 1)[1] if END in rest else ""
-        body = head + board_block(lines) + tail.lstrip("\n")
+def board_text(current, lines, module=modules.DEFAULT):
+    """The board file with the module's block replaced, its other lines kept."""
+    paths = paths_of(module)
+    begin, end = paths["begin"], paths["end"]
+    if begin in current:
+        head, rest = current.split(begin, 1)
+        tail = rest.split(end, 1)[1] if end in rest else ""
+        body = head + board_block(lines, module) + tail.lstrip("\n")
     else:
         if current:
             body = (
                 current
                 + ("" if current.endswith("\n") else "\n")
                 + "\n"
-                + board_block(lines)
+                + board_block(lines, module)
             )
         else:
-            body = board_block(lines)
+            body = board_block(lines, module)
     for line in lines:
         if body.count(line) > 1:
             raise IntegrationError(
@@ -331,12 +374,14 @@ def product_inherit_state(tree, device=None):
     return False, makefiles
 
 
-def product_inherit_text(current):
+def product_inherit_text(current, module=modules.DEFAULT):
     """The product makefile with this repository's inherit block at its end."""
-    block = f"{PRODUCT_BEGIN}\n{INHERIT_PRODUCT}\n{PRODUCT_END}\n"
-    if PRODUCT_BEGIN in current:
-        head, rest = current.split(PRODUCT_BEGIN, 1)
-        tail = rest.split(PRODUCT_END, 1)[1] if PRODUCT_END in rest else ""
+    paths = paths_of(module)
+    begin, end = paths["product_begin"], paths["product_end"]
+    block = f"{begin}\n{INHERIT_PRODUCT}\n{end}\n"
+    if begin in current:
+        head, rest = current.split(begin, 1)
+        tail = rest.split(end, 1)[1] if end in rest else ""
         return head + block + tail.lstrip("\n")
     if not current:
         return block
@@ -369,9 +414,61 @@ def already_applied(dest, patch):
     return patchset.git("apply", "-R", "--check", str(patch), cwd=str(dest))[0] == 0
 
 
-def apply_patches(tree, contract, patches, names):
+class Selection:
+    """One command's sources, patch directories, module and kernel fragment."""
+
+    def __init__(self, module, names, patches, fragment):
+        self.module = module
+        self.names = names
+        self.patches = patches
+        self.fragment = fragment
+
+
+def select(contract_path, module_name, sources, patches_arg):
+    """The selection of a command: a declared module, or explicit sources."""
+    declared = modules.load(contract_path)
+    if module_name and sources:
+        raise IntegrationError("name one --module or the --source list, not both")
+    if not module_name and not sources:
+        module_name = modules.DEFAULT
+    if module_name:
+        if not declared:
+            raise IntegrationError(f"{contract_path}: the contract declares no modules")
+        module = modules.get(declared, module_name)
+        patches = [Path(patches_arg)] if patches_arg else [module["patches"]]
+        return Selection(
+            module_name,
+            list(module["sources"]),
+            patches,
+            modules.kernel_fragment(module),
+        )
+    if not declared:
+        patches = [Path(patches_arg)] if patches_arg else [PATCHES]
+        return Selection(modules.DEFAULT, list(sources), patches, FRAGMENT)
+    owners = [m for m in declared.values() if any(s in m["sources"] for s in sources)]
+    if len(owners) > 1:
+        names = ", ".join(sorted(m["name"] for m in owners))
+        raise IntegrationError(
+            f"the selected sources span several modules ({names}): use --module"
+        )
+    if not owners:
+        patches = [Path(patches_arg)] if patches_arg else []
+        return Selection(modules.DEFAULT, list(sources), patches, None)
+    owner = owners[0]
+    if not all(s in owner["sources"] for s in sources):
+        raise IntegrationError(
+            f"the selected sources are not all sources of module {owner['name']}: "
+            "use --module or list only its sources"
+        )
+    patches = [Path(patches_arg)] if patches_arg else [owner["patches"]]
+    return Selection(
+        owner["name"], list(sources), patches, modules.kernel_fragment(owner)
+    )
+
+
+def apply_patches(tree, contract, patch_dirs, names):
     """Apply the sets of the named sources; a set already applied is left alone."""
-    sets, problems = patchset.load_sets(contract, patches)
+    sets, problems = patchset.load_dirs(contract, patch_dirs)
     if problems:
         raise IntegrationError("; ".join(problems))
     for name in names:
@@ -392,24 +489,25 @@ def apply_patches(tree, contract, patches, names):
         patchset.apply_set(dest, files)
 
 
-def install(tree, contract, patches, names, device=None):
+def install(tree, contract, selection, device=None):
     tree = Path(tree)
+    names = selection.names
     if not (tree / ".repo").is_dir():
         raise IntegrationError(f"{tree}: not a synced tree (no .repo)")
-    modules = source_modules(tree, contract, names)
-    packages, _ = installed([m for name in names for m in modules[name]])
-    apply_patches(tree, contract, patches, names)
-    manifest = tree / MANIFEST
-    ensure(manifest, manifest_text(contract, names))
-    ensure(tree / PRODUCT, product_text(packages))
+    found = source_modules(tree, contract, names)
+    packages, _ = installed([m for name in names for m in found[name]])
+    apply_patches(tree, contract, selection.patches, names)
+    paths = paths_of(selection.module)
+    ensure(tree / paths["manifest"], manifest_text(contract, names))
+    ensure(tree / paths["product"], product_text(packages))
     inherit = tree / EXTRA / "product.mk"
     current = inherit.read_text(encoding="utf-8") if inherit.exists() else ""
-    if INHERIT not in current:
+    if paths["inherit"] not in current:
         ensure(
             inherit,
             current
             + ("" if not current or current.endswith("\n") else "\n")
-            + INHERIT
+            + paths["inherit"]
             + "\n",
         )
     included, product_makefiles = product_inherit_state(tree, device)
@@ -417,54 +515,67 @@ def install(tree, contract, patches, names, device=None):
     if not included:
         for path in product_makefiles:
             text = path.read_text(encoding="utf-8")
-            ensure(path, product_inherit_text(text))
+            ensure(path, product_inherit_text(text, selection.module))
             wired.append(path.relative_to(tree).as_posix())
     lines = []
-    if FRAGMENT.exists():
+    if selection.fragment is not None and selection.fragment.exists():
         _, configs = kernel_configs(tree, contract)
         directory = configs.relative_to(tree).as_posix()
-        ensure(
-            tree / directory / kernel_config.NAME, FRAGMENT.read_text(encoding="utf-8")
-        )
-        lines.append(f"TARGET_KERNEL_CONFIG += {kernel_config.NAME}")
-        lines.append(f"# {FRAGMENT.name} is copied to {directory} before the build.")
+        name = selection.fragment.name
+        ensure(tree / directory / name, selection.fragment.read_text(encoding="utf-8"))
+        lines.append(f"TARGET_KERNEL_CONFIG += {name}")
+        lines.append(f"# {name} is copied to {directory} before the build.")
     lines.append(
-        f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {daemon_sepolicy(tree, contract, names, modules)}"
+        f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {daemon_sepolicy(tree, contract, names, found)}"
     )
     board = tree / BOARD
     ensure(
         board,
-        board_text(board.read_text(encoding="utf-8") if board.exists() else "", lines),
+        board_text(
+            board.read_text(encoding="utf-8") if board.exists() else "",
+            lines,
+            selection.module,
+        ),
     )
     return packages, wired
 
 
-def verify(tree, contract, patches, names, device=None):
+def verify(tree, contract, selection, device=None):
     """Every difference between the tree and what apply writes, in reading order."""
     tree = Path(tree)
+    names = selection.names
+    paths = paths_of(selection.module)
     problems = []
     try:
-        modules = source_modules(tree, contract, names)
-        packages, _ = installed([m for name in names for m in modules[name]])
+        found = source_modules(tree, contract, names)
+        packages, _ = installed([m for name in names for m in found[name]])
     except IntegrationError as error:
         return [str(error)]
     try:
         wanted = manifest_text(contract, names)
-        if (tree / MANIFEST).read_text(encoding="utf-8") != wanted:
-            problems.append(f"{MANIFEST}: does not match the contract, re-run apply")
-    except OSError:
-        problems.append(f"{MANIFEST}: missing")
-    try:
-        if (tree / PRODUCT).read_text(encoding="utf-8") != product_text(packages):
+        if (tree / paths["manifest"]).read_text(encoding="utf-8") != wanted:
             problems.append(
-                f"{PRODUCT}: does not match the modules of the Android.bp files "
+                f"{paths['manifest']}: does not match the contract, re-run apply"
+            )
+    except OSError:
+        problems.append(f"{paths['manifest']}: missing")
+    try:
+        if (tree / paths["product"]).read_text(encoding="utf-8") != product_text(
+            packages
+        ):
+            problems.append(
+                f"{paths['product']}: does not match the modules of the Android.bp files "
                 f"({', '.join(packages)}), re-run apply"
             )
     except OSError:
-        problems.append(f"{PRODUCT}: missing")
+        problems.append(f"{paths['product']}: missing")
     try:
-        if INHERIT not in (tree / EXTRA / "product.mk").read_text(encoding="utf-8"):
-            problems.append(f"{EXTRA / 'product.mk'}: does not inherit {PRODUCT}")
+        if paths["inherit"] not in (tree / EXTRA / "product.mk").read_text(
+            encoding="utf-8"
+        ):
+            problems.append(
+                f"{EXTRA / 'product.mk'}: does not inherit {paths['product']}"
+            )
     except OSError:
         problems.append(f"{EXTRA / 'product.mk'}: missing")
     try:
@@ -486,28 +597,30 @@ def verify(tree, contract, patches, names, device=None):
     except OSError:
         board = ""
         problems.append(f"{BOARD}: missing")
-    if BEGIN not in board:
+    if paths["begin"] not in board:
         problems.append(f"{BOARD}: this repository's block is missing")
-    if FRAGMENT.exists():
+    if selection.fragment is not None and selection.fragment.exists():
+        fragment = selection.fragment
         try:
             _, configs = kernel_configs(tree, contract)
-            copy = configs / kernel_config.NAME
-            if copy.read_text(encoding="utf-8") != FRAGMENT.read_text(encoding="utf-8"):
+            copy = configs / fragment.name
+            if copy.read_text(encoding="utf-8") != fragment.read_text(encoding="utf-8"):
                 problems.append(
                     f"{copy.relative_to(tree)}: not the fragment of this repository"
                 )
         except (IntegrationError, OSError) as error:
             problems.append(str(error))
-        if f"TARGET_KERNEL_CONFIG += {kernel_config.NAME}" not in board:
+        if f"TARGET_KERNEL_CONFIG += {fragment.name}" not in board:
             problems.append(
-                f"{BOARD}: does not append {kernel_config.NAME} to TARGET_KERNEL_CONFIG"
+                f"{BOARD}: does not append {fragment.name} to TARGET_KERNEL_CONFIG"
             )
     try:
-        policy = daemon_sepolicy(tree, contract, names, modules)
+        policy = daemon_sepolicy(tree, contract, names, found)
         if f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {policy}" not in board:
             problems.append(f"{BOARD}: does not export {policy}")
     except IntegrationError as error:
         problems.append(str(error))
+    sets, _ = patchset.load_dirs(contract, selection.patches)
     for name in names:
         dest = tree / contract[name]["path"]
         try:
@@ -519,7 +632,6 @@ def verify(tree, contract, patches, names, device=None):
             problems.append(
                 f"{name}: {dest} is at {head}, not at the pin {contract[name]['commit']}"
             )
-        sets, _ = patchset.load_sets(contract, patches)
         for patch in sets.get(name, []):
             if not already_applied(dest, patch):
                 problems.append(f"{name}: {patch.name} is not applied")
@@ -535,13 +647,14 @@ def verify(tree, contract, patches, names, device=None):
     return problems
 
 
-def check_output(tree, product_out, contract, names):
+def check_output(tree, product_out, contract, selection):
     """The installed paths of the sources' modules and the kernel's fragment options."""
     tree, out = Path(tree), Path(product_out)
+    names = selection.names
     problems = []
     try:
-        modules = source_modules(tree, contract, names)
-        _, paths = installed([m for name in names for m in modules[name]])
+        found = source_modules(tree, contract, names)
+        _, paths = installed([m for name in names for m in found[name]])
     except IntegrationError as error:
         return [str(error)]
     if not out.is_dir():
@@ -549,7 +662,7 @@ def check_output(tree, product_out, contract, names):
     for path in paths:
         if not (out / path).exists():
             problems.append(f"{out / path}: missing from the build")
-    if FRAGMENT.exists():
+    if selection.fragment is not None and selection.fragment.exists():
         merged = out / "obj/KERNEL_OBJ/.config"
         try:
             text = merged.read_text(encoding="utf-8")
@@ -595,12 +708,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--contract", default=str(CONTRACT))
-    common.add_argument("--patches", default=str(PATCHES))
+    common.add_argument("--patches", default="")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("apply", "verify"):
         sub = commands.add_parser(name, parents=[common])
         sub.add_argument("tree")
-        sub.add_argument("--source", action="append", required=True)
+        sub.add_argument(
+            "--module",
+            default="",
+            help=f"module of the contract (default: {modules.DEFAULT})",
+        )
+        sub.add_argument("--source", action="append", default=[])
         sub.add_argument(
             "--device",
             default="",
@@ -610,7 +728,8 @@ def main(argv=None):
     out = commands.add_parser("check-output", parents=[common])
     out.add_argument("product_out")
     out.add_argument("--tree", required=True)
-    out.add_argument("--source", action="append", required=True)
+    out.add_argument("--module", default="")
+    out.add_argument("--source", action="append", default=[])
     flash_cmd = commands.add_parser("flash")
     flash_cmd.add_argument("zip")
     flash_cmd.add_argument("--serial", required=True)
@@ -625,15 +744,14 @@ def main(argv=None):
             raise IntegrationError(
                 f"no source named {', '.join(missing)} in {args.contract}"
             )
+        selection = select(args.contract, args.module, args.source, args.patches)
         if args.command == "apply":
             device = (
                 args.device
                 or os.environ.get("ASTRALOID_DEVICE")
                 or os.environ.get("DEVICE")
             )
-            packages, wired = install(
-                args.tree, contract, Path(args.patches), args.source, device or None
-            )
+            packages, wired = install(args.tree, contract, selection, device or None)
             print(f"apply: {args.tree}: {', '.join(packages)}")
             for relative in wired:
                 print(f"apply: product inherit added to {relative}")
@@ -644,12 +762,10 @@ def main(argv=None):
                 or os.environ.get("ASTRALOID_DEVICE")
                 or os.environ.get("DEVICE")
             )
-            problems = verify(
-                args.tree, contract, Path(args.patches), args.source, device or None
-            )
+            problems = verify(args.tree, contract, selection, device or None)
         else:
-            problems = check_output(args.tree, args.product_out, contract, args.source)
-    except (IntegrationError, projects.ProjectError) as error:
+            problems = check_output(args.tree, args.product_out, contract, selection)
+    except (IntegrationError, modules.ModuleError, projects.ProjectError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     for problem in problems:

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 name: integrate
 # Reusable workflow for LineageOS builders: a full job that syncs a LineageOS
-# tree, adds the Linux Android stack of this repository (PcWayland compositor,
-# PcTerminal container daemon and the zstd it needs) and optionally builds the
-# ROM. The caller's device comes from LineageOS's own roomservice (breakfast).
+# tree, adds one extension module of this repository (default: linux, the
+# PcWayland compositor, the PcTerminal container daemon and the zstd it needs)
+# and optionally builds the ROM. The caller's device comes from LineageOS's own
+# roomservice (breakfast).
 # Call it from a workflow:
 #
 #   jobs:
@@ -33,11 +34,16 @@ on:
         required: false
         type: string
         default: userdebug
-      sources:
-        description: Space-separated names of the contract sources to integrate
+      module:
+        description: Extension module to install, as declared under modules in contract/interfaces.json
         required: false
         type: string
-        default: PcWayland PcTerminal zstd
+        default: linux
+      sources:
+        description: Space-separated names of the contract sources to integrate; empty installs every source of the module
+        required: false
+        type: string
+        default: ''
       manifest_url:
         description: Manifest repository for repo init
         required: false
@@ -77,6 +83,7 @@ jobs:
     timeout-minutes: 1440
     env:
       LINUX_ANDROID_TREE: ${{ inputs.tree }}
+      LINUX_ANDROID_MODULE: ${{ inputs.module }}
       LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
       LINUX_ANDROID_DEVICE: ${{ inputs.device }}
       LINUX_ANDROID_BRANCH: ${{ inputs.branch }}
@@ -92,9 +99,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             tools
-            patches
             contract
-            overlay
+            modules
       - name: Initialize and sync the LineageOS tree
         run: |
           set -euo pipefail
@@ -130,7 +136,7 @@ jobs:
           set -euo pipefail
           python3 .linux-android-stack/tools/use_linux_android.py \
               --tree "$LINUX_ANDROID_TREE" --stack .linux-android-stack \
-              --sources "$LINUX_ANDROID_SOURCES"
+              --module "$LINUX_ANDROID_MODULE" --sources "$LINUX_ANDROID_SOURCES"
       - name: Build the ROM
         if: inputs.build
         run: |
