@@ -70,6 +70,20 @@ adb push "$out/resolv.conf" "$root/etc/resolv.conf" >/dev/null
 adb push "$out/mountns" "$dir/src/mountns" >/dev/null
 adb shell "cp '$dir/src/mountns' '$root/opt/l1/' && chmod 755 '$dir/src/mountns'"
 
+# A Turnip built with the kgsl backend (gpu/build-turnip.sh): the distribution
+# package has none, and the msm backend rejects Qualcomm's msm_drm node.
+icd=
+if [ -n "${L1_TURNIP_DIR:-}" ]; then
+    for f in libvulkan_freedreno.so freedreno_icd.kgsl.json; do
+        [ -f "$L1_TURNIP_DIR/$f" ] || die "$L1_TURNIP_DIR/$f is missing"
+        adb push "$L1_TURNIP_DIR/$f" "$dir/src/$f" >/dev/null
+    done
+    in_chroot mkdir -p /opt/turnip
+    in_chroot cp /opt/l1/libvulkan_freedreno.so /opt/l1/freedreno_icd.kgsl.json /opt/turnip/
+    in_chroot cp /opt/turnip/freedreno_icd.kgsl.json /opt/turnip/freedreno_icd.json
+    icd="VK_ICD_FILENAMES=/opt/turnip/freedreno_icd.json"
+fi
+
 # APT's unprivileged user has no network group on Android.
 in_chroot apt-get -o APT::Sandbox::User=root -qq update
 in_chroot apt-get -o APT::Sandbox::User=root -qq install -y --no-install-recommends \
@@ -77,7 +91,7 @@ in_chroot apt-get -o APT::Sandbox::User=root -qq install -y --no-install-recomme
 {
     adb shell 'getprop ro.soc.model; uname -r; getenforce'
     in_chroot "dpkg-query -W mesa-vulkan-drivers"
-    in_chroot sh /opt/l1/build-and-run.sh /opt/l1/work turnip
+    in_chroot $icd sh /opt/l1/build-and-run.sh /opt/l1/work turnip
 } | tee "$out/run.log"
 [ "$(init_mounts)" = "$mounts_before" ] ||
     die "init's mount table changed during the run: the chroot's mounts escaped their namespace"
