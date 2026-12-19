@@ -1,0 +1,292 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The two modes of the ROM workflow and the container engine shim of the
+connected mode: pure LineageOS standalone, or the Astraloid overlay with this
+repository's Linux stack applied inside Astraloid's keyless prepare container."""
+
+import os
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = ROOT / ".github/workflows/build.yml"
+SHIM = ROOT / "tools/connected-engine.sh"
+SCRIPT = "/astraloid/scripts/in-container.sh"
+
+FAKE_ENGINE = """#!/bin/bash
+{
+    printf 'BEGIN\\0'
+    printf '%s\\0' "$@"
+    printf 'END\\0'
+} >> "$FAKE_ENGINE_LOG"
+if [ "${1:-}" = --version ]; then
+    printf 'podman version 5.0.0\\n'
+fi
+exit 0
+"""
+
+
+def job_block(text, name):
+    """The lines of one job of the workflow, from its header to the next job."""
+    lines = text.splitlines(keepends=True)
+    header = f"  {name}:\n"
+    start = next(i for i, line in enumerate(lines) if line == header)
+    out = []
+    for line in lines[start:]:
+        if out and line.startswith("  ") and not line.startswith("   "):
+            break
+        out.append(line)
+    return "".join(out)
+
+
+class ShimTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        self.engine = base / "engine"
+        self.engine.write_text(FAKE_ENGINE, encoding="utf-8")
+        self.engine.chmod(0o755)
+        self.log = base / "engine.log"
+        self.env = {k: v for k, v in os.environ.items() if k != "CONTAINER_ENGINE"}
+        self.env.update(
+            REAL_CONTAINER_ENGINE=str(self.engine),
+            FAKE_ENGINE_LOG=str(self.log),
+            LINEAGE_REPO=str(ROOT),
+            LINEAGE_SOURCES="PcWayland PcTerminal zstd",
+        )
+
+    def run_shim(self, *args, env=None, command=None):
+        return subprocess.run(
+            command or [str(SHIM), *args],
+            env=self.env if env is None else env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        data = self.log.read_bytes().split(b"\0")
+        calls, current = [], None
+        for item in data:
+            if item == b"BEGIN":
+                current = []
+            elif item == b"END":
+                calls.append(current)
+                current = None
+            elif current is not None:
+                current.append(item.decode("utf-8"))
+        return calls
+
+    def prepare(self, step="build"):
+        return [
+            "run",
+            "--userns=keep-id",
+            "--rm",
+            "-v",
+            "/src:/astraloid:ro",
+            "astraloid-build",
+            SCRIPT,
+            "prepare",
+            step,
+        ]
+
+    def test_version_passes_through(self):
+        done = self.run_shim("--version")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), "podman version 5.0.0")
+        self.assertEqual(self.calls(), [["--version"]])
+
+    def test_other_calls_pass_through(self):
+        for args in (
+            ["container", "inspect", "astraloid-build-x"],
+            ["build", "-t", "astraloid-build", "-f", "x", "y"],
+            ["run", "--rm", "astraloid-build", SCRIPT, "compile", "build"],
+            ["run", "--rm", "astraloid-build", SCRIPT, "prepare", "sync"],
+            [
+                "run",
+                "--rm",
+                "astraloid-build",
+                SCRIPT,
+                "prepare",
+                "module",
+                "ThorAssistant",
+            ],
+            ["run", "--rm", "astraloid-build", SCRIPT, "check", "check"],
+        ):
+            done = self.run_shim(*args)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(self.calls()[-1], args)
+
+    def test_prepare_build_runs_the_integration_after_the_overlay(self):
+        done = self.run_shim(*self.prepare())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        call = self.calls()[0]
+        self.assertEqual(
+            call[:5], ["run", "--userns=keep-id", "--rm", "-v", "/src:/astraloid:ro"]
+        )
+        self.assertEqual(call[5:7], ["-v", f"{ROOT}:/repo:ro"])
+        self.assertEqual(call[7], "astraloid-build")
+        self.assertEqual(call[8:10], ["bash", "-c"])
+        self.assertEqual(
+            call[10],
+            "set -eo pipefail; /astraloid/scripts/in-container.sh prepare build && "
+            "python3 /repo/tools/integrate.py apply /tree --source PcWayland "
+            "--source PcTerminal --source zstd",
+        )
+        self.assertEqual(len(call), 11)
+
+    def test_prepare_all_is_completed_too(self):
+        done = self.run_shim(*self.prepare("all"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        command = self.calls()[0][-1]
+        self.assertIn(f"{SCRIPT} prepare all && ", command)
+        self.assertIn("tools/integrate.py apply /tree", command)
+
+    def test_missing_repo_is_refused(self):
+        env = dict(self.env, LINEAGE_REPO="")
+        done = self.run_shim(*self.prepare(), env=env)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("LINEAGE_REPO", done.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_repo_without_tools_is_refused(self):
+        env = dict(self.env, LINEAGE_REPO=self.tmp.name)
+        done = self.run_shim(*self.prepare(), env=env)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("does not hold this repository", done.stderr)
+
+    def test_missing_sources_is_refused(self):
+        env = dict(self.env, LINEAGE_SOURCES="")
+        done = self.run_shim(*self.prepare(), env=env)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("LINEAGE_SOURCES", done.stderr)
+
+    def test_bad_source_name_is_refused(self):
+        env = dict(self.env, LINEAGE_SOURCES="PcWayland bad;name")
+        done = self.run_shim(*self.prepare(), env=env)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("bad source name", done.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_podman_is_detected_when_no_engine_is_named(self):
+        bindir = Path(self.tmp.name) / "bin"
+        bindir.mkdir()
+        podman = bindir / "podman"
+        podman.write_text(FAKE_ENGINE, encoding="utf-8")
+        podman.chmod(0o755)
+        env = dict(self.env, PATH=str(bindir))
+        env.pop("REAL_CONTAINER_ENGINE")
+        done = self.run_shim(
+            "--version", env=env, command=["/bin/bash", str(SHIM), "--version"]
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.calls(), [["--version"]])
+
+    def test_missing_engine_is_refused(self):
+        empty = Path(self.tmp.name) / "empty"
+        empty.mkdir()
+        env = dict(self.env, PATH=str(empty))
+        env.pop("REAL_CONTAINER_ENGINE")
+        done = self.run_shim(
+            "--version", env=env, command=["/bin/bash", str(SHIM), "--version"]
+        )
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("podman or docker is required", done.stderr)
+
+
+class WorkflowTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.text = WORKFLOW.read_text(encoding="utf-8")
+        cls.standalone = job_block(cls.text, "rom")
+        cls.connected = job_block(cls.text, "rom-overlay")
+
+    def test_inputs_select_the_mode(self):
+        for want in (
+            "      astraloid_ref:\n",
+            "      astraloid_repository:\n",
+            "        default: AstralEmu/Astraloid\n",
+            "      astraloid_home:\n",
+            "      astraloid_keys_dir:\n",
+            "      signing:\n",
+        ):
+            self.assertIn(want, self.text)
+
+    def test_standalone_is_the_default(self):
+        self.assertIn("if: inputs.astraloid_ref == ''", self.standalone)
+        self.assertIn("manifests/device.xml", self.standalone)
+        self.assertIn("tools/integrate.py apply", self.standalone)
+        self.assertNotIn("astraloid/astraloid", self.standalone)
+
+    def test_connected_runs_only_with_an_astraloid_ref(self):
+        self.assertIn("if: inputs.astraloid_ref != ''", self.connected)
+        self.assertIn("repository: ${{ inputs.astraloid_repository }}", self.connected)
+        self.assertIn("ref: ${{ inputs.astraloid_ref }}", self.connected)
+        self.assertIn("path: astraloid", self.connected)
+        self.assertIn("https://github.com/${SRC_REPO}.wiki.git", self.connected)
+        self.assertIn("astraloid/astraloid sync", self.connected)
+        self.assertIn("astraloid/astraloid build", self.connected)
+        self.assertIn("astraloid/astraloid check", self.connected)
+        self.assertIn("astraloid/astraloid stop", self.connected)
+
+    def test_connected_never_adds_the_standalone_device_manifest(self):
+        # astraloid.xml already declares the nine Thor device projects: a second
+        # manifest with the same paths is a duplicate path for repo sync.
+        self.assertNotIn("manifests/device.xml", self.connected)
+        self.assertIn(
+            '--output "$tree/.repo/local_manifests/linux.xml"', self.connected
+        )
+
+    def test_connected_order_sync_integrate_build_verify(self):
+        steps = [
+            "astraloid/astraloid sync",
+            'CONTAINER_ENGINE="$GITHUB_WORKSPACE/tools/connected-engine.sh" astraloid/astraloid build',
+            "tools/integrate.py verify",
+            "astraloid/astraloid check",
+            "tools/integrate.py check-output",
+        ]
+        positions = [self.connected.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions), steps)
+
+    def test_connected_restores_earlier_patches_before_the_sync(self):
+        sync = self.connected.index("astraloid/astraloid sync")
+        restore = self.connected.index('tools/patchset.py restore --tree "$tree"')
+        self.assertLess(restore, sync)
+
+    def test_connected_build_passes_the_read_only_job_token(self):
+        self.assertIn("GITHUB_TOKEN: ${{ github.token }}", self.connected)
+        self.assertIn("permissions:\n  contents: read\n", self.text)
+
+    def test_connected_refuses_a_running_build_container(self):
+        self.assertIn('container inspect "$name"', self.connected)
+        self.assertIn("build_container_name", self.connected)
+        self.assertIn("astraloid/astraloid stop", self.connected)
+
+    def test_connected_collects_images_and_the_new_zip(self):
+        self.assertIn('images=("$out"/*.img)', self.connected)
+        self.assertIn('"$zip" -nt "$home/build-start"', self.connected)
+        self.assertIn("name: rom", self.connected)
+        self.assertIn("path: dist/", self.connected)
+
+    def test_no_pull_request_and_no_persisted_credentials(self):
+        trigger = self.text[
+            self.text.index("\non:\n") : self.text.index("\npermissions:")
+        ]
+        self.assertNotIn("pull_request", trigger)
+        checkouts = self.text.count("uses: actions/checkout@")
+        credentials = self.text.count("persist-credentials: false")
+        self.assertGreaterEqual(checkouts, 4)
+        self.assertEqual(checkouts, credentials)
+
+    def test_the_shim_is_executable_and_tagged(self):
+        mode = SHIM.stat().st_mode
+        self.assertTrue(mode & stat.S_IXUSR)
+        head = SHIM.read_text(encoding="utf-8").splitlines()[:2]
+        self.assertEqual(
+            head, ["#!/usr/bin/env bash", "# SPDX-License-Identifier: Apache-2.0"]
+        )
