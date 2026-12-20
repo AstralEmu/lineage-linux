@@ -15,6 +15,12 @@ module, [modules/linux](modules/linux/README.md), is a Linux application stack:
   sources, the patch applier, the product/board/sepolicy wiring and the checks
   that verify a tree and its built product.
 
+The [filesystems module](modules/filesystems/README.md) is the removable-volume
+half: btrfs and NTFS3 in the device kernel, the vold mounts (a volume blkid
+reports as "ntfs" goes through the in-kernel driver) and the sepolicy type the
+NTFS3 superblock is labelled with, applied the same way with `module:
+filesystems`.
+
 Everything is applied into an existing LineageOS tree by the tooling in this
 repository; nothing in the tree is edited by hand. Each extension module is
 installed on its own; see [Extension modules](#extension-modules).
@@ -131,6 +137,11 @@ reads the declaration), `contract/interfaces.json`, the composite action
 `.github/actions/linux-android` and the reusable workflow
 `.github/workflows/integrate.yml`.
 
+A module with a kernel fragment (`linux`, `filesystems`) requires the device
+kernel sources in the tree (`TARGET_KERNEL_SOURCE`): `apply` copies the fragment
+into `arch/<arch>/configs` of that source, and a tree without them is refused
+there.
+
 Adding a module for a maintainer:
 
 1. Create `modules/<name>/` with `manifest.xml` (run `tools/local_manifest.py
@@ -170,8 +181,9 @@ With `module` left out, `linux` is installed, as before.
   interfaces checked between them.
 - `modules/`: one directory per extension module; `modules/linux/` is the
   Linux application stack, [`modules/apps/`](modules/apps/README.md) preinstalls
-  the apps a caller declares, and `modules/defaults/` sets the first-boot defaults
-  over standard Android settings keys, values chosen by the caller.
+  the apps a caller declares, `modules/defaults/` sets the first-boot defaults
+  over standard Android settings keys, values chosen by the caller, and
+  `modules/pixel-shift/` shifts the content of OLED panels against burn-in.
 - `manifests/device.xml`: the Thor device manifest.
 - `tools/`: the module and manifest generators, the patch applier, the
   integration tool, the pure-tree restore, the cleanup helper and the checks.

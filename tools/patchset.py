@@ -367,7 +367,7 @@ def main(argv=None):
         where.add_argument("--cache")
         where.add_argument("--tree")
         command.add_argument("--source", action="append", default=[])
-        if name == "apply":
+        if name in ("apply", "restore"):
             command.add_argument("--any-revision", action="store_true")
     args = parser.parse_args(argv)
 
