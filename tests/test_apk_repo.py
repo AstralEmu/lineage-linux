@@ -568,6 +568,7 @@ class RecipeTest(unittest.TestCase):
 
     def test_fex_recipe_builds_the_steamrt4_depot(self):
         text = (REPO_DIR / "fex-emu" / "APKBUILD").read_text()
+        self.assertIn('options="!check !strip !tracedeps textrels"', text)
         for needle in (
             "-DBUILD_STEAM_SUPPORT=True",
             "-DBUILD_THUNKS=True",
