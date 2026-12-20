@@ -725,8 +725,12 @@ class RecipeTest(unittest.TestCase):
             self.assertIn("CC=clang", args)
             self.assertIn("CXX=clang++", args)
             self.assertRegex(
-                raw, r"apt-get install -y --no-install-recommends clang lld "
+                raw,
+                r"apt-get -o Acquire::Retries=5 install -y "
+                r"--no-install-recommends clang lld ",
             )
+            for name in ("null", "zero", "urandom"):
+                self.assertIn(f"{root}/dev/{name}", args)
 
     def test_steam_recipe_matches_hashes_and_does_not_ship_the_client(self):
         text = (REPO_DIR / "steam" / "APKBUILD").read_text()
