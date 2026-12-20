@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# pc_refusals.te (L18): one probe domain per route for the containers' programs and for the
+# namespace machinery, each EXPECTED to be refused by the unmodified platform policy. The test
+# compiles platform policy plus this file and asserts, in the refusal log, the probe type and the
+# platform file of the neverallow that fires.
+# appdomain probe + cap_userns (the namespaces-capability route)
+type pc_probe_app, domain, appdomain;
+allow pc_probe_app self:cap_userns { chown setuid setgid };
+# appdomain probe entered by setcon from a daemon domain (the setcon route)
+type pc_probe_setcon, domain, coredomain;
+type pc_probe_target, domain, appdomain;
+allow pc_probe_setcon self:process setcurrent;
+allow pc_probe_setcon pc_probe_target:process dyntransition;
+# plain (non-appdomain) probe executing a container program
+type pc_probe_nonapp, domain;
+allow pc_probe_nonapp pc_linux_data_file:file { execute };
+# plain probe entering a container process by an exec transition from /data (the entrypoint route)
+type pc_probe_entry, domain;
+allow pc_probe_entry pc_linux_data_file:file { entrypoint execute };
+# app_zygote executes without a transition (the AppZygote route)
+allow app_zygote pc_linux_data_file:file { execute execute_no_trans };
+allow app_zygote system_app:unix_stream_socket connectto;
+# isolated_app executes (the isolated route)
+allow isolated_app pc_linux_data_file:file { execute execute_no_trans };
+# namespace machinery: mounts by a project domain, and the KVM device
+type pc_probe_mount, domain;
+allow pc_probe_mount { fs_type -sdcard_type -fusefs_type }:filesystem { mount };
+type pc_probe_kvm, domain;
+allow pc_probe_kvm kvm_device:chr_file getattr;
+allow pc_probe_kvm block_device:blk_file { open read write };
