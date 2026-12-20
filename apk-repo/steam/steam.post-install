@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Runs at package install time as root, with network access. Downloads from
+# Valve what this repository does not redistribute: the Steam client launcher
+# (steam_latest.deb) and the amd64/i386 SteamRT4 platform runtime, used as FEX
+# rootfs. Starting Steam shows the Steam Subscriber Agreement for acceptance.
+# Repository: https://astralemu.github.io/lineage-linux/apk/aarch64/
+set -eu
+steam_lib=/usr/lib/steam
+valve="$steam_lib/valve"
+rootfs="$steam_lib/fex-rootfs"
+rt_base=https://repo.steampowered.com/steamrt4/images/latest-public-stable
+rt_tar="com.valvesoftware.SteamRuntime.Platform-amd64,i386-steamrt4-runtime.tar.gz"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+echo "steam: downloading the Steam client from Valve"
+curl -fsSL --retry 3 -o "$work/steam.deb" https://repo.steampowered.com/steam/archive/stable/steam_latest.deb
+(cd "$work" && bsdtar -xf steam.deb data.tar.xz)
+mkdir -p "$work/launcher" "$valve" /usr/share/pixmaps /usr/share/keyrings /usr/lib/udev/rules.d
+tar -xJf "$work/data.tar.xz" -C "$work/launcher"
+cp -a "$work/launcher/usr/lib/steam/." "$valve/"
+cp -f "$work/launcher/usr/share/pixmaps/steam.png" "$work/launcher/usr/share/pixmaps/steam_tray_mono.png" /usr/share/pixmaps/
+cp -f "$work/launcher/usr/share/keyrings/steam.gpg" /usr/share/keyrings/steam.gpg
+cp -f "$work/launcher/lib/udev/rules.d/60-steam-input.rules" "$work/launcher/lib/udev/rules.d/60-steam-vr.rules" /usr/lib/udev/rules.d/
+echo "steam: downloading the FEX rootfs (SteamRT4 amd64/i386 platform) from Valve"
+curl -fsSL --retry 3 -o "$work/SHA256SUMS" "$rt_base/SHA256SUMS"
+curl -fsSL --retry 3 -o "$work/$rt_tar" "$rt_base/$rt_tar"
+grep -F -- "$rt_tar" "$work/SHA256SUMS" > "$work/sum"
+[ -s "$work/sum" ] || { echo "steam: $rt_tar is missing from Valve's SHA256SUMS" >&2; exit 1; }
+(cd "$work" && sha256sum -c sum)
+mkdir -p "$work/rootfs"
+tar -xzf "$work/$rt_tar" -C "$work/rootfs" files
+rm -rf "$rootfs"
+mv "$work/rootfs/files" "$rootfs"
+echo "steam: installed; start Steam from the menu or /usr/bin/steam and accept the Steam Subscriber Agreement"
