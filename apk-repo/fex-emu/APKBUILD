@@ -131,6 +131,10 @@ build() {
 	rm -rf "$builddir/depot"
 	sudo cp -a "$root/fex/install" "$builddir/depot"
 	sudo chown -R "$(id -u):$(id -g)" "$builddir/depot"
+	# abuild's cleanup runs as the builder and cannot remove the root-owned
+	# chroot tree; drop it here (proved: abuild-rm leaves steamrt4-root and
+	# the next abuild steps fail after the package was built).
+	sudo rm -rf "$root"
 }
 
 package() {
