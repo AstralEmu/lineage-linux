@@ -44,6 +44,11 @@ on:
         required: false
         type: string
         default: ''
+      module_options:
+        description: Space-separated KEY=VALUE values for the options of the selected module, rendered into its options.conf
+        required: false
+        type: string
+        default: ''
       manifest_url:
         description: Manifest repository for repo init
         required: false
@@ -85,6 +90,7 @@ jobs:
       LINUX_ANDROID_TREE: ${{ inputs.tree }}
       LINUX_ANDROID_MODULE: ${{ inputs.module }}
       LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
+      LINUX_ANDROID_OPTIONS: ${{ inputs.module_options }}
       LINUX_ANDROID_DEVICE: ${{ inputs.device }}
       LINUX_ANDROID_BRANCH: ${{ inputs.branch }}
       LINUX_ANDROID_VARIANT: ${{ inputs.variant }}

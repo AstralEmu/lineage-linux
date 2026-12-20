@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: MPL-2.0
+// First-boot defaults: the settings script and its init service build from
+// vendor/extra/defaults; the options conf and the swappiness helper are
+// installed by product.mk.
+sh_binary {
+    name: "defaults-settings",
+    src: "defaults-settings.sh",
+    filename: "defaults-settings",
+    init_rc: ["defaults-settings.rc"],
+    system_ext_specific: true,
+}
