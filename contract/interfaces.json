@@ -20,6 +20,11 @@
       "url": "https://github.com/LineageOS/android_external_zstd",
       "commit": "1bfdf8aef6bdec0e817c1f75aeaf382db22de668",
       "path": "external/zstd"
+    },
+    "vold": {
+      "url": "https://github.com/LineageOS/android_system_vold",
+      "commit": "98ced3cebfbd68ac216f0ed2a13e450fe237363c",
+      "path": "system/vold"
     }
   },
   "modules": [
@@ -37,6 +42,21 @@
         "modules/linux/manifest.xml",
         "modules/linux/overlay/BoardConfigExtra.mk",
         "modules/linux/overlay/kernel/container.config"
+      ]
+    },
+    {
+      "name": "filesystems",
+      "description": "Removable-volume filesystems: the btrfs and NTFS3 kernel fragment and the vold mounts with the ntfs3 sepolicy type",
+      "sources": [
+        "vold"
+      ],
+      "patches": "modules/filesystems/patches",
+      "files": [
+        "modules/filesystems/README.md",
+        "modules/filesystems/manifest.xml",
+        "modules/filesystems/overlay/kernel/filesystems.config",
+        "modules/filesystems/overlay/sepolicy/astraloid_filesystems.te",
+        "modules/filesystems/overlay/sepolicy/genfs_contexts"
       ]
     },
     {
@@ -81,6 +101,36 @@
         "modules/defaults/overlay/defaults-settings.rc",
         "modules/defaults/overlay/init/defaults-swappiness.sh",
         "modules/defaults/overlay/init/defaults-swappiness.rc"
+      ]
+    },
+    {
+      "name": "apps",
+      "description": "Preinstall the apps the caller declares (sources, hashes, licenses, default permissions), none built in",
+      "sources": [],
+      "generator": "apps",
+      "options": {
+        "abi": {
+          "description": "ABI for the {abi} asset placeholder; auto reads TARGET_CPU_ABI from the device board files",
+          "default": "auto"
+        }
+      },
+      "files": [
+        "modules/apps/README.md"
+      ]
+    },
+    {
+      "name": "pixel-shift",
+      "description": "OLED burn-in mitigation: a system_server service and a static resource overlay that shift the content of every panel by a few pixels over time",
+      "sources": [],
+      "files": [
+        "modules/pixel-shift/README.md",
+        "modules/pixel-shift/overlay/Android.bp",
+        "modules/pixel-shift/overlay/AndroidManifest.xml",
+        "modules/pixel-shift/overlay/product.mk",
+        "modules/pixel-shift/overlay/res/values/config.xml",
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftPath.java",
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftSchedule.java",
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"
       ]
     }
   ],

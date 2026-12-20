@@ -631,3 +631,15 @@ class CommittedLayoutTest(unittest.TestCase):
                 ]
             )
         self.assertEqual((code, err.getvalue()), (0, ""))
+
+
+class PcWaylandVulkanPlatformTest(unittest.TestCase):
+    """vulkan.h hides the Android types unless the module selects the platform."""
+
+    def test_android_vulkan_types_have_their_platform_define(self) -> None:
+        patches = ROOT / "modules" / "linux" / "patches" / "PcWayland"
+        text = "".join(
+            path.read_text(encoding="utf-8") for path in sorted(patches.glob("*.patch"))
+        )
+        self.assertIn("VkImportAndroidHardwareBufferInfoANDROID", text)
+        self.assertIn('+        "-DVK_USE_PLATFORM_ANDROID_KHR",', text)
