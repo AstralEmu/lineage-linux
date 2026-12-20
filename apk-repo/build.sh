@@ -63,7 +63,10 @@ run_builder "python3 $work/apkrepo.py resolve $recipes $srcdest"
 
 for pkg in fex-emu steam-runtime-arm64 steam; do
 	echo "==> building $pkg"
-	run_builder "cd $recipes/$pkg && SRCDEST=$srcdest REPODEST=$out/repodest PACKAGER_PRIVKEY=/home/builder/.keys/astraloid.rsa PACKAGER_PUBKEY=/home/builder/.keys/astraloid.rsa.pub abuild -q -d"
+	run_builder "cd $recipes/$pkg && SRCDEST=$srcdest REPODEST=$out/repodest PACKAGER_PRIVKEY=/home/builder/.keys/astraloid.rsa PACKAGER_PUBKEY=/home/builder/.keys/astraloid.rsa.pub # -q swallows the index and completion messages of abuild; the job logs
+# every step, and a silent death between "Create <pkg>.apk" and the next
+# package is undiagnosable.
+	abuild -d"
 done
 
 apk_dir="$out/repodest/apk/aarch64"
