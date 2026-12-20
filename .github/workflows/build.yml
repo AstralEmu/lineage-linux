@@ -99,7 +99,7 @@ jobs:
       - name: the container kernel fragment
         run: |
           python3 tools/kernel_config.py check
-          bash tests/kernel/test.sh
+          bash modules/linux/tests/kernel/test.sh
 
   rom:
     name: ROM build (self-hosted)

@@ -189,6 +189,17 @@ class HelperTest(unittest.TestCase):
                 use_linux_android.contract_paths(stack, [name])
             self.assertIn("no source named", str(raised.exception))
 
+    def test_selection_refuses_an_invalid_module_declaration(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stack = Path(tmp.name)
+        (stack / "contract").mkdir()
+        contract = stack / "contract/interfaces.json"
+        contract.write_text('{"sources": {}, "modules": []}', encoding="utf-8")
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.selection(stack, "linux", "")
+        self.assertIn("non-empty list", str(raised.exception))
+
     def test_stack_dir_validation(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

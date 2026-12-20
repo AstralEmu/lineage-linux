@@ -15,9 +15,9 @@
 # fragment whose microphone reads the playback pipe. Each must fail, on its own check.
 #
 # The host toolchain is used when it has PipeWire and its clients; otherwise the
-# container of tests/Containerfile.l10 runs the same probe.
+# container of modules/linux/tests/Containerfile.l10 runs the same probe.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l10-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -54,21 +54,21 @@ name=debian-trixie
 audio=$work/audio
 mkdir -p "$audio" "$work/fragment"
 mkfifo -m 666 "$audio/$name$out" "$audio/$name$in_suffix"
-python3 "$root/tests/l10/audio-fragment.py" "$cache/containerd/src/session.c" "$name" \
+python3 "$root/modules/linux/tests/l10/audio-fragment.py" "$cache/containerd/src/session.c" "$name" \
     "$guest/$dir" "$work/fragment/pc-android.conf"
 grep -Fq "$guest/$dir/$name$out" "$work/fragment/pc-android.conf" \
     || die "the fragment does not name the container's playback pipe"
 # A container sees the folder at $guest/$dir; here it is $audio, so the same fragment is
 # written once more with the path this host can reach (nothing else differs).
 mkdir -p "$work/runtime"
-python3 "$root/tests/l10/audio-fragment.py" "$cache/containerd/src/session.c" "$name" \
+python3 "$root/modules/linux/tests/l10/audio-fragment.py" "$cache/containerd/src/session.c" "$name" \
     "$audio" "$work/runtime/pc-android.conf"
 fragment=$work/runtime/pc-android.conf
 spec="${format,,} ${stereo}ch ${rate}Hz"
 other_rate=$((rate / 2))
 
 probe() { # <fragment> <audio dir> <name> <session scratch>
-    python3 "$root/tests/l10/probe.py" --work "$4" --audio "$2" --fragment "$1" \
+    python3 "$root/modules/linux/tests/l10/probe.py" --work "$4" --audio "$2" --fragment "$1" \
         --name "$3" --out "$out" --in-suffix "$in_suffix" --sink "$sink" \
         --source "$source" --sample-spec "$spec" --rate "$rate" --channels "$stereo" \
         --mic-channels "$mono"
@@ -81,14 +81,14 @@ for tool in dbus-daemon pipewire wireplumber pipewire-pulse pactl paplay parec; 
 done
 if [ -n "$missing" ] || [ ! -f /usr/share/pipewire/pipewire.conf ]; then
     command -v podman >/dev/null \
-        || die "no PipeWire session here ($missing) and no podman for tests/Containerfile.l10"
+        || die "no PipeWire session here ($missing) and no podman for modules/linux/tests/Containerfile.l10"
     image=localhost/lineage-linux-l10-test
     podman build -q --build-arg "IMAGE=${L10_IMAGE:-docker.io/library/debian:stable-slim}" \
-        -t "$image" -f "$root/tests/Containerfile.l10" "$root/tests" >/dev/null
+        -t "$image" -f "$root/modules/linux/tests/Containerfile.l10" "$root/modules/linux/tests" >/dev/null
     probe() {
         podman run --rm --network none -v "$work:$work:z" \
-            -v "$root/tests/l10:$root/tests/l10:ro,z" "$image" \
-            python3 "$root/tests/l10/probe.py" --work "$4" --audio "$2" --fragment "$1" \
+            -v "$root/modules/linux/tests/l10:$root/modules/linux/tests/l10:ro,z" "$image" \
+            python3 "$root/modules/linux/tests/l10/probe.py" --work "$4" --audio "$2" --fragment "$1" \
             --name "$3" --out "$out" --in-suffix "$in_suffix" --sink "$sink" \
             --source "$source" --sample-spec "$spec" --rate "$rate" --channels "$stereo" \
             --mic-channels "$mono"

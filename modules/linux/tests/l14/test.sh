@@ -3,7 +3,7 @@
 # L14: the Adreno zero-copy importer of the compositor.
 #
 # Fetches the pinned PcWayland checkout (contract/interfaces.json), applies
-# patches/PcWayland/*.patch in sorted order, and judges the result four ways:
+# modules/linux/patches/PcWayland/*.patch in sorted order, and judges the result four ways:
 #   - policy: the host test of core/vulkan_copy.cc (which buffers the GPU takes,
 #     which it refuses and why), and the same test red once one rule is removed
 #     (the test bites);
@@ -14,7 +14,7 @@
 #   - documentation: README says how the importer works and stays gated.
 # The console run that produces the pixels is gpu/zerocopy/run-device.sh (L2).
 set -euo pipefail
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l14-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -40,7 +40,7 @@ fi
 # A scratch copy: the patches are applied here, the cache stays at the pin.
 cp -a "$cache" "$work/pcwayland"
 git -C "$work/pcwayland" checkout -q -- .
-for patch in "$root"/patches/PcWayland/*.patch; do
+for patch in "$root"/modules/linux/patches/PcWayland/*.patch; do
     git -C "$work/pcwayland" apply --check "$patch" || die "$(basename "$patch") does not apply to the pin"
     git -C "$work/pcwayland" apply "$patch"
 done

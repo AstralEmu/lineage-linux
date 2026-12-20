@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Apply the patch sets of this repository to the projects they patch, and undo them.
 
-A patch set is the directory patches/<source>/: the git patches this repository
-applies to one project of the contract, in file-name order. The contract names
-every project, its pin and, for a synced tree, the path it takes there; nothing
-here knows a device, a tree path or a ticket. check reads the layout offline and
-refuses a loose patch, a set with no source, an empty set and a file that is not
-a git patch; a patch that no longer applies stops the run, names it, and leaves
-the checkout as it was.
+A patch set is one module's directory patches/<source>/: the git patches this
+repository applies to one project of the contract, in file-name order. The
+contract names every module, its patch directory, every project, its pin and,
+for a synced tree, the path it takes there; nothing here knows a device, a tree
+path or a ticket. Without --patches the sets of every declared module are read;
+--patches reads one directory instead (legacy layout and tests). check reads the
+layout offline and refuses a loose patch, a set with no source, an empty set and
+a file that is not a git patch; a patch that no longer applies stops the run,
+names it, and leaves the checkout as it was.
 
   patchset.py check    [--contract FILE] [--patches DIR]
   patchset.py list     [--contract FILE] [--patches DIR]
@@ -34,11 +36,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+import module_registry as modules
 import projects
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = ROOT / "contract/interfaces.json"
-PATCHES = ROOT / "patches"
+PATCHES = ROOT / "modules" / modules.DEFAULT / "patches"
 # Four digits order a set: the file-name order is the order they are applied in.
 ORDER = re.compile(r"^[0-9]{4}-[^\s/]+\.patch$")
 
@@ -318,10 +321,39 @@ def status_set(dest, files):
     return states
 
 
+def load_dirs(contract, patch_dirs):
+    """The patch sets of several directories; a source patched twice is refused."""
+    sets, problems = {}, []
+    for directory in patch_dirs:
+        found, found_problems = load_sets(contract, Path(directory))
+        problems += found_problems
+        for name, files in found.items():
+            if name in sets:
+                problems.append(
+                    f"{name}: patch sets of several modules: one module per source expected"
+                )
+                continue
+            sets[name] = files
+    return sets, problems
+
+
+def all_sets(contract, contract_path):
+    """The merged patch sets of every module declared by the contract."""
+    declared = modules.load(contract_path)
+    if not declared:
+        legacy = ROOT / "patches"
+        if legacy.is_dir():
+            return load_sets(contract, legacy)
+        raise projects.ProjectError(
+            f"{contract_path}: no modules declared; pass --patches DIR"
+        )
+    return load_dirs(contract, [m["patches"] for m in declared.values()])
+
+
 def main(argv=None):
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--contract", default=CONTRACT)
-    common.add_argument("--patches", default=PATCHES)
+    common.add_argument("--patches", default="")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", parents=[common])
@@ -338,8 +370,11 @@ def main(argv=None):
 
     try:
         contract = projects.load(args.contract)
-        sets, problems = load_sets(contract, Path(args.patches))
-    except projects.ProjectError as error:
+        if args.patches:
+            sets, problems = load_sets(contract, Path(args.patches))
+        else:
+            sets, problems = all_sets(contract, args.contract)
+    except (projects.ProjectError, modules.ModuleError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     total = sum(len(files) for files in sets.values())

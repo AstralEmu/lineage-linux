@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Place the container kernel fragment where the build reads it, and check it.
 
-The fragment overlay/kernel/container.config is a file of this repository, but
+The fragment modules/<module>/overlay/kernel/container.config is a file of this
+repository (default: modules/linux), but
 TARGET_KERNEL_CONFIG names configs relative to <kernel source>/arch/<arch>/configs,
 so the build must place it there before the kernel configuration is generated.
 In the kernel checkout it stays an untracked file, which repo sync leaves alone.
@@ -22,7 +23,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FRAGMENT = ROOT / "overlay/kernel/container.config"
+FRAGMENT = ROOT / "modules/linux/overlay/kernel/container.config"
 NAME = "container.config"
 # The options pc-containerd needs, and why each one: see the fragment's header.
 REQUIRED = (
