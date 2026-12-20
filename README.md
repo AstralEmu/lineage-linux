@@ -148,6 +148,8 @@ tree files to `vendor/extra/<name>/` and renders its options into
 action and the workflow; a value already in the conf wins over the declared
 default, so a re-run without `--option` keeps it. The `defaults` module is
 one of these: first-boot defaults through standard Android settings keys.
+The `dock` module is another one: a Quick Settings tile choosing between the
+desktop windowing profile and the plain console behaviour of a docked device.
 
 One step per module in a caller's workflow: the `module` input picks the module
 the action or workflow installs. Only that module's manifest, patches, product
@@ -170,7 +172,9 @@ With `module` left out, `linux` is installed, as before.
 - `modules/`: one directory per extension module; `modules/linux/` is the
   Linux application stack and `modules/defaults/` sets the first-boot defaults
   over standard Android settings keys, values chosen by the caller;
-  `modules/pixel-shift/` shifts the content of OLED panels against burn-in.
+  `modules/pixel-shift/` shifts the content of OLED panels against burn-in;
+  `modules/dock/` is the tile choosing desktop windowing or the plain console
+  over a docked device.
 - `manifests/device.xml`: the Thor device manifest.
 - `tools/`: the module and manifest generators, the patch applier, the
   integration tool, the pure-tree restore, the cleanup helper and the checks.
