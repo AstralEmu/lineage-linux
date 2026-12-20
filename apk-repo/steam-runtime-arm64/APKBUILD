@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: Apache-2.0
+# steam-runtime-arm64: Valve Steam Linux Runtime 4 for arm64 (pressure-vessel and
+# the arm64 steamrt4 platform), installed unmodified as a Steam compatibility
+# tool.
+#
+# What rolls: Valve publishes the SteamRT4 latest-public-stable directory;
+# apkrepo.py resolve takes VERSION.txt as pkgver, checks SHA256SUMS against the
+# downloaded SteamLinuxRuntime_4-arm64.tar.xz and writes the resolved block
+# below at build time. Nothing is pinned here.
+#
+# Where the result is used: /usr/share/steam/compatibilitytools.d/SteamLinuxRuntime_4-arm64
+# is where Steam looks for system-wide compatibility tools; the SteamLinuxRuntime
+# arm64 depot is published from https://astralemu.github.io/lineage-linux/apk/aarch64/
+# and is meant to be added as an apk repository by the distro image (the image
+# wiring is a follow-up step, not in this repository yet). The package also links the
+# runtime glibc loader and core libraries into /usr/lib/aarch64-linux-gnu and
+# /lib/ld-linux-aarch64.so.1 so the arm64 glibc binaries of this runtime and of
+# fex-emu can start on the musl pmOS host.
+
+# >>> resolved
+pkgver=
+source=
+sha512sums=
+# <<< resolved
+
+pkgname=steam-runtime-arm64
+pkgrel=0
+pkgdesc="Steam Linux Runtime 4 for arm64 (pressure-vessel and steamrt4 platform)"
+url="https://store.steampowered.com/"
+arch="aarch64"
+license="custom:Valve-Steam-Linux-Runtime"
+depends=""
+makedepends=""
+install="$pkgname.post-install $pkgname.pre-deinstall"
+options="!check !strip !tracedeps"
+
+package() {
+	local base="$pkgdir/usr/share/steam/compatibilitytools.d/SteamLinuxRuntime_4-arm64"
+	local src="$srcdir/SteamLinuxRuntime_4-arm64"
+	[ -f "$src/run" ] && [ -f "$src/toolmanifest.vdf" ] || die "the Steam Linux Runtime tarball is incomplete"
+	install -d "$base"
+	cp -a "$src/." "$base/"
+	local platform= candidate
+	for candidate in "$base"/steamrt4_platform_*/files; do
+		[ -d "$candidate" ] || continue
+		[ -z "$platform" ] || die "more than one steamrt4_platform_* directory"
+		platform=${candidate#"$base"/}
+	done
+	[ -n "$platform" ] || die "no steamrt4_platform_* directory in the runtime"
+	local libsrc="$base/$platform/lib/aarch64-linux-gnu"
+	local rel="../../share/steam/compatibilitytools.d/SteamLinuxRuntime_4-arm64/$platform/lib/aarch64-linux-gnu"
+	local libdir="$pkgdir/usr/lib/aarch64-linux-gnu"
+	install -d "$libdir"
+	local lib actual found
+	for lib in ld-linux-aarch64.so.1 libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libgcc_s.so.1 libstdc++.so.6; do
+		if [ -e "$libsrc/$lib" ]; then
+			actual=$lib
+		else
+			actual=
+			for found in "$libsrc/$lib".*; do
+				[ -e "$found" ] || continue
+				[ -z "$actual" ] || die "several candidates for $lib in the SteamRT4 platform"
+				actual=${found##*/}
+			done
+			[ -n "$actual" ] || die "the SteamRT4 platform has no $lib"
+		fi
+		ln -s "$rel/$actual" "$libdir/$lib"
+	done
+}
