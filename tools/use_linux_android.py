@@ -23,7 +23,8 @@ built from --image; the tree and the stack are mounted at /tree and /stack, and
 the host's repo script is mounted into the container for the sync.
 
   use_linux_android.py --tree DIR --stack DIR [--module NAME] [--sources "A B C"]
-      [--engine host|podman|docker] [--image IMAGE] [--no-sync] [--no-verify]
+      [--option KEY=VALUE] [--engine host|podman|docker] [--image IMAGE]
+      [--no-sync] [--no-verify]
 """
 
 import argparse
@@ -88,7 +89,8 @@ def contract_paths(stack, names):
 
 
 def selection(stack, module, sources):
-    """(source names, module patches directory or None) for a run."""
+    """(source names, module patches directory or None, module named) for a
+    run; a module without sources carries no patch directory."""
     if not NAME.match(module):
         raise StackError(f"bad module name: {module}")
     contract_file = Path(stack) / "contract/interfaces.json"
@@ -101,14 +103,16 @@ def selection(stack, module, sources):
             raise StackError(
                 f"{contract_file}: the contract declares no modules; pass --sources"
             )
-        return source_names(sources), None
+        return source_names(sources), None, False
     try:
         chosen = modules.get(declared, module)
     except modules.ModuleError as error:
         raise StackError(str(error)) from error
     if sources and sources.strip():
-        return source_names(sources), chosen["patches"]
-    return list(chosen["sources"]), chosen["patches"]
+        if not chosen["sources"]:
+            raise StackError(f"module {module} has no sources: drop --sources")
+        return source_names(sources), chosen.get("patches"), True
+    return list(chosen["sources"]), chosen.get("patches"), True
 
 
 class Runner:
@@ -207,6 +211,7 @@ def run(
     sync=True,
     verify=True,
     python=None,
+    options=None,
     out=print,
 ):
     tree = Path(tree).resolve()
@@ -216,14 +221,19 @@ def run(
         raise StackError(f"engine must be one of {', '.join(ENGINES)}: {engine}")
     if not (tree / ".repo").is_dir():
         raise StackError(f"{tree}: not a synced LineageOS tree (no .repo)")
-    names, patches = selection(stack, module, sources or "")
+    names, patches, named = selection(stack, module, sources or "")
     paths = contract_paths(stack, names)
     py = python or sys.executable
     runner = Runner(engine, image, tree, stack)
     source_args = []
     for name in names:
         source_args += ["--source", name]
-    if patches is not None:
+    option_args = [
+        argument
+        for key, value in (options or {}).items()
+        for argument in ("--option", f"{key}={value}")
+    ]
+    if named:
         choose = ["--module", module]
     else:
         choose = source_args
@@ -257,14 +267,43 @@ def run(
             str(tree / f".repo/local_manifests/{module}.xml"),
         ]
     )
-    if sync:
+    if sync and paths:
         runner.run(["repo", *SYNC_ARGS, *paths], cwd=tree, needs_repo=True)
-    runner.run([py, str(stack / "tools/integrate.py"), "apply", str(tree), *choose])
+    runner.run(
+        [
+            py,
+            str(stack / "tools/integrate.py"),
+            "apply",
+            str(tree),
+            *choose,
+            *option_args,
+        ]
+    )
     if verify:
         runner.run(
-            [py, str(stack / "tools/integrate.py"), "verify", str(tree), *choose]
+            [
+                py,
+                str(stack / "tools/integrate.py"),
+                "verify",
+                str(tree),
+                *choose,
+                *option_args,
+            ]
         )
-    out(f"use_linux_android: {tree}: {module}: {', '.join(names)}")
+    out(f"use_linux_android: {tree}: {module}: {', '.join(names) or 'no source'}")
+
+
+def option_values(pairs):
+    """{key: value} of the --option arguments: KEY=VALUE, keys unique."""
+    options = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not key or not value or value != value.strip():
+            raise StackError(f"--option {pair!r}: use KEY=VALUE")
+        if key in options:
+            raise StackError(f"--option {pair!r}: {key} is given twice")
+        options[key] = value
+    return options
 
 
 def main(argv=None):
@@ -276,6 +315,13 @@ def main(argv=None):
     )
     parser.add_argument(
         "--sources", default=os.environ.get("LINUX_ANDROID_SOURCES", "")
+    )
+    parser.add_argument(
+        "--option",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="value for one option of the module (repeatable)",
     )
     parser.add_argument(
         "--engine", default=os.environ.get("LINUX_ANDROID_ENGINE", "host")
@@ -290,6 +336,9 @@ def main(argv=None):
         print("error: --tree and --stack are required", file=sys.stderr)
         return 2
     try:
+        pairs = args.option
+        if not pairs and os.environ.get("LINUX_ANDROID_OPTIONS", "").strip():
+            pairs = re.split(r"[,\s]+", os.environ["LINUX_ANDROID_OPTIONS"].strip())
         run(
             args.tree,
             args.stack,
@@ -299,6 +348,7 @@ def main(argv=None):
             image=args.image,
             sync=not args.no_sync,
             verify=not args.no_verify,
+            options=option_values(pairs),
         )
     except StackError as error:
         print(f"error: {error}", file=sys.stderr)

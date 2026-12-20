@@ -150,6 +150,16 @@ Adding a module for a maintainer:
    name, description, sources, `modules/<name>/patches` directory and files.
 3. Run `python3 tools/module_registry.py check` and the module tests.
 
+A module without sources (nothing pinned, no patch set) declares `sources:
+[]` only, with no `patches` key and at most an `options` object (one
+`{description, default}` per key): `apply` copies its `modules/<name>/overlay/`
+tree files to `vendor/extra/<name>/` and renders its options into
+`vendor/extra/<name>/options.conf`. The caller fills the values with
+`--option KEY=VALUE` (repeatable), or the `module_options` input of the
+action and the workflow; a value already in the conf wins over the declared
+default, so a re-run without `--option` keeps it. The `defaults` module is
+one of these: first-boot defaults through standard Android settings keys.
+
 One step per module in a caller's workflow: the `module` input picks the module
 the action or workflow installs. Only that module's manifest, patches, product
 fragment, board block and kernel fragment are written.
@@ -169,7 +179,8 @@ With `module` left out, `linux` is installed, as before.
 - `contract/interfaces.json`: the pinned sources, the declared modules and the
   interfaces checked between them.
 - `modules/`: one directory per extension module; `modules/linux/` is the
-  Linux application stack.
+  Linux application stack and `modules/defaults/` sets the first-boot defaults
+  over standard Android settings keys, values chosen by the caller.
 - `manifests/device.xml`: the Thor device manifest.
 - `tools/`: the module and manifest generators, the patch applier, the
   integration tool, the pure-tree restore, the cleanup helper and the checks.
