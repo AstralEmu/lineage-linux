@@ -77,6 +77,14 @@ cp "$te" "$work/shapes/"
 cp "$here/shapes-refusals.te" "$work/shapes/pc_refusals.te"
 if compile shapes "$work/shapes"; then die 'the refusal shapes compiled: a closed route is open'; fi
 
+# The statically open shape (shapes-open.te): the zygote family is the only entry the platform
+# still allows into a capability-free container domain, and the compile of the shape is the proof.
+# A lead, not a route: zygote does not exec payloads today (modules/linux/README.md).
+mkdir "$work/open"
+cp "$te" "$work/open/"
+cp "$here/shapes-open.te" "$work/open/"
+compile open "$work/open" || { tail -20 "$work/open.log" >&2; die 'the statically open zygote shape does not compile'; }
+
 # refused <allow fragment> <platform file of the neverallow>
 refused() {
     local lines
@@ -92,5 +100,12 @@ refused 'isolated_app pc_linux_data_file:file { execute execute_no_trans };' pri
 refused 'pc_probe_mount cgroup_v2:filesystem { mount };' private/domain.te
 refused 'pc_probe_kvm kvm_device:chr_file { getattr };' private/crosvm.te
 refused 'pc_probe_kvm block_device:blk_file' private/domain.te
+# the rootless shapes (2026-12-20): every entry but the zygote family is refused
+refused 'pc_containerd pc_probe_rootless_daemon:process { transition };' private/domain.te
+refused 'pc_containerd pc_probe_rootless_vendor:process { transition };' private/domain.te
+refused 'pc_containerd pc_probe_rootless_vendor_exec:file { execute };' private/domain.te
+refused 'pc_containerd pc_probe_rootless_vendor_exec:file { read getattr map execute open };' private/domain.te
+refused 'app_zygote pc_probe_rootless_zyg:process { transition };' private/app_zygote.te
+refused 'pc_containerd shell:process { transition };' private/domain.te
 
 echo 'l18 tests passed'

@@ -40,7 +40,8 @@ Or from the command line, on a synced tree:
 The module carries its own tests under `tests/`: `tests/kernel/test.sh`
 (kernel fragment and its merge), `tests/l6`, `tests/l7`, `tests/l8`,
 `tests/l9`, `tests/l10`, `tests/l11`, `tests/l14`, `tests/l18` (SELinux: an enforcing
-candidate policy and the platform refusals; not applied to builds, the
-container domain stays permissive) and the container
+candidate policy, the platform refusals and the checked container-entry shapes;
+not applied to builds, the container domain stays permissive; every daemon,
+app-zygote and shell entry is refused, the zygote entry compiles) and the container
 definitions `tests/Containerfile.l*`. Run one from the repository root, for
 example `bash modules/linux/tests/kernel/test.sh`; CI runs the same scripts.

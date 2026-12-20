@@ -28,3 +28,25 @@ allow pc_probe_mount { fs_type -sdcard_type -fusefs_type }:filesystem { mount };
 type pc_probe_kvm, domain;
 allow pc_probe_kvm kvm_device:chr_file getattr;
 allow pc_probe_kvm block_device:blk_file { open read write };
+# The rootless shapes (2026-12-20 probes): a capability-free container domain keeps the appdomain
+# exemption for execute-from-/data; what the platform refuses is every entry the daemon or an
+# app zygote could use. The compiling open shape is in shapes-open.te.
+# The daemon, with a system_file_type entrypoint: the transition into an appdomain is refused
+# (private/domain.te:1485 exempts only the zygote family).
+type pc_probe_rootless_daemon, domain, appdomain, coredomain;
+type pc_probe_rootless_daemon_exec, exec_type, file_type, system_file_type;
+allow pc_containerd pc_probe_rootless_daemon_exec:file { open read getattr map execute };
+allow pc_containerd pc_probe_rootless_daemon:process transition;
+# The daemon, with a vendor_file_type entrypoint: the transition and the file itself, which a
+# coredomain domain can neither execute nor read (private/domain.te:1271, :2204).
+type pc_probe_rootless_vendor, domain, appdomain;
+type pc_probe_rootless_vendor_exec, exec_type, file_type, vendor_file_type;
+allow pc_containerd pc_probe_rootless_vendor_exec:file { open read getattr map execute };
+allow pc_containerd pc_probe_rootless_vendor:process transition;
+# app_zygote may not even transition to an appdomain (private/app_zygote.te:110, crash_dump only).
+type pc_probe_rootless_zyg, domain, appdomain;
+type pc_probe_rootless_zyg_exec, exec_type, file_type, vendor_file_type;
+allow app_zygote pc_probe_rootless_zyg_exec:file { open read getattr map execute };
+allow app_zygote pc_probe_rootless_zyg:process transition;
+# The shell domain is entered only by adbd, init, runas and zygote (private/domain.te:1461).
+allow pc_containerd shell:process transition;
