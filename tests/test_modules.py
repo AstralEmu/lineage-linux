@@ -933,13 +933,13 @@ class RealFilesystemsModuleTest(unittest.TestCase):
         )
         sep = self.tree / "vendor/extra/filesystems/sepolicy"
         self.assertEqual(
-            (sep / "astraloid_filesystems.te").read_text(encoding="utf-8"),
+            (sep / "filesystems_ntfs3.te").read_text(encoding="utf-8"),
             (
-                ROOT / "modules/filesystems/overlay/sepolicy/astraloid_filesystems.te"
+                ROOT / "modules/filesystems/overlay/sepolicy/filesystems_ntfs3.te"
             ).read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "genfscon ntfs3 / u:object_r:astraloid_ntfs3:s0",
+            "genfscon ntfs3 / u:object_r:filesystems_ntfs3:s0",
             (sep / "genfs_contexts").read_text(encoding="utf-8"),
         )
         self.assertFalse((self.tree / "vendor/extra/filesystems/product.mk").exists())
@@ -982,9 +982,7 @@ class RealFilesystemsModuleTest(unittest.TestCase):
 
     def test_verify_reports_a_changed_sepolicy_file(self):
         self.call_integrate("apply", str(self.tree), "--module", "filesystems")
-        changed = (
-            self.tree / "vendor/extra/filesystems/sepolicy/astraloid_filesystems.te"
-        )
+        changed = self.tree / "vendor/extra/filesystems/sepolicy/filesystems_ntfs3.te"
         changed.write_text("# changed\n", encoding="utf-8")
         code, _, err = self.call_integrate(
             "verify", str(self.tree), "--module", "filesystems"
