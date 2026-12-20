@@ -31,9 +31,11 @@ mounted=
 # Called through the traps below, which shellcheck cannot follow.
 # shellcheck disable=SC2329
 cleanup() {
+    rc=$?
     for d in $mounted; do
-        umount "$d" 2>/dev/null || umount -l "$d" 2>/dev/null || true
+        umount "$d" || umount -l "$d" || { echo "error: $d stays mounted" >&2; rc=1; }
     done
+    exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
