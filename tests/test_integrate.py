@@ -385,6 +385,22 @@ class ApplyTest(Fixture):
         self.assertEqual(code, 2)
         self.assertIn("1 of 2 patches applied", err)
 
+    def test_a_dependent_second_patch_applies_verifies_and_is_idempotent(self):
+        # 0002 adds a line after the one 0001 writes: alone it cannot apply to base.
+        dest = self.tree / "apps/App"
+        readme = dest / "README.md"
+        (self.patches / "App/0002-app-more.patch").write_text(
+            "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,3 @@\n app\n patched\n+more\n",
+            encoding="utf-8",
+        )
+        code, _, err = self.apply()
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertEqual(readme.read_text(encoding="utf-8"), "app\npatched\nmore\n")
+        code, _, err = self.apply()
+        self.assertEqual((code, err), (0, ""), err)
+        code, _, err = self.verify()
+        self.assertEqual((code, err), (0, ""), err)
+
     def test_apply_without_a_kernel_fragment_skips_the_kernel(self):
         missing = self.tmp / "no-fragment.config"
         with mock.patch.object(integrate, "FRAGMENT", missing):
@@ -452,6 +468,15 @@ class VerifyTest(Fixture):
         code, _, err = self.verify()
         self.assertEqual(code, 1)
         self.assertIn("not the fragment of this repository", err)
+
+    def test_a_partially_applied_dependent_set_is_reported(self):
+        (self.patches / "App/0002-app-more.patch").write_text(
+            "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,2 +1,3 @@\n app\n patched\n+more\n",
+            encoding="utf-8",
+        )
+        code, _, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("1 of 2 patches applied: restore and apply", err)
 
     def test_an_unapplied_patch_is_reported(self):
         git("checkout", "--", "README.md", cwd=self.tree / "apps/App")
