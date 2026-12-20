@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MPL-2.0
+# The settings steps run in the platform's shell domain, which already holds
+# the permissions of these commands: no SELinux rule is added.
+service defaults-settings /system/bin/sh /system_ext/bin/defaults-settings user
+    class late_start
+    user shell
+    group shell
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+    stdio_to_kmsg
+
+# The wifi shell command of the scan throttle is root only; no capability is kept.
+service defaults-settings-wifi /system/bin/sh /system_ext/bin/defaults-settings wifi
+    class late_start
+    user root
+    group root
+    capabilities
+    seclabel u:r:shell:s0
+    disabled
+    oneshot
+    stdio_to_kmsg
+
+on property:sys.boot_completed=1 && property:sys.user.0.ce_available=true
+    start defaults-settings
+    start defaults-settings-wifi
