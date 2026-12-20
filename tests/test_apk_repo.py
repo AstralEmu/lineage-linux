@@ -808,7 +808,7 @@ class RecipeTest(unittest.TestCase):
         build = (REPO_DIR / "build.sh").read_text()
         for needle in (
             "alpine-sdk",
-            "abuild -q",
+            "abuild -d",
             "apkrepo.py resolve",
             "apkrepo.py index",
             "apk verify",
