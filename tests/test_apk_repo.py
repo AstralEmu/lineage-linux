@@ -726,9 +726,17 @@ class RecipeTest(unittest.TestCase):
             self.assertIn("CXX=clang++", args)
             self.assertRegex(
                 raw,
+                r"apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=5 "
+                r"update",
+            )
+            self.assertRegex(
+                raw,
                 r"apt-get -o Acquire::Retries=5 install -y "
                 r"--no-install-recommends clang lld ",
             )
+            mode = args[args.index("chmod") + 1]
+            self.assertEqual(mode, "1777")
+            self.assertIn(f"{root}/tmp", args)
             for name in ("null", "zero", "urandom"):
                 self.assertIn(f"{root}/dev/{name}", args)
 

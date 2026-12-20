@@ -76,7 +76,10 @@ build() {
 	cp /etc/resolv.conf "$root/etc/resolv.conf"
 	# The sysroot tarball ships no /dev content; apt opens /dev/null (the CI
 	# build failed with "Could not open file /dev/null").
-	sudo mkdir -p "$root/dev"
+	sudo mkdir -p "$root/dev" "$root/tmp"
+	# The sysroot's /tmp is not writable for apt's unprivileged _apt user, and
+	# apt-get update only warns on that: the install then used a stale index.
+	sudo chmod 1777 "$root/tmp"
 	local node name minor
 	for node in null:3 zero:5 urandom:9; do
 		name=${node%:*}
@@ -98,8 +101,7 @@ build() {
 		FEX_VERSION="FEX-$pkgver" FEX_COMMIT="$_fecommit" \
 		/bin/bash -c 'set -eu
 		cd /fex/src
-		# An unattended build must survive one mirror timeout.
-		apt-get -o Acquire::Retries=5 update
+		apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=5 update
 		apt-get -o Acquire::Retries=5 install -y --no-install-recommends clang lld clang-tools libclang-dev llvm-dev \
 			libstdc++-14-dev-i386-cross libgcc-14-dev-i386-cross \
 			libstdc++-14-dev-amd64-cross libgcc-14-dev-amd64-cross
