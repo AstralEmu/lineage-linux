@@ -7,22 +7,29 @@ fixtures, sources are fixture bytes, and abuild-sign is a stub script.
 """
 
 import base64
+import contextlib
 import gzip
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO_DIR = ROOT / "apk-repo"
 SPEC = importlib.util.spec_from_file_location("apkrepo", REPO_DIR / "apkrepo.py")
+assert SPEC is not None and SPEC.loader is not None
 apkrepo = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(apkrepo)
 
@@ -870,5 +877,231 @@ class WorkflowTest(unittest.TestCase):
             self.assertTrue(all(ord(char) < 128 for char in data), path.name)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class FakeResponse(io.BytesIO):
+    def __init__(self, body, headers=None):
+        super().__init__(body)
+        self.headers = headers or {}
+
+
+class FakeOpener:
+    def __init__(self, response):
+        self.response = response
+        self.requests = []
+
+    def open(self, request, timeout):
+        self.requests.append(request)
+        if isinstance(self.response, BaseException):
+            raise self.response
+        return self.response
+
+
+class TransportTest(unittest.TestCase):
+    def test_default_opener_refuses_anything_but_https(self):
+        fetcher = apkrepo.UrllibFetcher()
+        for url in ("file:///etc/hostname", "http://example.invalid/x"):
+            with self.assertRaisesRegex(urllib.error.URLError, "unknown url type"):
+                fetcher.get(url)
+
+    def test_get_decodes_and_sends_the_token_to_the_github_api_only(self):
+        body = gzip.compress(b"listing")
+        opener = FakeOpener(FakeResponse(body, {"Content-Encoding": "gzip"}))
+        fetcher = apkrepo.UrllibFetcher(token="t0k", opener=opener)
+        self.assertEqual(fetcher.get(apkrepo.GITHUB_API + "/x"), b"listing")
+        opener.response = FakeResponse(b"plain")
+        self.assertEqual(fetcher.get("https://example.invalid/x"), b"plain")
+        api, other = opener.requests
+        self.assertEqual(api.get_header("Authorization"), "Bearer t0k")
+        self.assertIsNone(other.get_header("Authorization"))
+
+    def test_download_writes_the_file_and_returns_both_hashes(self):
+        data = b"payload" * 1000
+        fetcher = apkrepo.UrllibFetcher(opener=FakeOpener(FakeResponse(data)))
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "a.tar.gz"
+            got = fetcher.download("https://example.invalid/a", dest)
+            self.assertEqual(got, (sha512(data), sha256(data)))
+            self.assertEqual(dest.read_bytes(), data)
+
+    def test_failed_download_leaves_nothing_behind(self):
+        fetcher = apkrepo.UrllibFetcher(opener=FakeOpener(OSError("reset")))
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(OSError, "reset"):
+                fetcher.download("https://example.invalid/a", Path(tmp) / "a")
+            self.assertEqual(os.listdir(tmp), [])
+
+    def test_the_fixture_fetcher_rejects_unknown_urls(self):
+        fetcher = FixtureFetcher({}, {})
+        with self.assertRaisesRegex(AssertionError, "unexpected URL"):
+            fetcher.get("https://example.invalid/x")
+        with self.assertRaisesRegex(AssertionError, "unexpected download"):
+            fetcher.download("https://example.invalid/x", "unused")
+
+
+class Responses:
+    """A fetcher answering get() from a list, in order."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+
+    def get(self, url):
+        return self.answers.pop(0)
+
+
+class UpstreamErrorTest(unittest.TestCase):
+    def refused(self, message, call, *args):
+        with self.assertRaisesRegex(apkrepo.ResolveError, message):
+            call(*args)
+
+    def test_malformed_upstream_metadata_is_refused(self):
+        self.refused(
+            "alias", apkrepo.ensure_source, None, ".", "https://x.invalid", "a/b"
+        )
+        self.assertEqual(
+            apkrepo.parse_sha256sums("\n" + "1" * 64 + "  a\n"), {"a": "1" * 64}
+        )
+        self.assertEqual(
+            apkrepo.parse_gitmodules(
+                '# c\n; c\n\n[submodule "a"]\nbranch = x\npath = a\n'
+                '[submodule "b"]\npath = b\nurl = u\n'
+            ),
+            {"b": "u"},
+        )
+        self.refused("malformed", apkrepo.parse_gitmodules, "nonsense")
+        self.refused("no tree list", apkrepo.parse_gitlinks, {})
+        self.refused(
+            "gitlink",
+            apkrepo.parse_gitlinks,
+            {"tree": [{"mode": "160000", "path": "x", "sha": "short"}]},
+        )
+
+    def test_tag_resolution_refuses_unusable_objects(self):
+        tag = json.dumps({"object": {"type": "tag", "sha": "a" * 40}})
+        for message, answers in (
+            ("commit SHA", [json.dumps({"object": {"type": "commit", "sha": "x"}})]),
+            ("unexpected object type", [json.dumps({"object": {"type": "tree"}})]),
+            ("deeper than five", [tag] * 6),
+        ):
+            self.refused(
+                message, apkrepo.github_tag_commit, Responses(*answers), "o/r", "v1"
+            )
+
+    def test_tarballs_missing_from_the_checksum_list_are_refused(self):
+        responses, files = fex_responses()
+        responses[apkrepo.STEAMRT_BASE + "/SHA256SUMS"] = ""
+        with tempfile.TemporaryDirectory() as tmp:
+            fetcher = FixtureFetcher(responses, files)
+            self.refused("missing", apkrepo.resolve_fex, fetcher, tmp)
+            self.refused("missing", apkrepo.resolve_steam_runtime, fetcher, tmp)
+
+
+PKGINFO = "".join(f"{key} = {value}\n" for key, value in ALPHA_FIELDS.items())
+
+
+def signed_apk(control):
+    signature = gzip_member(tar_bytes({".SIGN.RSA.astraloid.rsa.pub": b"s"}))
+    return signature + gzip_member(control) + gzip_member(tar_bytes({"./x": b"x"}))
+
+
+class GuardTest(unittest.TestCase):
+    def test_swapped_markers_are_refused(self):
+        swapped = f"{apkrepo.MARK_END}\n{apkrepo.MARK_BEGIN}\n"
+        with self.assertRaisesRegex(apkrepo.ResolveError, "out of order"):
+            apkrepo.rewrite_apkbuild(swapped, "x")
+
+    def test_a_missing_public_key_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / "priv"
+            key.write_text("private")
+            with self.assertRaisesRegex(apkrepo.ResolveError, "public key"):
+                apkrepo.build_index(tmp, key, Path(tmp) / "absent")
+
+
+class PackageErrorTest(unittest.TestCase):
+    def parse(self, data):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p.apk"
+            path.write_bytes(data)
+            return apkrepo.parse_apk(path)
+
+    def test_broken_packages_are_refused(self):
+        signature = gzip_member(tar_bytes({".SIGN.RSA.k": b"s"}))
+        for message, data in (
+            ("empty apk", b""),
+            ("truncated", signature[:-4]),
+            ("not a tar", gzip_member(b"not a tar" * 100)),
+            ("expected signature, control and data", signature),
+            ("no .PKGINFO", signed_apk(tar_bytes({"./other": b"x"}))),
+            ("has no pkgver", signed_apk(tar_bytes({".PKGINFO": b"pkgname = a\n"}))),
+        ):
+            with (
+                self.subTest(message),
+                self.assertRaisesRegex(apkrepo.ResolveError, message),
+            ):
+                self.parse(data)
+
+    def test_optional_pkginfo_fields_are_carried(self):
+        extra = "# comment\nnoise\ncommit = abc\nprovides = x\n"
+        control = tar_bytes({".PKGINFO": (PKGINFO + extra).encode("utf-8")})
+        record = self.parse(signed_apk(control))
+        self.assertEqual(record["c"], "abc")
+        self.assertEqual(record["p"], "x")
+
+
+class CommandLineTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        (self.work / "a.apk").write_bytes(make_apk(ALPHA_FIELDS)[0])
+        for name in ("priv", "pub"):
+            (self.work / name).write_text("fixture\n")
+        self.index = [
+            "index",
+            str(self.work),
+            str(self.work / "priv"),
+            str(self.work / "pub"),
+        ]
+
+    def run_main(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = apkrepo.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_index_command_prints_the_index_path(self):
+        code, out, _ = self.run_main([*self.index, "--signer", "true"])
+        self.assertEqual((code, out), (0, f"{self.work / 'APKINDEX.tar.gz'}\n"))
+
+    def test_a_signer_that_cannot_run_is_reported(self):
+        code, _, err = self.run_main(
+            [*self.index, "--signer", str(self.work / "absent")]
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("cannot run", err)
+        self.assertFalse((self.work / "APKINDEX.tar.gz").exists())
+
+    def test_resolve_command_uses_the_environment_token(self):
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "t0k"}):
+            self.assertEqual(apkrepo._fetcher_from_env().token, "t0k")
+        responses, files = fex_responses()
+        recipes = self.work / "recipes"
+        for pkg in ("fex-emu", "steam-runtime-arm64", "steam"):
+            shutil.copytree(REPO_DIR / pkg, recipes / pkg)
+        fetcher = FixtureFetcher(responses, files)
+        with patch.object(apkrepo, "_fetcher_from_env", return_value=fetcher):
+            code, out, _ = self.run_main(
+                ["resolve", str(recipes), str(self.work / "src")]
+            )
+        self.assertEqual(code, 0)
+        self.assertIn(f"fex-emu={FEX_VERSION}\n", out)
+
+    def test_script_entry_point_exits_with_the_status(self):
+        script = str(REPO_DIR / "apkrepo.py")
+        argv = [script, *self.index, "--signer", "true"]
+        with (
+            patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(SystemExit) as stop,
+        ):
+            runpy.run_path(script, run_name="__main__")
+        self.assertEqual(stop.exception.code, 0)

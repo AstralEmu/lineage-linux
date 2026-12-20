@@ -73,11 +73,32 @@ def decode_body(body, encoding):
     raise ResolveError(f"unsupported Content-Encoding: {encoding!r}")
 
 
+def https_opener():
+    """An opener that can only speak HTTPS.
+
+    urllib's default opener also reads file:, ftp: and plain http: URLs, and
+    follows a redirect to them. Every upstream is HTTPS, so no other protocol
+    handler is installed and such a URL or redirect is refused.
+    """
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler,
+        urllib.request.UnknownHandler,
+        urllib.request.HTTPSHandler,
+        urllib.request.HTTPDefaultErrorHandler,
+        urllib.request.HTTPRedirectHandler,
+        urllib.request.HTTPErrorProcessor,
+    ):
+        opener.add_handler(handler())
+    return opener
+
+
 class UrllibFetcher:
     """The real Fetcher: HTTPS through urllib, GitHub API token optional."""
 
-    def __init__(self, token=None):
+    def __init__(self, token=None, opener=None):
         self.token = token
+        self.opener = opener or https_opener()
 
     def get(self, url):
         request = urllib.request.Request(
@@ -85,7 +106,7 @@ class UrllibFetcher:
         )
         if self.token and url.startswith(GITHUB_API):
             request.add_header("Authorization", "Bearer " + self.token)
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with self.opener.open(request, timeout=120) as response:
             return decode_body(
                 response.read(), response.headers.get("Content-Encoding")
             )
@@ -99,7 +120,7 @@ class UrllibFetcher:
         )
         try:
             with (
-                urllib.request.urlopen(request, timeout=300) as response,
+                self.opener.open(request, timeout=300) as response,
                 open(part, "wb") as out,
             ):
                 while True:
@@ -433,8 +454,6 @@ def _gzip_members(data):
         if not decomp.eof:
             raise ResolveError("truncated gzip member in apk")
         consumed = (total - pos) - len(decomp.unused_data)
-        if consumed <= 0:
-            raise ResolveError("empty gzip member in apk")
         members.append((data[pos : pos + consumed], raw))
         pos += consumed
     return members
@@ -489,7 +508,11 @@ def parse_apk(path):
             raise ResolveError(f"{path.name}: .PKGINFO has no {field}")
     record = {
         "C": "Q1"
-        + base64.b64encode(hashlib.sha1(control_compressed).digest()).decode("ascii"),
+        # The "Q1" checksum of the APKINDEX format is SHA-1 by definition;
+        # authenticity comes from the signatures, not from this value.
+        + base64.b64encode(
+            hashlib.sha1(control_compressed, usedforsecurity=False).digest()
+        ).decode("ascii"),
         "P": info["pkgname"],
         "V": info["pkgver"],
         "A": info["arch"],
