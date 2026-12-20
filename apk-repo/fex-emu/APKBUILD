@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: Apache-2.0
+# fex-emu: FEX x86/x86_64 emulator built as the glibc Steam compatibility tool
+# used by the Steam Linux Runtime on arm64.
+#
+# What rolls: the latest FEX release tag (FEX-<version>), every gitlink
+# submodule of that tag and the SteamRT4 arm64 SDK sysroot that supplies the
+# glibc toolchain. apkrepo.py resolve writes the "resolved" block below at
+# build time: no version, commit or checksum of upstream is kept in this file.
+#
+# Where the result is used: installed as the Steam compatibility tool
+# /usr/share/steam/compatibilitytools.d/fex-emu (emulator.json,
+# toolmanifest.vdf, ConfigTemplate.json and the FEX binaries and thunks);
+# Steam finds it there through the Steam Linux Runtime, and the steam wrapper
+# runs its host-side FEXBash/FEX from the same directory. The apk repository
+# that publishes this package is https://astralemu.github.io/lineage-linux/apk/aarch64/
+# and the distro image is meant to add that URL as an apk repository (the image
+# wiring is a follow-up step, not in this repository yet), so Discover and
+# PackageKit offer Steam and its installation stays the user choice.
+#
+# Build environment: FEX only builds natively inside the SteamRT4 SDK sysroot
+# (glibc, clang, cmake, ninja, lld and libclang from Debian trixie; upstream
+# .gitlab-ci.yml). build() enters that sysroot with chroot, which needs root;
+# abuild refuses to run as root, so the apk-repo workflow runs abuild as an
+# unprivileged user that has passwordless sudo inside its throw-away Alpine
+# container, and build() uses sudo only to enter the sysroot.
+
+# >>> resolved
+pkgver=
+_fecommit=
+_sdkver=
+source=
+sha512sums=
+# <<< resolved
+
+pkgname=fex-emu
+pkgrel=0
+pkgdesc="FEX x86-64 emulator, glibc build for the Steam Linux Runtime"
+url="https://fex-emu.com"
+arch="aarch64"
+license="MIT"
+depends="steam-runtime-arm64"
+makedepends=""
+# options="textrels" (abuild skips the scanelf textrel check when the list
+# carries the literal entry): the GuestThunks_32 libraries carry text
+# relocations by upstream FEX thunk design (libEGL-guest.so and friends, run
+# through FEX, never loaded by the system loader), and the base "options"
+# above cannot express both senses in one word.
+options="!check !strip !tracedeps textrels"
+
+builddir="$srcdir/FEX-FEX-$pkgver"
+
+unpack() {
+	mkdir -p "$srcdir"
+	tar -xf "$srcdir/FEX-$pkgver.tar.gz" -C "$srcdir"
+	local archive
+	for archive in "$srcdir"/sub-*.tar.gz; do
+		[ -e "$archive" ] || continue
+		tar -xf "$archive" -C "$srcdir"
+	done
+	mkdir -p "$srcdir/steamrt4-root"
+	tar -xf "$srcdir/steamrt4-sdk-sysroot.tar.gz" -C "$srcdir/steamrt4-root"
+}
+
+prepare() {
+	default_prepare
+	local rel dir file
+	[ -f "$startdir/submodules.map" ] || die "submodules.map is missing; run apkrepo.py resolve"
+	while read -r rel dir file; do
+		[ -n "$rel" ] || continue
+		[ -d "$srcdir/$dir" ] || die "submodule archive $file was not extracted"
+		rm -rf "$builddir/$rel"
+		mkdir -p "$(dirname "$builddir/$rel")"
+		mv "$srcdir/$dir" "$builddir/$rel"
+	done < "$startdir/submodules.map"
+}
+
+build() {
+	local root="$srcdir/steamrt4-root"
+	[ -f "$root/etc/apt/sources.list" ] || die "the SteamRT4 SDK sysroot was not extracted"
+	command -v sudo >/dev/null || die "sudo is needed to enter the SteamRT4 SDK sysroot"
+	cp /etc/resolv.conf "$root/etc/resolv.conf"
+	# The sysroot tarball ships no /dev content; apt opens /dev/null (the CI
+	# build failed with "Could not open file /dev/null").
+	sudo mkdir -p "$root/dev" "$root/tmp"
+	# The sysroot's /tmp is not writable for apt's unprivileged _apt user, and
+	# apt-get update only warns on that: the install then used a stale index.
+	sudo chmod 1777 "$root/tmp"
+	local node name minor
+	for node in null:3 zero:5 urandom:9; do
+		name=${node%:*}
+		minor=${node#*:}
+		[ -c "$root/dev/$name" ] || sudo mknod -m 666 "$root/dev/$name" c 1 "$minor"
+	done
+	rm -rf "$root/fex"
+	mkdir -p "$root/fex"
+	cp -a "$builddir" "$root/fex/src"
+	# Upstream SteamRT4 CI: install the toolchain pieces the SDK image does not
+	# ship, then configure and build exactly as .gitlab-ci.yml does. The sysroot's
+	# cc is GCC (Debian's default) and FEX refuses GCC, so the CI job's CC/CXX
+	# variables select clang here; env -i drops anything inherited.
+	sudo chroot "$root" env -i \
+		HOME=/root \
+		PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+		CC=clang CXX=clang++ \
+		DEBIAN_FRONTEND=noninteractive \
+		FEX_VERSION="FEX-$pkgver" FEX_COMMIT="$_fecommit" \
+		/bin/bash -c 'set -eu
+		cd /fex/src
+		apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=5 update
+		apt-get -o Acquire::Retries=5 install -y --no-install-recommends clang lld clang-tools libclang-dev llvm-dev \
+			libstdc++-14-dev-i386-cross libgcc-14-dev-i386-cross \
+			libstdc++-14-dev-amd64-cross libgcc-14-dev-amd64-cross
+		cmake -S /fex/src -B /fex/build -G Ninja \
+			-DCMAKE_BUILD_TYPE=Release \
+			-DBUILD_STEAM_SUPPORT=True \
+			-DENABLE_LTO=True \
+			-DENABLE_ASSERTIONS=False \
+			-DBUILD_THUNKS=True \
+			-DBUILD_FEXCONFIG=False \
+			-DBUILD_TESTING=False \
+			-DENABLE_CLANG_THUNKS=True \
+			-DUSE_LINKER=lld \
+			-DCMAKE_INSTALL_PREFIX=/usr \
+			-DTUNE_ARCH=armv8.2-a \
+			-DTUNE_CPU=none \
+			-DRANGES_NATIVE=OFF \
+			-DOVERRIDE_VERSION="$FEX_VERSION" \
+			-DOVERRIDE_HASH="$FEX_COMMIT"
+		cmake --build /fex/build
+		DESTDIR=/fex/install cmake --build /fex/build -t install'
+	rm -rf "$builddir/depot"
+	sudo cp -a "$root/fex/install" "$builddir/depot"
+	sudo chown -R "$(id -u):$(id -g)" "$builddir/depot"
+	# abuild's cleanup runs as the builder and cannot remove the root-owned
+	# chroot tree; drop it here (proved: abuild-rm leaves steamrt4-root and
+	# the next abuild steps fail after the package was built).
+	sudo rm -rf "$root"
+}
+
+package() {
+	local tool="$pkgdir/usr/share/steam/compatibilitytools.d/fex-emu"
+	[ -x "$builddir/depot/FEXCompatTool" ] || die "the FEX depot has no FEXCompatTool"
+	[ -f "$builddir/depot/emulator.json" ] || die "the FEX depot has no emulator.json"
+	[ -x "$builddir/depot/usr/bin/FEX" ] || die "the FEX depot has no usr/bin/FEX"
+	install -d "$tool" "$pkgdir/usr/share/licenses/fex-emu"
+	cp -a "$builddir/depot/." "$tool/"
+	install -m644 "$builddir/LICENSE" "$pkgdir/usr/share/licenses/fex-emu/LICENSE"
+}
