@@ -163,7 +163,9 @@ def make_apk(fields, signed=True, depend=()):
     data = tar_bytes({"./usr/bin/tool": b"payload"})
     control_member = gzip_member(control)
     data_member = gzip_member(data)
-    signature = gzip_member(tar_bytes({".SIGN.RSA.astraloid.rsa.pub": b"signature"}))
+    signature = gzip_member(
+        tar_bytes({".SIGN.RSA.linux-android.rsa.pub": b"signature"})
+    )
     body = control_member + data_member
     if signed:
         body = signature + body
@@ -467,8 +469,8 @@ class IndexTest(unittest.TestCase):
             zeta, _ = make_apk(zeta_fields)
             (apk_dir / "alpha-1.0-r0.apk").write_bytes(alpha)
             (apk_dir / "zeta-2.0-r0.apk").write_bytes(zeta)
-            privkey = Path(tmp) / "astraloid.rsa"
-            pubkey = Path(tmp) / "astraloid.rsa.pub"
+            privkey = Path(tmp) / "linux-android.rsa"
+            pubkey = Path(tmp) / "linux-android.rsa.pub"
             privkey.write_text("private fixture\n")
             pubkey.write_text("public fixture\n")
             signer = Path(tmp) / "abuild-sign"
@@ -815,7 +817,7 @@ class RecipeTest(unittest.TestCase):
             "apkrepo.py index",
             "apk verify",
             "APKINDEX.tar.gz",
-            "astraloid.rsa.pub",
+            "linux-android.rsa.pub",
             "site/apk/aarch64",
             "refusing to build an unsigned repository",
         ):
@@ -899,7 +901,7 @@ class WorkflowTest(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(result.returncode, status, result.stderr)
-                key = Path(tmp) / "apk-keys" / "astraloid.rsa"
+                key = Path(tmp) / "apk-keys" / "linux-android.rsa"
                 self.assertEqual(key.is_file(), publish == "false")
 
     def test_pages_deployment_uses_the_apk_url(self):
@@ -1045,7 +1047,7 @@ PKGINFO = "".join(f"{key} = {value}\n" for key, value in ALPHA_FIELDS.items())
 
 
 def signed_apk(control):
-    signature = gzip_member(tar_bytes({".SIGN.RSA.astraloid.rsa.pub": b"s"}))
+    signature = gzip_member(tar_bytes({".SIGN.RSA.linux-android.rsa.pub": b"s"}))
     return signature + gzip_member(control) + gzip_member(tar_bytes({"./x": b"x"}))
 
 

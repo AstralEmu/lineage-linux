@@ -3,4 +3,4 @@
 # xattr handler, so every inode of the volume takes one label, as vfat and
 # exfat do; btrfs instead mounts with context=u:object_r:sdcard_posix:s0 and
 # needs nothing here.
-genfscon ntfs3 / u:object_r:astraloid_ntfs3:s0
+genfscon ntfs3 / u:object_r:filesystems_ntfs3:s0
