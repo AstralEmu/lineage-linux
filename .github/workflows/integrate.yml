@@ -49,6 +49,11 @@ on:
         required: false
         type: string
         default: ''
+      apps:
+        description: JSON array of the apps the apps module preinstalls (modules/apps/README.md)
+        required: false
+        type: string
+        default: ''
       manifest_url:
         description: Manifest repository for repo init
         required: false
@@ -91,6 +96,7 @@ jobs:
       LINUX_ANDROID_MODULE: ${{ inputs.module }}
       LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
       LINUX_ANDROID_OPTIONS: ${{ inputs.module_options }}
+      LINUX_ANDROID_APPS: ${{ inputs.apps }}
       LINUX_ANDROID_DEVICE: ${{ inputs.device }}
       LINUX_ANDROID_BRANCH: ${{ inputs.branch }}
       LINUX_ANDROID_VARIANT: ${{ inputs.variant }}
@@ -138,6 +144,8 @@ jobs:
               exit 1
           fi
       - name: Add the Linux Android stack to the tree
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 .linux-android-stack/tools/use_linux_android.py \
