@@ -23,7 +23,7 @@ built from --image; the tree and the stack are mounted at /tree and /stack, and
 the host's repo script is mounted into the container for the sync.
 
   use_linux_android.py --tree DIR --stack DIR [--module NAME] [--sources "A B C"]
-      [--option KEY=VALUE] [--engine host|podman|docker] [--image IMAGE]
+      [--option KEY=VALUE] [--apps JSON] [--engine host|podman|docker] [--image IMAGE]
       [--no-sync] [--no-verify]
 """
 
@@ -140,6 +140,9 @@ class Runner:
             user = ["--userns=keep-id"]
         else:
             user = ["--user", f"{os.getuid()}:{os.getgid()}"]
+        # Forwarded by name only: the value never appears on a command line.
+        if os.environ.get("GITHUB_TOKEN"):
+            user += ["-e", "GITHUB_TOKEN"]
         mounts = [
             "-v",
             f"{self.tree}:/tree",
@@ -212,6 +215,7 @@ def run(
     verify=True,
     python=None,
     options=None,
+    apps="",
     out=print,
 ):
     tree = Path(tree).resolve()
@@ -252,6 +256,7 @@ def run(
             "restore",
             "--tree",
             str(tree),
+            "--any-revision",
         ]
         for name in with_patches:
             restore_args += ["--source", name]
@@ -276,6 +281,7 @@ def run(
             str(tree),
             *choose,
             *option_args,
+            *(["--apps", apps] if apps else []),
         ]
     )
     if verify:
@@ -323,6 +329,9 @@ def main(argv=None):
         help="value for one option of the module (repeatable)",
     )
     parser.add_argument(
+        "--apps", default=os.environ.get("LINUX_ANDROID_APPS", "").strip()
+    )
+    parser.add_argument(
         "--engine", default=os.environ.get("LINUX_ANDROID_ENGINE", "host")
     )
     parser.add_argument(
@@ -348,6 +357,7 @@ def main(argv=None):
             sync=not args.no_sync,
             verify=not args.no_verify,
             options=option_values(pairs),
+            apps=args.apps,
         )
     except StackError as error:
         print(f"error: {error}", file=sys.stderr)

@@ -348,16 +348,42 @@ class Forgejo:
 
     def list(self, show_done=False):
         state = "all" if show_done else "open"
-        return [self._view(i) for i in self.call(
-            "GET", self.base + "/issues?state=%s&type=issues&limit=50" % state) or []]
+        out, seen, page = [], set(), 1
+        # The server caps /issues at 50 per page, so an unpaginated list showed
+        # 50 of ~350 open tickets: a worker picking from it worked on 14 % of
+        # the board. Walk every page, dedupe by id, and stop when a page brings
+        # nothing new (a deployment that ignores `page` would otherwise spin).
+        while page <= 200:
+            chunk = self.call("GET", self.base + "/issues?state=%s&type=issues&limit=50&page=%d"
+                              % (state, page)) or []
+            fresh = [i for i in chunk if i.get("number") not in seen]
+            if not fresh:
+                break
+            seen.update(i.get("number") for i in fresh)
+            out += [self._view(i) for i in fresh]
+            if len(chunk) < 50:
+                break
+            page += 1
+        return out
 
     def read(self, tid):
         i = self.call("GET", "%s/issues/%s" % (self.base, tid))
-        notes, page = [], 1
-        while True:
-            chunk = self.call("GET", "%s/issues/%s/comments?limit=50&page=%d" % (self.base, tid, page)) or []
-            notes += [c.get("body") or "" for c in chunk]
-            if len(chunk) < 50:
+        notes, seen, page, step = [], set(), 1, 50
+        # Not every Forgejo deployment honours the page parameter: asking for
+        # page=2 can answer the first page again, and the old unbounded walk
+        # then spun forever on any issue with >= step comments. Stop as soon as
+        # a page brings no new comment id, and bound the walk at 200 pages
+        # (10 000 comments, far above any board ticket) so a server that keeps
+        # inventing ids can never hang the CLI again.
+        while page <= 200:
+            chunk = self.call("GET", "%s/issues/%s/comments?limit=%d&page=%d"
+                              % (self.base, tid, step, page)) or []
+            fresh = [c for c in chunk if c.get("id") not in seen]
+            if not fresh:
+                break
+            seen.update(c.get("id") for c in fresh)
+            notes += [c.get("body") or "" for c in fresh]
+            if len(chunk) < step:
                 break
             page += 1
         v = self._view(i)

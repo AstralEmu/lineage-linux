@@ -93,11 +93,11 @@ def validate(contract, root, where):
         if plain and "patches" in entry:
             raise ModuleError(f"{where}: a module without sources declares no patches")
         required = set(REQUIRED) - ({"patches"} if plain else set())
-        tolerated = {"options"} if plain else set()
+        tolerated = {"options", "generator"} if plain else set()
         if set(entry) - required - tolerated or required - set(entry):
             raise ModuleError(
                 f"{where}: a module must declare exactly {', '.join(sorted(required))}"
-                + (" (and at most options)" if plain else "")
+                + (" (and at most options, generator)" if plain else "")
             )
         name = entry["name"]
         if not isinstance(name, str) or not NAME.match(name):
@@ -206,6 +206,12 @@ def validate(contract, root, where):
         }
         if options is not None:
             modules[name]["options"] = options
+        if "generator" in entry:
+            if entry["generator"] != "apps" or "abi" not in (options or {}):
+                raise ModuleError(
+                    f"{here}: the only generator is apps, with an abi option"
+                )
+            modules[name]["generator"] = entry["generator"]
     return modules
 
 
