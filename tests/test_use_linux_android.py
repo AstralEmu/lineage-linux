@@ -429,7 +429,8 @@ class IntegrateTest(Fixture):
             self.assertIn("myimage", calls[0])
             self.assertIn(f"{self.tree.resolve()}:/tree", calls[0])
             self.assertIn(
-                "/stack/tools/patchset.py restore --tree /tree --source App", calls[0]
+                "/stack/tools/patchset.py restore --tree /tree --any-revision --source App",
+                calls[0],
             )
             self.assertIn("/stack/tools/local_manifest.py", calls[1])
             self.assertIn(

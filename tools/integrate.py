@@ -160,14 +160,20 @@ def source_modules(tree, contract, names):
 def installed(modules):
     """The PRODUCT_PACKAGES entry and the installed paths of every app and daemon:
     an android_app, or a cc_binary that declares an init service (init_rc). A binary
-    without one, such as a tool of a dependency source, is not part of the product."""
-    packages, paths = [], []
+    without one, such as a tool of a dependency source, is not part of the product.
+    A cc_binary with an init service that is not system_ext is an upstream platform
+    daemon (vold, snapuserd): the ROM already builds it from the same source the
+    patches change, so a source with only platform daemons needs no product
+    fragment, and the module carries its change as patches."""
+    packages, paths, candidates = [], [], False
     for module in modules:
         kind, name, props = module["kind"], module["name"], module["props"]
         if kind != "android_app" and not (kind == "cc_binary" and "init_rc" in props):
             continue
-        packages.append(name)
+        candidates = True
         if props.get("system_ext_specific") != "true":
+            if kind == "cc_binary":
+                continue
             raise IntegrationError(
                 f"{name}: a {kind} of the Linux stack installs into system_ext: "
                 "system_ext_specific: true is missing"
@@ -180,10 +186,11 @@ def installed(modules):
             paths.append(f"system_ext/priv-app/{name}/{name}.apk")
         else:
             paths.append(f"system_ext/bin/{name}")
+        packages.append(name)
         init_rc = props.get("init_rc", "")
         for rc in re.findall(r'"?([A-Za-z0-9_.-]+\.rc)"?', init_rc):
             paths.append(f"system_ext/etc/init/{rc}")
-    if not packages:
+    if not candidates:
         raise IntegrationError("the sources declare no app or daemon to install")
     return sorted(set(packages)), paths
 
@@ -388,6 +395,30 @@ def product_inherit_text(current, module=modules.DEFAULT):
     return current + ("" if current.endswith("\n") else "\n") + "\n" + block
 
 
+def overlay_files(tree, selection):
+    """The module's sepolicy: every file under modules/<name>/overlay/sepolicy/ is
+    installed as vendor/extra/<name>/sepolicy/... and the directory is exported to
+    the build with one SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS line. The kernel fragment
+    and the board file are placed by the other wiring; a module without its own
+    sepolicy writes nothing."""
+    directory = selection.directory
+    if directory is None or not (directory / "overlay" / "sepolicy").is_dir():
+        return []
+    module = directory / "overlay" / "sepolicy"
+    target = tree / EXTRA / selection.module / "sepolicy"
+    for path in sorted(module.iterdir()):
+        if path.is_dir():
+            raise IntegrationError(
+                f"{path}: a sepolicy subdirectory is not installed: put the policy "
+                "files in overlay/sepolicy/"
+            )
+        ensure(
+            target / path.relative_to(module),
+            path.read_text(encoding="utf-8"),
+        )
+    return [f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"]
+
+
 def ensure(path, text):
     """Write text when the file differs; return True when it was written."""
     try:
@@ -415,13 +446,15 @@ def already_applied(dest, patch):
 
 
 class Selection:
-    """One command's sources, patch directories, module and kernel fragment."""
+    """One command's sources, patch directories, module, kernel fragment and
+    the module's own directory (None for a contract without modules)."""
 
-    def __init__(self, module, names, patches, fragment):
+    def __init__(self, module, names, patches, fragment, directory=None):
         self.module = module
         self.names = names
         self.patches = patches
         self.fragment = fragment
+        self.directory = directory
 
 
 def select(contract_path, module_name, sources, patches_arg):
@@ -441,6 +474,7 @@ def select(contract_path, module_name, sources, patches_arg):
             list(module["sources"]),
             patches,
             modules.kernel_fragment(module),
+            module["patches"].parent,
         )
     if not declared:
         patches = [Path(patches_arg)] if patches_arg else [PATCHES]
@@ -499,24 +533,29 @@ def install(tree, contract, selection, device=None):
     apply_patches(tree, contract, selection.patches, names)
     paths = paths_of(selection.module)
     ensure(tree / paths["manifest"], manifest_text(contract, names))
-    ensure(tree / paths["product"], product_text(packages))
-    inherit = tree / EXTRA / "product.mk"
-    current = inherit.read_text(encoding="utf-8") if inherit.exists() else ""
-    if paths["inherit"] not in current:
-        ensure(
-            inherit,
-            current
-            + ("" if not current or current.endswith("\n") else "\n")
-            + paths["inherit"]
-            + "\n",
-        )
-    included, product_makefiles = product_inherit_state(tree, device)
     wired = []
-    if not included:
-        for path in product_makefiles:
-            text = path.read_text(encoding="utf-8")
-            ensure(path, product_inherit_text(text, selection.module))
-            wired.append(path.relative_to(tree).as_posix())
+    if packages:
+        ensure(tree / paths["product"], product_text(packages))
+        inherit = tree / EXTRA / "product.mk"
+        current = inherit.read_text(encoding="utf-8") if inherit.exists() else ""
+        if paths["inherit"] not in current:
+            ensure(
+                inherit,
+                current
+                + ("" if not current or current.endswith("\n") else "\n")
+                + paths["inherit"]
+                + "\n",
+            )
+        included, product_makefiles = product_inherit_state(tree, device)
+        if not included:
+            for path in product_makefiles:
+                ensure(
+                    path,
+                    product_inherit_text(
+                        path.read_text(encoding="utf-8"), selection.module
+                    ),
+                )
+                wired.append(path.relative_to(tree).as_posix())
     lines = []
     if selection.fragment is not None and selection.fragment.exists():
         _, configs = kernel_configs(tree, contract)
@@ -525,9 +564,19 @@ def install(tree, contract, selection, device=None):
         ensure(tree / directory / name, selection.fragment.read_text(encoding="utf-8"))
         lines.append(f"TARGET_KERNEL_CONFIG += {name}")
         lines.append(f"# {name} is copied to {directory} before the build.")
-    lines.append(
-        f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {daemon_sepolicy(tree, contract, names, found)}"
-    )
+    daemons = [
+        m
+        for name in names
+        for m in found[name]
+        if m["kind"] == "cc_binary"
+        and "init_rc" in m["props"]
+        and m["props"].get("system_ext_specific") == "true"
+    ]
+    if daemons:
+        lines.append(
+            f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {daemon_sepolicy(tree, contract, names, found)}"
+        )
+    lines.extend(overlay_files(tree, selection))
     board = tree / BOARD
     ensure(
         board,
@@ -559,39 +608,40 @@ def verify(tree, contract, selection, device=None):
             )
     except OSError:
         problems.append(f"{paths['manifest']}: missing")
-    try:
-        if (tree / paths["product"]).read_text(encoding="utf-8") != product_text(
-            packages
-        ):
-            problems.append(
-                f"{paths['product']}: does not match the modules of the Android.bp files "
-                f"({', '.join(packages)}), re-run apply"
-            )
-    except OSError:
-        problems.append(f"{paths['product']}: missing")
-    try:
-        if paths["inherit"] not in (tree / EXTRA / "product.mk").read_text(
-            encoding="utf-8"
-        ):
-            problems.append(
-                f"{EXTRA / 'product.mk'}: does not inherit {paths['product']}"
-            )
-    except OSError:
-        problems.append(f"{EXTRA / 'product.mk'}: missing")
-    try:
-        included, product_makefiles = product_inherit_state(tree, device)
-    except IntegrationError as error:
-        problems.append(str(error))
-    else:
-        if not included:
-            names_of = ", ".join(
-                path.relative_to(tree).as_posix() for path in product_makefiles
-            )
-            problems.append(
-                f"no makefile the product build reads includes {PRODUCT_INCLUDE} "
-                f"(vendor/*/config or {names_of}): re-run apply to add "
-                f"'{INHERIT_PRODUCT}' to the device product makefile"
-            )
+    if packages:
+        try:
+            if (tree / paths["product"]).read_text(encoding="utf-8") != product_text(
+                packages
+            ):
+                problems.append(
+                    f"{paths['product']}: does not match the modules of the Android.bp "
+                    f"files ({', '.join(packages)}), re-run apply"
+                )
+        except OSError:
+            problems.append(f"{paths['product']}: missing")
+        try:
+            if paths["inherit"] not in (tree / EXTRA / "product.mk").read_text(
+                encoding="utf-8"
+            ):
+                problems.append(
+                    f"{EXTRA / 'product.mk'}: does not inherit {paths['product']}"
+                )
+        except OSError:
+            problems.append(f"{EXTRA / 'product.mk'}: missing")
+        try:
+            included, product_makefiles = product_inherit_state(tree, device)
+        except IntegrationError as error:
+            problems.append(str(error))
+        else:
+            if not included:
+                names_of = ", ".join(
+                    path.relative_to(tree).as_posix() for path in product_makefiles
+                )
+                problems.append(
+                    f"no makefile the product build reads includes {PRODUCT_INCLUDE} "
+                    f"(vendor/*/config or {names_of}): re-run apply to add "
+                    f"'{INHERIT_PRODUCT}' to the device product makefile"
+                )
     try:
         board = (tree / BOARD).read_text(encoding="utf-8")
     except OSError:
@@ -614,12 +664,47 @@ def verify(tree, contract, selection, device=None):
             problems.append(
                 f"{BOARD}: does not append {fragment.name} to TARGET_KERNEL_CONFIG"
             )
-    try:
-        policy = daemon_sepolicy(tree, contract, names, found)
-        if f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {policy}" not in board:
-            problems.append(f"{BOARD}: does not export {policy}")
-    except IntegrationError as error:
-        problems.append(str(error))
+    daemons = [
+        m
+        for name in names
+        for m in found[name]
+        if m["kind"] == "cc_binary"
+        and "init_rc" in m["props"]
+        and m["props"].get("system_ext_specific") == "true"
+    ]
+    if daemons:
+        try:
+            policy = daemon_sepolicy(tree, contract, names, found)
+            if f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {policy}" not in board:
+                problems.append(f"{BOARD}: does not export {policy}")
+        except IntegrationError as error:
+            problems.append(str(error))
+    if selection.directory is not None:
+        module_sep = selection.directory / "overlay" / "sepolicy"
+        if module_sep.is_dir():
+            copy_dir = tree / EXTRA / selection.module / "sepolicy"
+            for path in sorted(module_sep.iterdir()):
+                if path.is_dir():
+                    problems.append(
+                        f"{path.name}: a sepolicy subdirectory of module "
+                        f"{selection.module} is not installed"
+                    )
+                    continue
+                copy = copy_dir / path.name
+                try:
+                    if copy.read_text(encoding="utf-8") != path.read_text(
+                        encoding="utf-8"
+                    ):
+                        problems.append(
+                            f"{copy.relative_to(tree)}: not the sepolicy file of this module"
+                        )
+                except OSError:
+                    problems.append(f"{copy.relative_to(tree)}: missing")
+            line = f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"
+            if line not in board:
+                problems.append(
+                    f"{BOARD}: does not export {EXTRA}/{selection.module}/sepolicy"
+                )
     sets, _ = patchset.load_dirs(contract, selection.patches)
     for name in names:
         dest = tree / contract[name]["path"]
@@ -668,7 +753,9 @@ def check_output(tree, product_out, contract, selection):
             text = merged.read_text(encoding="utf-8")
         except OSError:
             return problems + [f"{merged}: no kernel configuration in the build"]
-        for option in kernel_config.REQUIRED:
+        for option in kernel_config.settings(
+            selection.fragment.read_text(encoding="utf-8")
+        ):
             if f"{option}=y" not in text:
                 problems.append(f"{merged}: {option} is not built in")
     return problems

@@ -20,6 +20,11 @@
       "url": "https://github.com/LineageOS/android_external_zstd",
       "commit": "1bfdf8aef6bdec0e817c1f75aeaf382db22de668",
       "path": "external/zstd"
+    },
+    "vold": {
+      "url": "https://github.com/LineageOS/android_system_vold",
+      "commit": "98ced3cebfbd68ac216f0ed2a13e450fe237363c",
+      "path": "system/vold"
     }
   },
   "modules": [
@@ -37,6 +42,21 @@
         "modules/linux/manifest.xml",
         "modules/linux/overlay/BoardConfigExtra.mk",
         "modules/linux/overlay/kernel/container.config"
+      ]
+    },
+    {
+      "name": "filesystems",
+      "description": "Removable-volume filesystems: the btrfs and NTFS3 kernel fragment and the vold mounts with the ntfs3 sepolicy type",
+      "sources": [
+        "vold"
+      ],
+      "patches": "modules/filesystems/patches",
+      "files": [
+        "modules/filesystems/README.md",
+        "modules/filesystems/manifest.xml",
+        "modules/filesystems/overlay/kernel/filesystems.config",
+        "modules/filesystems/overlay/sepolicy/astraloid_filesystems.te",
+        "modules/filesystems/overlay/sepolicy/genfs_contexts"
       ]
     }
   ],
