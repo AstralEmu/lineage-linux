@@ -107,21 +107,27 @@ def selection(stack, module, sources):
     except modules.ModuleError as error:
         raise StackError(str(error)) from error
     if sources and sources.strip():
-        return source_names(sources), chosen["patches"]
-    return list(chosen["sources"]), chosen["patches"]
+        if not chosen["sources"]:
+            raise StackError(f"module {module} declares no sources: drop --sources")
+        return source_names(sources), chosen.get("patches")
+    return list(chosen["sources"]), chosen.get("patches")
 
 
 class Runner:
     """Runs one tool either on the host or inside a podman/docker container."""
 
-    def __init__(self, engine, image, tree, stack):
+    def __init__(self, engine, image, tree, stack, assets=()):
         self.engine = engine
         self.image = image
         self.tree = tree.resolve()
         self.stack = stack.resolve()
+        # The files and directories of the caller's options, outside both.
+        self.assets = [Path(asset).resolve() for asset in assets]
 
     def translate(self, token):
-        """Map a host path of the tree or the stack to its container path."""
+        """Map a host path of the tree, the stack or an asset to its container path."""
+        if token in [str(asset) for asset in self.assets]:
+            return f"/assets/{[str(asset) for asset in self.assets].index(token)}"
         if token == str(self.tree) or token.startswith(f"{self.tree}{os.sep}"):
             return "/tree" + token[len(str(self.tree)) :]
         if token == str(self.stack) or token.startswith(f"{self.stack}{os.sep}"):
@@ -142,6 +148,8 @@ class Runner:
             "-v",
             f"{self.stack}:/stack:ro",
         ]
+        for index, asset in enumerate(self.assets):
+            mounts += ["-v", f"{asset}:/assets/{index}:ro"]
         if needs_repo:
             repo = shutil.which("repo")
             if not repo:
@@ -184,6 +192,14 @@ class Runner:
             raise StackError(f"{shown}: exit {done.returncode}")
 
 
+def asset_path(text):
+    """The absolute path of a caller's asset option, which must exist."""
+    path = Path(text).resolve()
+    if not path.exists():
+        raise StackError(f"{text}: no such file or directory")
+    return str(path)
+
+
 def stack_dir(stack):
     """Validate the lineage-linux checkout that holds the tools."""
     stack = Path(stack).resolve()
@@ -208,6 +224,9 @@ def run(
     verify=True,
     python=None,
     out=print,
+    bootanimation="",
+    recovery_images="",
+    recovery_colors="",
 ):
     tree = Path(tree).resolve()
     stack = stack_dir(stack)
@@ -219,14 +238,27 @@ def run(
     names, patches = selection(stack, module, sources or "")
     paths = contract_paths(stack, names)
     py = python or sys.executable
-    runner = Runner(engine, image, tree, stack)
-    source_args = []
-    for name in names:
-        source_args += ["--source", name]
-    if patches is not None:
+    bootanimation = asset_path(bootanimation) if bootanimation else ""
+    recovery_images = asset_path(recovery_images) if recovery_images else ""
+    assets = [path for path in (bootanimation, recovery_images) if path]
+    runner = Runner(engine, image, tree, stack, assets)
+    if patches is not None or not names:
+        # A module of the contract is named to the tools; an asset module has
+        # no source either, so the module name is the only selection.
         choose = ["--module", module]
+        source_args = []
     else:
+        source_args = []
+        for name in names:
+            source_args += ["--source", name]
         choose = source_args
+    options = []
+    if bootanimation:
+        options += ["--bootanimation", bootanimation]
+    if recovery_images:
+        options += ["--recovery-images", recovery_images]
+    if recovery_colors:
+        options += ["--recovery-colors", recovery_colors]
 
     present = all(
         (tree / path).exists() and (tree / path / ".git").exists() for path in paths
@@ -247,23 +279,34 @@ def run(
             restore_args += ["--source", name]
         runner.run(restore_args)
 
+    if names:
+        runner.run(
+            [
+                py,
+                str(stack / "tools/local_manifest.py"),
+                *choose,
+                "--output",
+                str(tree / f".repo/local_manifests/{module}.xml"),
+            ]
+        )
+        if sync:
+            runner.run(["repo", *SYNC_ARGS, *paths], cwd=tree, needs_repo=True)
     runner.run(
-        [
-            py,
-            str(stack / "tools/local_manifest.py"),
-            *choose,
-            "--output",
-            str(tree / f".repo/local_manifests/{module}.xml"),
-        ]
+        [py, str(stack / "tools/integrate.py"), "apply", str(tree), *choose, *options]
     )
-    if sync:
-        runner.run(["repo", *SYNC_ARGS, *paths], cwd=tree, needs_repo=True)
-    runner.run([py, str(stack / "tools/integrate.py"), "apply", str(tree), *choose])
     if verify:
         runner.run(
-            [py, str(stack / "tools/integrate.py"), "verify", str(tree), *choose]
+            [
+                py,
+                str(stack / "tools/integrate.py"),
+                "verify",
+                str(tree),
+                *choose,
+                *options,
+            ]
         )
-    out(f"use_linux_android: {tree}: {module}: {', '.join(names)}")
+    listed = f": {', '.join(names)}" if names else ""
+    out(f"use_linux_android: {tree}: {module}{listed}")
 
 
 def main(argv=None):
@@ -282,6 +325,19 @@ def main(argv=None):
     parser.add_argument(
         "--image", default=os.environ.get("LINUX_ANDROID_IMAGE", DEFAULT_IMAGE)
     )
+    parser.add_argument(
+        "--bootanimation", default=os.environ.get("LINUX_ANDROID_BOOTANIMATION", "")
+    )
+    parser.add_argument(
+        "--recovery-images",
+        default=os.environ.get("LINUX_ANDROID_RECOVERY_IMAGES", ""),
+        dest="recovery_images",
+    )
+    parser.add_argument(
+        "--recovery-colors",
+        default=os.environ.get("LINUX_ANDROID_RECOVERY_COLORS", ""),
+        dest="recovery_colors",
+    )
     parser.add_argument("--no-sync", action="store_true")
     parser.add_argument("--no-verify", action="store_true")
     args = parser.parse_args(argv)
@@ -298,6 +354,9 @@ def main(argv=None):
             image=args.image,
             sync=not args.no_sync,
             verify=not args.no_verify,
+            bootanimation=args.bootanimation,
+            recovery_images=args.recovery_images,
+            recovery_colors=args.recovery_colors,
         )
     except StackError as error:
         print(f"error: {error}", file=sys.stderr)

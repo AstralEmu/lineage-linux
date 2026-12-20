@@ -465,6 +465,9 @@ class ShareTest(unittest.TestCase):
                 "local_path",
                 "repository",
                 "ref",
+                "bootanimation",
+                "recovery-images",
+                "recovery-colors",
             },
         )
         for name in listed:
@@ -497,3 +500,19 @@ class ShareTest(unittest.TestCase):
             module_block,
         )
         self.assertIn("tools/local_manifest.py", self.readme)
+
+    def test_the_branding_options_reach_the_tools(self):
+        for name in ("bootanimation", "recovery-images", "recovery-colors"):
+            self.assertIn(f"\n  {name}:\n", self.action)
+            self.assertIn(f"\n      {name}:\n", self.integrate)
+            self.assertIn(f"`{name}`", self.readme)
+        for name in ("BOOTANIMATION", "RECOVERY_IMAGES", "RECOVERY_COLORS"):
+            self.assertIn("LINUX_ANDROID_" + name, self.action)
+            self.assertIn("LINUX_ANDROID_" + name, self.integrate)
+        for name, option in (
+            ("BOOTANIMATION", "--bootanimation"),
+            ("RECOVERY_IMAGES", "--recovery-images"),
+            ("RECOVERY_COLORS", "--recovery-colors"),
+        ):
+            self.assertIn(f'{option} "$LINUX_ANDROID_{name}"', self.integrate)
+        self.assertIn("An asset module (empty `sources`)", self.readme)
