@@ -410,10 +410,6 @@ def patch_files(patch):
     return names
 
 
-def already_applied(dest, patch):
-    return patchset.git("apply", "-R", "--check", str(patch), cwd=str(dest))[0] == 0
-
-
 class Selection:
     """One command's sources, patch directories, module and kernel fragment."""
 
@@ -478,12 +474,12 @@ def apply_patches(tree, contract, patch_dirs, names):
             Path(tree) / contract[name]["path"], name, contract[name], False
         )
         files = sets[name]
-        applied = [patch for patch in files if already_applied(dest, patch)]
-        if len(applied) == len(files):
+        state, applied = patchset.set_state(dest, files)
+        if state == "applied":
             continue
-        if applied:
+        if state != "off":
             raise IntegrationError(
-                f"{name}: {len(applied)} of {len(files)} patches applied in {dest}: restore first"
+                f"{name}: {applied} of {len(files)} patches applied in {dest}: restore first"
             )
         patchset.require_clean(dest, "apply")
         patchset.apply_set(dest, files)
@@ -632,9 +628,16 @@ def verify(tree, contract, selection, device=None):
             problems.append(
                 f"{name}: {dest} is at {head}, not at the pin {contract[name]['commit']}"
             )
-        for patch in sets.get(name, []):
-            if not already_applied(dest, patch):
-                problems.append(f"{name}: {patch.name} is not applied")
+        files = sets.get(name, [])
+        if files:
+            state, applied = patchset.set_state(dest, files)
+            if state == "off":
+                for patch in files:
+                    problems.append(f"{name}: {patch.name} is not applied")
+            elif state != "applied":
+                problems.append(
+                    f"{name}: {applied} of {len(files)} patches applied: restore and apply"
+                )
         touched = set()
         for patch in sets.get(name, []):
             touched.update(patch_files(patch))
