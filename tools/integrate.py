@@ -581,14 +581,15 @@ def options_text(module, values):
 
 def conf_values(module, conf):
     """{key: value} of an options.conf, refused when a key is unknown to the
-    module or carries no value."""
+    module or carries no '='; an empty value is legal: the caller sets no
+    value, the module applies nothing for it."""
     values = {}
     for line in conf.read_text(encoding="utf-8").splitlines():
         if line.startswith("#") or not line.strip():
             continue
-        key, _, value = line.partition("=")
-        if not value:
-            raise IntegrationError(f"{conf}: {key}: the option carries no value")
+        key, sep, value = line.partition("=")
+        if not sep:
+            raise IntegrationError(f"{conf}: {line}: the option carries no value")
         if key not in module["options"]:
             raise IntegrationError(
                 f"{conf}: no option named {key}"

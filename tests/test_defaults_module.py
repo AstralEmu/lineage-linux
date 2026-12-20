@@ -188,9 +188,9 @@ class RegistryTest(PlainRepo):
             ),
             (
                 lambda c: c["modules"][0]["options"]["alpha"].__setitem__(
-                    "default", ""
+                    "default", None
                 ),
-                "default must be a non-empty",
+                "default must be a single-line string",
             ),
             (
                 lambda c: c["modules"][0]["options"]["alpha"].__setitem__(
@@ -344,6 +344,13 @@ class InstallPlainTest(PlainRepo):
         code, _, err = self.call_integrate(
             "verify", str(self.tree), "--module", "plain"
         )
+        # an empty value is legal: the caller set no value, the module
+        # applies nothing for the option and records no step
+        self.assertEqual((code, err), (0, ""), err)
+        conf.write_text("# a comment\n\nalpha\nbeta=2\n", encoding="utf-8")
+        code, _, err = self.call_integrate(
+            "verify", str(self.tree), "--module", "plain"
+        )
         self.assertEqual(code, 1)
         self.assertIn("the option carries no value", err)
         conf.write_text("# a comment\n\nalpha=1\n", encoding="utf-8")
@@ -352,6 +359,27 @@ class InstallPlainTest(PlainRepo):
         )
         self.assertEqual(code, 1)
         self.assertIn("no beta: re-run apply", err)
+
+    def test_an_empty_option_default_is_legal_and_the_caller_sets_the_value(self):
+        """An unset option (default "") applies nothing until the caller sets it."""
+        base = json.loads(json.dumps(self.contract))
+        base["modules"][0]["options"]["alpha"]["default"] = ""
+        self.contract_path.write_text(json.dumps(base), encoding="utf-8")
+        code, _, err = self.call_integrate("apply", str(self.tree), "--module", "plain")
+        self.assertEqual((code, err), (0, ""), err)
+        conf = (self.tree / "vendor/extra/plain/options.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("alpha=\n", conf)
+        self.assertNotIn("alpha=1", conf)
+        code, _, err = self.call_integrate(
+            "apply", str(self.tree), "--module", "plain", "--option", "alpha=4"
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("alpha=4\n", self.conf())
+        code, _, err = self.call_integrate("apply", str(self.tree), "--module", "plain")
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("alpha=4\n", self.conf())
 
     def test_verify_reports_drifted_copies_and_board(self):
         self.call_integrate("apply", str(self.tree), "--module", "plain")
@@ -526,10 +554,43 @@ class RealDefaultsTest(unittest.TestCase):
             (dest / "options.conf").read_text(encoding="utf-8"),
             integrate.options_text(declared, values),
         )
+        self.assertIn(
+            "peak_refresh_rate=\n", (dest / "options.conf").read_text(encoding="utf-8")
+        )
+        self.assertIn(
+            "min_refresh_rate=\n", (dest / "options.conf").read_text(encoding="utf-8")
+        )
         code, _, err = self.call_integrate(
             "verify", str(self.tree), "--module", "defaults"
         )
         self.assertEqual((code, err), (0, ""), err)
+
+    def test_the_caller_sets_the_unset_refresh_rate_values(self):
+        code, _, err = self.call_integrate(
+            "apply",
+            str(self.tree),
+            "--module",
+            "defaults",
+            "--option",
+            "peak_refresh_rate=144",
+            "--option",
+            "min_refresh_rate=90",
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        conf = (self.tree / "vendor/extra/defaults/options.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("peak_refresh_rate=144\n", conf)
+        self.assertIn("min_refresh_rate=90\n", conf)
+        code, _, err = self.call_integrate(
+            "apply", str(self.tree), "--module", "defaults"
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        conf = (self.tree / "vendor/extra/defaults/options.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("peak_refresh_rate=144\n", conf)
+        self.assertIn("min_refresh_rate=90\n", conf)
 
     def test_the_real_contract_declares_the_defaults_module(self):
         declared = modules.load(ROOT / "contract/interfaces.json")
