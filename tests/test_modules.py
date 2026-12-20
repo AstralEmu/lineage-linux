@@ -628,3 +628,156 @@ class EntryPointTest(unittest.TestCase):
         ):
             runpy.run_path(str(TOOLS / "module_registry.py"), run_name="__main__")
         self.assertEqual(caught.exception.code, 0)
+
+
+class RealLinuxModuleTest(unittest.TestCase):
+    """The real linux module of this repository installed alone into a fake tree."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.stack = self.tmp / "stack"
+        (self.stack / "contract").mkdir(parents=True)
+        contract = json.loads(
+            (ROOT / "contract/interfaces.json").read_text(encoding="utf-8")
+        )
+        shutil.copytree(ROOT / "modules/linux", self.stack / "modules/linux")
+        shutil.rmtree(self.stack / "modules/linux/patches")
+        (self.stack / "modules/linux/patches").mkdir()
+        self.tree = self.tmp / "tree"
+        (self.tree / ".repo").mkdir(parents=True)
+        device = self.tree / "device/vendor/board"
+        device.mkdir(parents=True)
+        (device / "BoardConfigCommon.mk").write_text(
+            "TARGET_KERNEL_SOURCE := kernel/k\n", encoding="utf-8"
+        )
+        (device / "AndroidProducts.mk").write_text(
+            "PRODUCT_MAKEFILES := $(LOCAL_DIR)/board.mk\n", encoding="utf-8"
+        )
+        (device / "board.mk").write_text("PRODUCT_NAME := board\n", encoding="utf-8")
+        (self.tree / "kernel/k/arch/arm64/configs").mkdir(parents=True)
+        extra = self.tree / "vendor/extra"
+        extra.mkdir(parents=True)
+        (extra / "product.mk").write_text("# another overlay\n", encoding="utf-8")
+        (extra / "BoardConfigExtra.mk").write_text(
+            "TARGET_BOOTANIMATION := x\n", encoding="utf-8"
+        )
+        blueprints = {
+            "PcWayland": (
+                "packages/apps/PcWayland/Android.bp",
+                APP_BP.replace('name: "App"', 'name: "PcWayland"'),
+            ),
+            "PcTerminal": (
+                "packages/apps/PcTerminal/containerd/Android.bp",
+                DAEMON_BP.replace('name: "daemon"', 'name: "pc-containerd"'),
+            ),
+            "zstd": (
+                "external/zstd/Android.bp",
+                'cc_library {\n    name: "libzstd",\n}\n',
+            ),
+        }
+        for name, (rel, text) in blueprints.items():
+            dest = self.tree / contract["sources"][name]["path"]
+            bp = self.tree / rel
+            bp.parent.mkdir(parents=True, exist_ok=True)
+            bp.write_text(text, encoding="utf-8")
+            if name == "PcTerminal":
+                policy = bp.parent / "sepolicy/private"
+                policy.mkdir(parents=True)
+                (policy / "file_contexts").write_text("x\n", encoding="utf-8")
+            git("init", "-q", ".", cwd=dest)
+            git("add", "-A", cwd=dest)
+            git(
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "b",
+                cwd=dest,
+            )
+            contract["sources"][name]["commit"] = git("rev-parse", "HEAD", cwd=dest)
+        self.contract_path = self.stack / "contract/interfaces.json"
+        self.contract_path.write_text(json.dumps(contract), encoding="utf-8")
+
+    def call_integrate(self, *args):
+        return run_tool(integrate, [*args, "--contract", str(self.contract_path)])
+
+    def tree_bytes(self):
+        return {
+            p: p.read_bytes()
+            for p in self.tree.rglob("*")
+            if p.is_file() and ".git" not in p.parts
+        }
+
+    def test_default_module_installs_linux_alone_and_verifies(self):
+        code, out, err = self.call_integrate("apply", str(self.tree))
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("PcWayland, pc-containerd", out)
+        manifests = sorted(
+            p.name for p in (self.tree / ".repo/local_manifests").iterdir()
+        )
+        self.assertEqual(manifests, ["linux.xml"])
+        manifest = (self.tree / ".repo/local_manifests/linux.xml").read_text(
+            encoding="utf-8"
+        )
+        for path in (
+            "packages/apps/PcWayland",
+            "packages/apps/PcTerminal",
+            "external/zstd",
+        ):
+            self.assertIn(f'path="{path}"', manifest)
+        product = (self.tree / "vendor/extra/linux/product.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("PcWayland", product)
+        self.assertIn("pc-containerd", product)
+        self.assertNotIn("libzstd", product)
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("# >>> linux", board)
+        self.assertIn("TARGET_KERNEL_CONFIG += container.config", board)
+        self.assertIn(
+            "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += "
+            "packages/apps/PcTerminal/containerd/sepolicy/private",
+            board,
+        )
+        copy = self.tree / "kernel/k/arch/arm64/configs/container.config"
+        self.assertEqual(
+            copy.read_text(encoding="utf-8"),
+            (ROOT / "modules/linux/overlay/kernel/container.config").read_text(
+                encoding="utf-8"
+            ),
+        )
+        code, out, err = self.call_integrate(
+            "verify", str(self.tree), "--module", "linux"
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("matches this repository", out)
+
+    def test_rerun_is_idempotent(self):
+        self.assertEqual(
+            self.call_integrate("apply", str(self.tree), "--module", "linux")[0], 0
+        )
+        before = self.tree_bytes()
+        code, _, err = self.call_integrate("apply", str(self.tree), "--module", "linux")
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertEqual(before, self.tree_bytes())
+
+    def test_unknown_module_is_refused(self):
+        code, _, err = self.call_integrate("apply", str(self.tree), "--module", "nope")
+        self.assertEqual(code, 2)
+        self.assertIn("no module named nope in the contract (declared: linux)", err)
+
+    def test_real_contract_declares_linux_and_its_manifest_matches(self):
+        declared = modules.load(ROOT / "contract/interfaces.json")
+        self.assertEqual(sorted(declared), ["linux"])
+        self.assertEqual(
+            declared["linux"]["sources"], ["PcWayland", "PcTerminal", "zstd"]
+        )
+        code, out, err = run_tool(local_manifest, ["--module", "linux", "--check"])
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("matches the contract", out)

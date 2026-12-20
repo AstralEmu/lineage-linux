@@ -542,7 +542,7 @@ class CommittedLayoutTest(unittest.TestCase):
                 "HEAD",
                 "--",
                 "contract",
-                "patches",
+                "modules",
             ],
             check=True,
             capture_output=True,
@@ -567,8 +567,6 @@ class CommittedLayoutTest(unittest.TestCase):
                     "check",
                     "--contract",
                     str(dest / "contract/interfaces.json"),
-                    "--patches",
-                    str(dest / "patches"),
                 ]
             )
         self.assertEqual((code, err.getvalue()), (0, ""))
