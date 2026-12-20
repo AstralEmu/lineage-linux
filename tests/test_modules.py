@@ -234,7 +234,10 @@ class DeclarationTest(FakeRepo):
             (lambda c: c["modules"][0].__setitem__("description", ""), "non-empty"),
             (lambda c: c["modules"][0]["sources"].append("App"), "listed twice"),
             (lambda c: c["modules"][0]["sources"].append("Nope"), "unknown source"),
-            (lambda c: c["modules"][0].__setitem__("sources", []), "non-empty list"),
+            (
+                lambda c: c["modules"][0].__setitem__("sources", []),
+                "without sources declares no patches",
+            ),
             (
                 lambda c: c["modules"][0].__setitem__("patches", "patches"),
                 "patches must be",
@@ -642,7 +645,7 @@ class RealLinuxModuleTest(unittest.TestCase):
         contract = json.loads(
             (ROOT / "contract/interfaces.json").read_text(encoding="utf-8")
         )
-        shutil.copytree(ROOT / "modules/linux", self.stack / "modules/linux")
+        shutil.copytree(ROOT / "modules", self.stack / "modules")
         shutil.rmtree(self.stack / "modules/linux/patches")
         (self.stack / "modules/linux/patches").mkdir()
         self.tree = self.tmp / "tree"
@@ -770,11 +773,13 @@ class RealLinuxModuleTest(unittest.TestCase):
     def test_unknown_module_is_refused(self):
         code, _, err = self.call_integrate("apply", str(self.tree), "--module", "nope")
         self.assertEqual(code, 2)
-        self.assertIn("no module named nope in the contract (declared: linux)", err)
+        self.assertIn(
+            "no module named nope in the contract (declared: defaults, linux)", err
+        )
 
     def test_real_contract_declares_linux_and_its_manifest_matches(self):
         declared = modules.load(ROOT / "contract/interfaces.json")
-        self.assertEqual(sorted(declared), ["linux"])
+        self.assertEqual(sorted(declared), ["defaults", "linux"])
         self.assertEqual(
             declared["linux"]["sources"], ["PcWayland", "PcTerminal", "zstd"]
         )
