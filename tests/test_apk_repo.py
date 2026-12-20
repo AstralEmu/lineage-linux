@@ -738,6 +738,8 @@ class RecipeTest(unittest.TestCase):
             mode = args[args.index("chmod") + 1]
             self.assertEqual(mode, "1777")
             self.assertIn(f"{root}/tmp", args)
+            # abuild's cleanup cannot remove the root-owned chroot; build() must.
+            self.assertEqual(args[-1], f"{root}")
             for name in ("null", "zero", "urandom"):
                 self.assertIn(f"{root}/dev/{name}", args)
 
