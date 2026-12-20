@@ -1,0 +1,8 @@
+# Host test environment of L10: a private PipeWire session with no sound card, its
+# clients (pactl, paplay, parec) and D-Bus. The distribution's PipeWire is the one a
+# container runs, with libpipewire-module-pipe-tunnel.
+ARG IMAGE=docker.io/library/debian:stable-slim
+FROM ${IMAGE}
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    dbus pipewire wireplumber pipewire-pulse pulseaudio-utils python3 \
+    && rm -rf /var/lib/apt/lists/*
