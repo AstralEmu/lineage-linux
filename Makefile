@@ -39,8 +39,8 @@ wt-list:
 # device distribution's container and renders on its software Vulkan driver.
 # The Kotlin stage runs tests/l9 (the tree's kotlinc, or NOT RUN without a tree).
 gate-lint-c gate-tests-c gate-lint-c++ gate-tests-c++:
-	bash tests/l9/test.sh
+	bash modules/linux/tests/l9/test.sh
 	bash tests/gpu.sh
 
 gate-lint-kotlin gate-tests-kotlin:
-	bash tests/l9/test.sh
+	bash modules/linux/tests/l9/test.sh
