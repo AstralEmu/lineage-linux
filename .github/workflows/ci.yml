@@ -31,6 +31,8 @@ jobs:
         run: |
           python3 tools/kernel_config.py check
           bash modules/linux/tests/kernel/test.sh
+      - name: the filesystems module
+        run: bash modules/filesystems/tests/test.sh
 
   pins:
     name: patch sets and local manifest against the pins

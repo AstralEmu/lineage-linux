@@ -289,6 +289,15 @@ class ModuleTest(unittest.TestCase):
             integrate.daemon_sepolicy(tree, {}, [], {})
         self.assertIn("0 sepolicy/private directories", str(caught.exception))
 
+    def test_a_platform_daemon_is_not_a_product_member(self):
+        text = 'cc_binary {\n    name: "vold",\n    init_rc: ["vold.rc"],\n}\n'
+        packages, paths = integrate.installed(integrate.soong_modules(text))
+        self.assertEqual((packages, paths), ([], []))
+
+    def test_a_system_ext_daemon_is_a_product_member(self):
+        packages, _ = integrate.installed(integrate.soong_modules(CONTAINERD_BP))
+        self.assertEqual(packages, ["daemon"])
+
 
 class ApplyTest(Fixture):
     def test_apply_writes_the_manifest_the_product_the_board_and_the_kernel(self):
@@ -906,6 +915,14 @@ class CheckOutputTest(Fixture):
             code, out, err = self.check()
         self.assertEqual((code, err), (0, ""), err)
         self.assertIn("matches this repository", out)
+
+    def test_the_checked_options_come_from_the_fragment_of_the_tree(self):
+        fragment = self.tmp / "other.config"
+        fragment.write_text("CONFIG_BTRFS_FS=y\n", encoding="utf-8")
+        with mock.patch.object(integrate, "FRAGMENT", fragment):
+            code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("CONFIG_BTRFS_FS is not built in", err)
 
 
 class FlashTest(Fixture):
