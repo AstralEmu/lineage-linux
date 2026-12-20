@@ -3,7 +3,7 @@
 First-boot defaults on a LineageOS/AOSP tree through standard Android settings
 keys (owner order 2026-12-19 22:40Z: refresh rate or unlock are Android
 settings, never imposed or configured by the Thor Assistant). The module is
-the generic part of the Astraloid overlay defaults (the parity settings steps
+the generic part of the ROM's parity defaults (the parity settings steps
 and the swappiness helper), with none of the Thor-specific values: no
 screensaver RRO (the dreams defaults name the Thor dreams service) and no
 debloat list (not a settings key, no caller-configurable value).
@@ -21,7 +21,7 @@ debloat list (not a settings key, no caller-configurable value).
   `apply`;
 - `defaults-settings` (`sh_binary`, system_ext): the settings steps and their init
   service, run as `shell` (the platform shell domain already holds the
-  permissions of these commands, like the Astraloid parity service);
+  permissions of these commands, like the parity service of the ROM);
 - `defaults-swappiness` (`vendor` init files copied by the product fragment):
   writes `vm.swappiness` as root once the kernel post-boot oneshot stopped and
   once on `boot_completed` for a tree with no post-boot script.
@@ -42,7 +42,7 @@ Every settings step is recorded in a global setting (`defaults_step_<step>`)
 only when it succeeded and never runs again: a later choice of the user
 stays, a factory reset clears the records with the settings and the defaults
 apply again, and a failed step is retried at the next boot (the record keys
-follow the Astraloid parity script). A value the script cannot validate (a
+follow the parity script of the ROM). A value the script cannot validate (a
 timeout that is not a number, a night mode outside yes/no/auto and so on)
 keeps failing loudly instead of writing garbage. A step whose option carries
 no value in the conf (`peak_refresh_rate=` alone) is skipped with a log line

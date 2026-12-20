@@ -997,7 +997,7 @@ def main(argv=None):
         sub.add_argument(
             "--device",
             default="",
-            help="device codename (default: ASTRALOID_DEVICE or DEVICE env, "
+            help="device codename (default: the DEVICE env, "
             "else the one device/*/*/AndroidProducts.mk of the tree)",
         )
     out = commands.add_parser("check-output", parents=[common])
@@ -1038,22 +1038,14 @@ def main(argv=None):
         if selection.apps and not generator(selection):
             raise IntegrationError(f"module {selection.module} takes no apps")
         if args.command == "apply":
-            device = (
-                args.device
-                or os.environ.get("ASTRALOID_DEVICE")
-                or os.environ.get("DEVICE")
-            )
+            device = args.device or os.environ.get("DEVICE")
             packages, wired = install(args.tree, contract, selection, device or None)
             print(f"apply: {args.tree}: {', '.join(packages) or 'no source'}")
             for relative in wired:
                 print(f"apply: product inherit added to {relative}")
             return 0
         if args.command == "verify":
-            device = (
-                args.device
-                or os.environ.get("ASTRALOID_DEVICE")
-                or os.environ.get("DEVICE")
-            )
+            device = args.device or os.environ.get("DEVICE")
             problems = verify(args.tree, contract, selection, device or None)
         else:
             problems = check_output(args.tree, args.product_out, contract, selection)

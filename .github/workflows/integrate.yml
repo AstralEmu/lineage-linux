@@ -34,11 +34,11 @@ on:
         required: false
         type: string
         default: userdebug
-      module:
-        description: Extension module to install, as declared under modules in contract/interfaces.json
+      modules:
+        description: Space-separated extension modules to install; empty installs every module declared in contract/interfaces.json
         required: false
         type: string
-        default: linux
+        default: ''
       sources:
         description: Space-separated names of the contract sources to integrate; empty installs every source of the module
         required: false
@@ -93,7 +93,7 @@ jobs:
     timeout-minutes: 1440
     env:
       LINUX_ANDROID_TREE: ${{ inputs.tree }}
-      LINUX_ANDROID_MODULE: ${{ inputs.module }}
+      LINUX_ANDROID_MODULES: ${{ inputs.modules }}
       LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
       LINUX_ANDROID_OPTIONS: ${{ inputs.module_options }}
       LINUX_ANDROID_APPS: ${{ inputs.apps }}
@@ -150,7 +150,7 @@ jobs:
           set -euo pipefail
           python3 .linux-android-stack/tools/use_linux_android.py \
               --tree "$LINUX_ANDROID_TREE" --stack .linux-android-stack \
-              --module "$LINUX_ANDROID_MODULE" --sources "$LINUX_ANDROID_SOURCES"
+              --modules "$LINUX_ANDROID_MODULES" --sources "$LINUX_ANDROID_SOURCES"
       - name: Build the ROM
         if: inputs.build
         run: |

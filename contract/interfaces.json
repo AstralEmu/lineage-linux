@@ -55,7 +55,7 @@
         "modules/filesystems/README.md",
         "modules/filesystems/manifest.xml",
         "modules/filesystems/overlay/kernel/filesystems.config",
-        "modules/filesystems/overlay/sepolicy/astraloid_filesystems.te",
+        "modules/filesystems/overlay/sepolicy/filesystems_ntfs3.te",
         "modules/filesystems/overlay/sepolicy/genfs_contexts"
       ]
     },
