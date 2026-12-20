@@ -1,3 +1,4 @@
+diff --git a/Android.bp b/Android.bp
 --- a/Android.bp
 +++ b/Android.bp
 @@ -39,7 +39,7 @@
