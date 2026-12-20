@@ -117,9 +117,7 @@ def fetch(url, token=""):
     if token and url.startswith(f"{API}/"):
         request.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
-        # nosec B310: the scheme is validated by _https() before the call, and the
-        # final URL after redirects is checked by _https() before the body is read.
-        with urllib.request.urlopen(request, timeout=600) as response:
+        with urllib.request.urlopen(request, timeout=600) as response:  # nosec B310: _https() checks the scheme before the call and the final URL after redirects
             _https(response.geturl(), "redirect")
             return response.read()
     except (OSError, urllib.error.URLError) as error:
