@@ -74,6 +74,15 @@ build() {
 	[ -f "$root/etc/apt/sources.list" ] || die "the SteamRT4 SDK sysroot was not extracted"
 	command -v sudo >/dev/null || die "sudo is needed to enter the SteamRT4 SDK sysroot"
 	cp /etc/resolv.conf "$root/etc/resolv.conf"
+	# The sysroot tarball ships no /dev content; apt opens /dev/null (the CI
+	# build failed with "Could not open file /dev/null").
+	sudo mkdir -p "$root/dev"
+	local node name minor
+	for node in null:3 zero:5 urandom:9; do
+		name=${node%:*}
+		minor=${node#*:}
+		[ -c "$root/dev/$name" ] || sudo mknod -m 666 "$root/dev/$name" c 1 "$minor"
+	done
 	rm -rf "$root/fex"
 	mkdir -p "$root/fex"
 	cp -a "$builddir" "$root/fex/src"
@@ -89,8 +98,9 @@ build() {
 		FEX_VERSION="FEX-$pkgver" FEX_COMMIT="$_fecommit" \
 		/bin/bash -c 'set -eu
 		cd /fex/src
-		apt-get update
-		apt-get install -y --no-install-recommends clang lld clang-tools libclang-dev llvm-dev \
+		# An unattended build must survive one mirror timeout.
+		apt-get -o Acquire::Retries=5 update
+		apt-get -o Acquire::Retries=5 install -y --no-install-recommends clang lld clang-tools libclang-dev llvm-dev \
 			libstdc++-14-dev-i386-cross libgcc-14-dev-i386-cross \
 			libstdc++-14-dev-amd64-cross libgcc-14-dev-amd64-cross
 		cmake -S /fex/src -B /fex/build -G Ninja \
