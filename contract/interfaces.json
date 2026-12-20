@@ -82,6 +82,21 @@
         "modules/defaults/overlay/init/defaults-swappiness.sh",
         "modules/defaults/overlay/init/defaults-swappiness.rc"
       ]
+    },
+    {
+      "name": "pixel-shift",
+      "description": "OLED burn-in mitigation: a system_server service and a static resource overlay that shift the content of every panel by a few pixels over time",
+      "sources": [],
+      "files": [
+        "modules/pixel-shift/README.md",
+        "modules/pixel-shift/overlay/Android.bp",
+        "modules/pixel-shift/overlay/AndroidManifest.xml",
+        "modules/pixel-shift/overlay/product.mk",
+        "modules/pixel-shift/overlay/res/values/config.xml",
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftPath.java",
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftSchedule.java",
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"
+      ]
     }
   ],
   "interfaces": [

@@ -169,7 +169,8 @@ With `module` left out, `linux` is installed, as before.
   interfaces checked between them.
 - `modules/`: one directory per extension module; `modules/linux/` is the
   Linux application stack and `modules/defaults/` sets the first-boot defaults
-  over standard Android settings keys, values chosen by the caller.
+  over standard Android settings keys, values chosen by the caller;
+  `modules/pixel-shift/` shifts the content of OLED panels against burn-in.
 - `manifests/device.xml`: the Thor device manifest.
 - `tools/`: the module and manifest generators, the patch applier, the
   integration tool, the pure-tree restore, the cleanup helper and the checks.
