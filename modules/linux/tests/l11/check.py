@@ -117,10 +117,11 @@ def parse_xml(path):
     """The root Node of an XML file."""
     root = Node("#document", {})
     stack = [root]
-    parser = expat.ParserCreate()
+    # Namespaced names come out as "uri}local"; the checks look them up as "{uri}local".
+    parser = expat.ParserCreate(namespace_separator="}")
 
     def start(tag, attrs):
-        node = Node(tag, attrs)
+        node = Node(tag, {("{" + k if "}" in k else k): v for k, v in attrs.items()})
         stack[-1].children.append(node)
         stack.append(node)
 
