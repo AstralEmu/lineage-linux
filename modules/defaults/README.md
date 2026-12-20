@@ -31,8 +31,8 @@ debloat list (not a settings key, no caller-configurable value).
 | Option (conf key) | Standard mechanism | Default |
 | --- | --- | --- |
 | `screen_off_timeout` | `settings put system screen_off_timeout` (ms) | 300000 |
-| `peak_refresh_rate` | `settings put system peak_refresh_rate` (Hz) | 120 |
-| `min_refresh_rate` | `settings put system min_refresh_rate` (Hz) | 120 |
+| `peak_refresh_rate` | `settings put system peak_refresh_rate` (Hz) | unset: the caller sets it |
+| `min_refresh_rate` | `settings put system min_refresh_rate` (Hz) | unset: the caller sets it |
 | `lockscreen_disabled` | `locksettings set-disabled` | true |
 | `ui_night_mode` | `cmd uimode night `<yes|no|auto>` | yes |
 | `wifi_scan_throttle_enabled` | `cmd wifi set-scan-throttling-enabled` (root only, its own service) | 0 |
@@ -44,7 +44,12 @@ stays, a factory reset clears the records with the settings and the defaults
 apply again, and a failed step is retried at the next boot (the record keys
 follow the Astraloid parity script). A value the script cannot validate (a
 timeout that is not a number, a night mode outside yes/no/auto and so on)
-keeps failing loudly instead of writing garbage. `vm_swappiness` is a
+keeps failing loudly instead of writing garbage. A step whose option carries
+no value in the conf (`peak_refresh_rate=` alone) is skipped with a log line
+instead: nothing is written and nothing is recorded, so a caller that sets the
+value later sees it applied at the next boot (the refresh-rate options are
+unset by default: the 120 Hz of the Thor panel are device values, not
+defaults of a generic module). `vm_swappiness` is a
 sysctl, not a settings key: it is re-written every boot (the sysctl resets at
 every boot), skipped with a log line when the conf carries no value or the
 node is read-only.
