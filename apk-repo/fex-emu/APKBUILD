@@ -40,7 +40,12 @@ arch="aarch64"
 license="MIT"
 depends="steam-runtime-arm64"
 makedepends=""
-options="!check !strip !tracedeps"
+# options="textrels" (abuild skips the scanelf textrel check when the list
+# carries the literal entry): the GuestThunks_32 libraries carry text
+# relocations by upstream FEX thunk design (libEGL-guest.so and friends, run
+# through FEX, never loaded by the system loader), and the base "options"
+# above cannot express both senses in one word.
+options="!check !strip !tracedeps textrels"
 
 builddir="$srcdir/FEX-FEX-$pkgver"
 
