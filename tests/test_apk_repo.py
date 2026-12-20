@@ -855,6 +855,38 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("/etc/apk/keys", (REPO_DIR / "build.sh").read_text())
         self.assertIn("apk verify", build + (REPO_DIR / "build.sh").read_text())
 
+    def test_only_the_default_branch_reads_the_signing_secrets(self):
+        build = self.job("build")
+        default = (
+            "github.ref == format('refs/heads/{0}', "
+            "github.event.repository.default_branch)"
+        )
+        for name in ("APK_SIGNING_KEY", "APK_SIGNING_PUB"):
+            self.assertIn(
+                f"{name}: ${{{{ {default} && secrets.{name} || '' }}}}", build
+            )
+            self.assertEqual(build.count(f"secrets.{name}"), 1)
+        script = build.split("run: |\n", 1)[1].split("      - name:", 1)[0]
+        script = "\n".join(line[10:] for line in script.splitlines())
+        for publish, status in (("true", 1), ("false", 0)):
+            with tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(
+                    ["/bin/sh", "-c", script],
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "RUNNER_TEMP": tmp,
+                        "PUBLISH": publish,
+                        "APK_SIGNING_KEY": "",
+                        "APK_SIGNING_PUB": "",
+                    },
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                key = Path(tmp) / "apk-keys" / "astraloid.rsa"
+                self.assertEqual(key.is_file(), publish == "false")
+
     def test_pages_deployment_uses_the_apk_url(self):
         self.assertIn("https://astralemu.github.io/lineage-linux/apk/", self.WORKFLOW)
         build = self.job("build")
