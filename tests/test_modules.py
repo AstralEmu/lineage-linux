@@ -770,16 +770,38 @@ class RealLinuxModuleTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""), err)
         self.assertEqual(before, self.tree_bytes())
 
+    def test_pixel_shift_module_installs_its_files_and_verifies(self):
+        args = (str(self.tree), "--module", "pixel-shift")
+        code, _, err = self.call_integrate("apply", *args)
+        self.assertEqual((code, err), (0, ""), err)
+        overlay = ROOT / "modules/pixel-shift/overlay"
+        dest = self.tree / "vendor/extra/pixel-shift"
+        for source in overlay.rglob("*"):
+            if source.is_file():
+                copy = dest / source.relative_to(overlay)
+                self.assertEqual(copy.read_bytes(), source.read_bytes(), str(copy))
+        inherit = (self.tree / "vendor/extra/product.mk").read_text(encoding="utf-8")
+        self.assertIn("vendor/extra/pixel-shift/product.mk", inherit)
+        self.assertFalse((self.tree / ".repo/local_manifests").exists())
+        code, out, err = self.call_integrate("verify", *args)
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("matches this repository", out)
+        (dest / "Android.bp").unlink()
+        code, _, err = self.call_integrate("verify", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("vendor/extra/pixel-shift/Android.bp: missing", err)
+
     def test_unknown_module_is_refused(self):
         code, _, err = self.call_integrate("apply", str(self.tree), "--module", "nope")
         self.assertEqual(code, 2)
         self.assertIn(
-            "no module named nope in the contract (declared: defaults, linux)", err
+            "no module named nope in the contract (declared: defaults, linux, pixel-shift)",
+            err,
         )
 
     def test_real_contract_declares_linux_and_its_manifest_matches(self):
         declared = modules.load(ROOT / "contract/interfaces.json")
-        self.assertEqual(sorted(declared), ["defaults", "linux"])
+        self.assertEqual(sorted(declared), ["defaults", "linux", "pixel-shift"])
         self.assertEqual(
             declared["linux"]["sources"], ["PcWayland", "PcTerminal", "zstd"]
         )
