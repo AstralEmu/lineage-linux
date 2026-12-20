@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pixel shift: a system_server classpath jar and the static overlay that
+// registers its service. Modelled on frameworks/opt/tv/tvsystem/services.
+
+java_library {
+    name: "pixelshift-service",
+    installable: true,
+    system_ext_specific: true,
+    platform_apis: true,
+    srcs: ["src/**/*.java"],
+    // services.impl rather than services: no dependency cycle during dex optimization.
+    libs: [
+        "services.impl",
+        "framework",
+    ],
+    required: ["PixelShiftOverlay"],
+}
+
+runtime_resource_overlay {
+    name: "PixelShiftOverlay",
+    system_ext_specific: true,
+    sdk_version: "current",
+}
