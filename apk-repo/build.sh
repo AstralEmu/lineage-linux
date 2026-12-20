@@ -61,12 +61,12 @@ run_builder() {
 export PACKAGER="Astraloid apk repository <apk-repo@astraloid.invalid>"
 run_builder "python3 $work/apkrepo.py resolve $recipes $srcdest"
 
+# abuild must not run with -q: quiet mode swallows the "Build complete" message
+# and the repository-index messages, so a failure after "Create &lt;pkg&gt;.apk"
+# cannot be diagnosed from the job log.
 for pkg in fex-emu steam-runtime-arm64 steam; do
 	echo "==> building $pkg"
-	run_builder "cd $recipes/$pkg && SRCDEST=$srcdest REPODEST=$out/repodest PACKAGER_PRIVKEY=/home/builder/.keys/astraloid.rsa PACKAGER_PUBKEY=/home/builder/.keys/astraloid.rsa.pub # -q swallows the index and completion messages of abuild; the job logs
-# every step, and a silent death between "Create <pkg>.apk" and the next
-# package is undiagnosable.
-	abuild -d"
+	run_builder "cd $recipes/$pkg && SRCDEST=$srcdest REPODEST=$out/repodest PACKAGER_PRIVKEY=/home/builder/.keys/astraloid.rsa PACKAGER_PUBKEY=/home/builder/.keys/astraloid.rsa.pub abuild -d"
 done
 
 apk_dir="$out/repodest/apk/aarch64"
