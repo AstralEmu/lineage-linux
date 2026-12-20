@@ -74,6 +74,21 @@ on:
         required: false
         type: string
         default: flow
+      bootanimation:
+        description: Optional boot animation zip (holding a desc.txt), a path in the caller's repository or absolute on the runner; empty adds none
+        required: false
+        type: string
+        default: ''
+      recovery-images:
+        description: Optional directory of recovery pictures to install instead of the upstream ones, in the caller's repository or absolute on the runner
+        required: false
+        type: string
+        default: ''
+      recovery-colors:
+        description: Optional colour codes of the recovery UI, NAME=RRGGBB pairs
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -89,6 +104,9 @@ jobs:
       LINUX_ANDROID_BRANCH: ${{ inputs.branch }}
       LINUX_ANDROID_VARIANT: ${{ inputs.variant }}
       LINUX_ANDROID_MANIFEST_URL: ${{ inputs.manifest_url }}
+      LINUX_ANDROID_BOOTANIMATION: ${{ inputs.bootanimation }}
+      LINUX_ANDROID_RECOVERY_IMAGES: ${{ inputs.recovery-images }}
+      LINUX_ANDROID_RECOVERY_COLORS: ${{ inputs.recovery-colors }}
     steps:
       - name: Check out the Linux Android stack
         uses: actions/checkout@v7
@@ -101,6 +119,14 @@ jobs:
             tools
             contract
             modules
+      # A called workflow starts with none of the caller's files: its branding
+      # pictures are checked out apart, away from the tree.
+      - name: Check out the caller's branding files
+        if: inputs.bootanimation != '' || inputs.recovery-images != ''
+        uses: actions/checkout@v7
+        with:
+          path: .linux-android-caller
+          persist-credentials: false
       - name: Initialize and sync the LineageOS tree
         run: |
           set -euo pipefail
@@ -134,9 +160,23 @@ jobs:
       - name: Add the Linux Android stack to the tree
         run: |
           set -euo pipefail
-          python3 .linux-android-stack/tools/use_linux_android.py \
-              --tree "$LINUX_ANDROID_TREE" --stack .linux-android-stack \
-              --module "$LINUX_ANDROID_MODULE" --sources "$LINUX_ANDROID_SOURCES"
+          args=(--tree "$LINUX_ANDROID_TREE" --stack .linux-android-stack
+              --module "$LINUX_ANDROID_MODULE" --sources "$LINUX_ANDROID_SOURCES")
+          opts=()
+          # Relative asset paths name files of the caller's repository.
+          for name in LINUX_ANDROID_BOOTANIMATION LINUX_ANDROID_RECOVERY_IMAGES; do
+              case "${!name}" in
+                  ''|/*) ;;
+                  *) printf -v "$name" '%s' "$GITHUB_WORKSPACE/.linux-android-caller/${!name}" ;;
+              esac
+          done
+          [ -z "$LINUX_ANDROID_BOOTANIMATION" ] \
+              || opts+=(--bootanimation "$LINUX_ANDROID_BOOTANIMATION")
+          [ -z "$LINUX_ANDROID_RECOVERY_IMAGES" ] \
+              || opts+=(--recovery-images "$LINUX_ANDROID_RECOVERY_IMAGES")
+          [ -z "$LINUX_ANDROID_RECOVERY_COLORS" ] \
+              || opts+=(--recovery-colors "$LINUX_ANDROID_RECOVERY_COLORS")
+          python3 .linux-android-stack/tools/use_linux_android.py "${args[@]}" "${opts[@]}"
       - name: Build the ROM
         if: inputs.build
         run: |

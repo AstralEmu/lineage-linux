@@ -347,7 +347,9 @@ def all_sets(contract, contract_path):
         raise projects.ProjectError(
             f"{contract_path}: no modules declared; pass --patches DIR"
         )
-    return load_dirs(contract, [m["patches"] for m in declared.values()])
+    return load_dirs(
+        contract, [m["patches"] for m in declared.values() if "patches" in m]
+    )
 
 
 def main(argv=None):

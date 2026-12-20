@@ -27,6 +27,10 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = ROOT / "contract/interfaces.json"
 DEFAULT = "linux"
 REQUIRED = ("name", "description", "sources", "patches", "files")
+# A module with no sources (an asset module: nothing pinned, nothing
+# device-specific, the caller's options make its files) declares the entry
+# with no patch set at all.
+ASSET = ("name", "description", "sources", "files")
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
 
 
@@ -52,10 +56,17 @@ def safe(value, where):
 
 
 def source_list(entry, where, sources):
-    """The module's sources: known contract sources, each named once."""
+    """The module's sources: known contract sources, each named once, possibly none.
+
+    A module may carry no source at all: an asset module installs the files its
+    caller gives it and nothing of the contract, so it declares no pinned
+    project and no patch set.
+    """
     names = entry.get("sources")
-    if not isinstance(names, list) or not names:
-        raise ModuleError(f"{where}: sources must be a non-empty list")
+    if not isinstance(names, list):
+        raise ModuleError(
+            f"{where}: no sources: the module must declare a sources list"
+        )
     seen = set()
     for name in names:
         if not isinstance(name, str) or name not in sources:
@@ -77,9 +88,11 @@ def validate(contract, root, where):
     for entry in declared:
         if not isinstance(entry, dict):
             raise ModuleError(f"{where}: a module is not an object")
-        if set(entry) != set(REQUIRED):
+        keys = set(entry)
+        if keys != set(REQUIRED) and keys != set(ASSET):
             raise ModuleError(
                 f"{where}: a module must declare exactly {', '.join(REQUIRED)}"
+                f" and, with no sources, {', '.join(ASSET)}"
             )
         name = entry["name"]
         if not isinstance(name, str) or not NAME.match(name):
@@ -96,17 +109,29 @@ def validate(contract, root, where):
             raise ModuleError(f"{here}: description must be a non-empty string")
         module_dir = f"modules/{name}"
         sources = source_list(entry, here, contract["sources"])
-        patches = safe(entry["patches"], here)
-        if patches != f"{module_dir}/patches":
-            raise ModuleError(f"{here}: patches must be {module_dir}/patches")
-        patches_path = root / patches
-        if not patches_path.is_dir():
-            raise ModuleError(f"{here}: patch directory {patches_path} is missing")
-        for child in sorted(patches_path.iterdir()):
-            if child.is_dir() and child.name not in sources:
+        patches_path = None
+        if not sources:
+            if "patches" in entry:
                 raise ModuleError(
-                    f"{here}: patch set {child.name} is not a source of the module"
+                    f"{here}: a module with no sources declares no patch set"
                 )
+        else:
+            if "patches" not in entry:
+                raise ModuleError(
+                    f"{here}: a module with sources declares no patch set: "
+                    f"patches must be {module_dir}/patches"
+                )
+            patches = safe(entry["patches"], here)
+            if patches != f"{module_dir}/patches":
+                raise ModuleError(f"{here}: patches must be {module_dir}/patches")
+            patches_path = root / patches
+            if not patches_path.is_dir():
+                raise ModuleError(f"{here}: patch directory {patches_path} is missing")
+            for child in sorted(patches_path.iterdir()):
+                if child.is_dir() and child.name not in sources:
+                    raise ModuleError(
+                        f"{here}: patch set {child.name} is not a source of the module"
+                    )
         files = entry["files"]
         if not isinstance(files, list):
             raise ModuleError(f"{here}: files must be a list")
@@ -128,13 +153,15 @@ def validate(contract, root, where):
             raise ModuleError(
                 f"{here}: {len(fragments)} kernel fragments, at most one expected"
             )
-        modules[name] = {
+        declared = {
             "name": name,
             "description": entry["description"],
             "sources": sources,
-            "patches": patches_path,
             "files": paths,
         }
+        if patches_path is not None:
+            declared["patches"] = patches_path
+        modules[name] = declared
     return modules
 
 
@@ -160,9 +187,8 @@ def get(declared, name):
 
 def kernel_fragment(module):
     """The kernel configuration fragment of the module, or None."""
-    kernel = module["patches"].parent / "overlay" / "kernel"
     for path in module["files"]:
-        if kernel in path.parents:
+        if path.parent.name == "kernel" and path.parent.parent.name == "overlay":
             return path
     return None
 

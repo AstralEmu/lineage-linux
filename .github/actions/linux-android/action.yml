@@ -62,6 +62,24 @@ inputs:
       caller synced them already)
     required: false
     default: 'true'
+  bootanimation:
+    description: >-
+      Optional file of a boot animation (a zip with a desc.txt) to install as
+      TARGET_BOOTANIMATION; empty adds none (asset modules, as branding)
+    required: false
+    default: ''
+  recovery-images:
+    description: >-
+      Optional directory of recovery pictures to install instead of the upstream
+      ones (res-<density>/<picture>.png); empty keeps the upstream pictures
+    required: false
+    default: ''
+  recovery-colors:
+    description: >-
+      Optional colour codes of the recovery UI as NAME=RRGGBB pairs (NAME is a
+      UIElement case of SetColor); empty keeps the upstream colours
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -90,6 +108,9 @@ runs:
         LINUX_ANDROID_IMAGE: ${{ inputs.image }}
         LINUX_ANDROID_VERIFY: ${{ inputs.verify }}
         LINUX_ANDROID_SYNC: ${{ inputs.sync }}
+        LINUX_ANDROID_BOOTANIMATION: ${{ inputs.bootanimation }}
+        LINUX_ANDROID_RECOVERY_IMAGES: ${{ inputs.recovery-images }}
+        LINUX_ANDROID_RECOVERY_COLORS: ${{ inputs.recovery-colors }}
         LINUX_ANDROID_ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail

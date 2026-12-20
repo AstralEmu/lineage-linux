@@ -10,10 +10,13 @@ import os
 import runpy
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -985,3 +988,458 @@ class FlashTest(Fixture):
         code, _, err = self.call("flash", str(self.tmp / "absent.zip"), "--serial", "S")
         self.assertEqual(code, 2)
         self.assertIn("no such file", err)
+
+
+UPSTREAM_UI = (
+    '#include "ui.h"\n'
+    "void ScreenRecoveryUI::DrawHeader() {\n"
+    "  SetColor(UIElement::HEADER);\n"
+    "}\n"
+    "void ScreenRecoveryUI::SetColor(UIElement e) const {\n"
+    "  switch (e) {\n"
+    "    case UIElement::HEADER:\n"
+    "      if (fastbootd_logo_enabled_)\n"
+    "        gr_color(0xfd, 0xd8, 0x35, 255);\n"
+    "      else\n"
+    "        gr_color(0xf8, 0x90, 0xff, 255);\n"
+    "      break;\n"
+    "    case UIElement::MENU:\n"
+    "      gr_color(0xd8, 0xd8, 0xd8, 255);\n"
+    "      break;\n"
+    "    case UIElement::MENU_BG:\n"
+    "      if (fastbootd_logo_enabled_)\n"
+    "        gr_color(0xe6 * 0.20, 0x51 * 0.20, 0x00 * 0.20, 255);\n"
+    "      else\n"
+    "        gr_color(0x7c * 0.20, 0x4d * 0.20, 0xff * 0.20, 255);\n"
+    "      break;\n"
+    "    case UIElement::MENU_SEL_BG:\n"
+    "    case UIElement::SCROLLBAR:\n"
+    "      if (fastbootd_logo_enabled_)\n"
+    "        gr_color(0xe6, 0x51, 0x00, 255);\n"
+    "      else\n"
+    "        gr_color(0x7c, 0x4d, 0xff, 255);\n"
+    "      break;\n"
+    "    case UIElement::TEXT_FILL:\n"
+    "      gr_color(0, 0, 0, 160);\n"
+    "      break;\n"
+    "    default:\n"
+    "      gr_color(255, 255, 255, 255);\n"
+    "      break;\n"
+    "  }\n"
+    "}\n"
+    "void other() {}\n"
+)
+
+
+def png(palette):
+    """A one-pixel palette PNG of the given colours, like the recovery art."""
+
+    def chunk(kind, body):
+        return (
+            struct.pack(">I", len(body))
+            + kind
+            + body
+            + struct.pack(">I", zlib.crc32(kind + body))
+        )
+
+    return (
+        b"\\x89PNG\\r\\n\\x1a\\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 3, 0, 0, 0))
+        + chunk(b"PLTE", bytes(palette))
+        + chunk(b"IDAT", zlib.compress(b"\\x00\\x00"))
+        + chunk(b"IEND", b"")
+    )
+
+
+class AssetModuleTest(Fixture):
+    """An asset module (no sources): the options of the caller make its files."""
+
+    def setUp(self):
+        super().setUp()
+        self.modules_contract = self.tmp / "modules-contract.json"
+        self.modules_contract.write_text(
+            json.dumps(
+                {
+                    "sources": self.contract,
+                    "modules": [
+                        {
+                            "name": "branding",
+                            "description": "the caller's own branding",
+                            "sources": [],
+                            "files": ["modules/branding/README.md"],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (self.tmp / "modules/branding").mkdir(parents=True)
+        (self.tmp / "modules/branding/README.md").write_text(
+            "# branding\n", encoding="utf-8"
+        )
+        self.ui = self.tree / "bootable/recovery/recovery_ui/screen_ui.cpp"
+        self.ui.parent.mkdir(parents=True)
+        self.ui.write_text(UPSTREAM_UI, encoding="utf-8")
+        self.image = self.tree / "bootable/recovery/res-mdpi/images/logo_image.png"
+        self.image.parent.mkdir(parents=True)
+        self.image.write_bytes(png((0x7C, 0x4D, 0xFF)))
+        recovery = self.tree / "bootable/recovery"
+        git("init", "-q", ".", cwd=recovery)
+        git("add", "-A", cwd=recovery)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+            cwd=recovery,
+        )
+        self.anim = self.tmp / "bootanimation.zip"
+        with zipfile.ZipFile(self.anim, "w") as archive:
+            archive.writestr("desc.txt", "1920 1080 30\np 0 0 part0\n")
+            archive.writestr("part0/0000.png", "frame")
+        self.art = self.tmp / "art/res-mdpi"
+        self.art.mkdir(parents=True)
+        (self.art / "logo_image.png").write_bytes(png((0x3D, 0x56, 0xC4)))
+
+    def call_module(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = integrate.main([*args, "--contract", str(self.modules_contract)])
+        return code, out.getvalue(), err.getvalue()
+
+    def brand(self, *options):
+        return self.call_module(
+            "apply", str(self.tree), "--module", "branding", *options
+        )
+
+    def check(self, *options):
+        return self.call_module(
+            "verify", str(self.tree), "--module", "branding", *options
+        )
+
+    def commit_recovery(self, message):
+        """The recovery state as the checkout itself: reset_recovery cannot undo it."""
+        bare = self.tree / "bootable/recovery"
+        git("add", "-A", cwd=bare)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            message,
+            cwd=bare,
+        )
+
+    def all_options(self):
+        return (
+            "--bootanimation",
+            str(self.anim),
+            "--recovery-images",
+            str(self.art.parent),
+            "--recovery-colors",
+            "HEADER=#f2d974, MENU_SEL_BG=#3d56c4, TEXT_FILL=#141c45",
+        )
+
+    def test_apply_installs_the_options_and_verifies(self):
+        code, out, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        self.assertIn("(assets)", out)
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("written by tools/integrate.py, re-run it instead", board)
+        self.assertNotIn("vendor/extra/branding/product.mk", board)
+        self.assertIn(
+            "TARGET_BOOTANIMATION := vendor/extra/branding/bootanimation.zip",
+            board,
+        )
+        anim = self.tree / "vendor/extra/branding/bootanimation.zip"
+        self.assertEqual(anim.read_bytes(), self.anim.read_bytes())
+        text = self.ui.read_text(encoding="utf-8")
+        self.assertIn("gr_color(0xf2, 0xd9, 0x74, 255)", text)
+        self.assertIn("gr_color(0x3d, 0x56, 0xc4, 255)", text)
+        self.assertIn("gr_color(0x14, 0x1c, 0x45, 160)", text)
+        self.assertIn("gr_color(0xfd, 0xd8, 0x35, 255)", text)
+        self.assertIn("gr_color(0xd8, 0xd8, 0xd8, 255)", text)
+        self.assertEqual(text.count("0x3d, 0x56, 0xc4"), 1)
+        picture = self.tree / "bootable/recovery/res-mdpi/images/logo_image.png"
+        self.assertEqual(
+            picture.read_bytes(), (self.art / "logo_image.png").read_bytes()
+        )
+        code, _, err = self.check(*self.all_options())
+        self.assertEqual(code, 0, err)
+        code, _, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.ui.read_text(encoding="utf-8"), text)
+
+    def test_apply_without_the_options_restores_the_upstream_files(self):
+        code, _, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        self.assertFalse(
+            (self.tree / "vendor/extra/branding/bootanimation.zip").exists()
+        )
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("branding", board)
+        self.assertNotIn("TARGET_BOOTANIMATION := vendor/extra/branding", board)
+        self.assertEqual(self.ui.read_text(encoding="utf-8"), UPSTREAM_UI)
+        self.assertEqual(self.image.read_bytes(), png((0x7C, 0x4D, 0xFF)))
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+
+    def test_verify_reports_the_stale_assets(self):
+        code, _, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        board = self.tree / "vendor/extra/BoardConfigExtra.mk"
+        board.write_text(
+            board.read_text(encoding="utf-8").replace(
+                "TARGET_BOOTANIMATION := vendor/extra/branding/bootanimation.zip\n",
+                "",
+            ),
+            encoding="utf-8",
+        )
+        self.image.write_bytes(png((0, 0, 0)))
+        code, _, err = self.check(*self.all_options())
+        self.assertEqual(code, 1)
+        self.assertIn("does not set", err)
+        self.assertIn("does not carry the given picture", err)
+        code, _, err = self.check(*self.all_options())
+        self.assertEqual(code, 1)
+        (self.tree / "vendor/extra/branding/bootanimation.zip").unlink()
+        code, _, err = self.check(*self.all_options())
+        self.assertEqual(code, 1)
+        self.assertIn("No such file or directory", err)
+
+    def test_verify_reports_assets_with_no_option_given(self):
+        code, _, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        for phrase in (
+            "still sets",
+            "is still in the tree",
+            "carries a colour change",
+            "carries a picture change",
+        ):
+            self.assertIn(phrase, err)
+
+    def test_verify_reports_the_upstream_colours_before_apply(self):
+        code, _, err = self.check("--recovery-colors", "HEADER=#f2d974")
+        self.assertEqual(code, 1)
+        self.assertIn("is (248, 144, 255), not the colour given", err)
+        code, _, err = self.check("--recovery-colors", "MENU_BG=#141c45")
+        self.assertEqual(code, 1)
+        self.assertIn("holds no plain colour", err)
+        code, _, err = self.check("--recovery-colors", "NOTHERE=#111111")
+        self.assertEqual(code, 1)
+        self.assertIn("no case for NOTHERE", err)
+
+    def test_a_boot_animation_that_is_not_a_zip_is_refused(self):
+        other = self.tmp / "plain.txt"
+        other.write_text("text\n", encoding="utf-8")
+        code, _, err = self.brand("--bootanimation", str(other))
+        self.assertEqual(code, 2)
+        self.assertIn("not a boot animation", err)
+        code, _, err = self.brand("--bootanimation", str(self.tmp / "absent.zip"))
+        self.assertEqual(code, 2)
+        self.assertIn("no boot animation file", err)
+
+    def test_a_zip_without_desc_is_refused(self):
+        bare = self.tmp / "bare.zip"
+        with zipfile.ZipFile(bare, "w") as archive:
+            archive.writestr("frame.png", "frame")
+        code, _, err = self.brand("--bootanimation", str(bare))
+        self.assertEqual(code, 2)
+        self.assertIn("no desc.txt", err)
+
+    def test_a_bad_colour_pair_is_refused(self):
+        for colours in ("HEADER", "HEADER=#111", "header=#111111"):
+            code, _, err = self.brand("--recovery-colors", colours)
+            self.assertEqual(code, 2, colours)
+            self.assertIn("not NAME=RRGGBB", err)
+        code, _, err = self.brand("--recovery-colors", " ")
+        self.assertEqual(code, 2)
+        self.assertIn("no NAME=RRGGBB pair", err)
+
+    def test_a_colour_outside_the_switch_is_refused(self):
+        code, _, err = self.brand("--recovery-colors", "NOTHERE=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("no case for NOTHERE (cases: ", err)
+
+    def test_a_moved_recovery_is_refused(self):
+        self.ui.write_text("plain\n", encoding="utf-8")
+        self.commit_recovery("moved")
+        code, _, err = self.brand("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("no SetColor(UIElement", err)
+
+    def test_a_case_without_a_break_or_a_colour_is_refused(self):
+        self.ui.write_text(
+            "void ScreenRecoveryUI::SetColor(UIElement e) const {\n"
+            "  switch (e) {\n"
+            "    case UIElement::HEADER:\n"
+            "      break;\n"
+            "    case UIElement::MENU:\n"
+            "      LOG(INFO);\n"
+            "      break;\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        self.commit_recovery("no-colour")
+        code, _, err = self.brand("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("no gr_color( in the case HEADER", err)
+        code, _, err = self.brand("--recovery-colors", "MENU=#202020")
+        self.assertEqual(code, 2)
+        self.assertIn("no gr_color( in the case MENU", err)
+
+    def test_a_case_without_a_break_is_refused(self):
+        self.ui.write_text(
+            "void ScreenRecoveryUI::SetColor(UIElement e) const {\n"
+            "  switch (e) {\n"
+            "    case UIElement::HEADER:\n"
+            "      gr_color(0, 0, 0, 255);\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        self.commit_recovery("no-break")
+        code, _, err = self.brand("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("has no break;", err)
+
+    def test_the_missing_pictures_are_refused(self):
+        art = self.tmp / "art2/res-mdpi"
+        art.mkdir(parents=True)
+        (art / "unknown.png").write_bytes(png((0, 0, 0)))
+        code, _, err = self.brand(
+            "--recovery-images",
+            str(art.parent),
+            "--recovery-colors",
+            "HEADER=#111111",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("no longer has", err)
+        empty = self.tmp / "art3"
+        empty.mkdir()
+        code, _, err = self.brand("--recovery-images", str(empty))
+        self.assertEqual(code, 2)
+        self.assertIn("no recovery picture", err)
+        code, _, err = self.brand("--recovery-images", str(self.tmp / "absent"))
+        self.assertEqual(code, 2)
+        self.assertIn("no recovery picture directory", err)
+
+    def test_a_recovery_not_in_the_tree_is_refused(self):
+        shutil.rmtree(self.tree / "bootable")
+        code, _, err = self.brand("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("is missing from the tree: the sync did not complete", err)
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        code, _, err = self.check("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 1)
+        self.assertIn("is missing from the tree", err)
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+
+    def test_a_bare_recovery_is_left_alone(self):
+        bare = self.tree / "bootable/recovery"
+        # the recovery keeps only its checkout: nothing of ours to restore or check
+        self.ui.unlink()
+        shutil.rmtree(self.tree / "bootable/recovery/res-mdpi")
+        git("add", "-A", cwd=bare)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "moved",
+            cwd=bare,
+        )
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+
+    def test_check_output_needs_no_source(self):
+        code, _out, err = self.call_module(
+            "check-output",
+            str(self.tmp / "out"),
+            "--tree",
+            str(self.tree),
+            "--module",
+            "branding",
+        )
+        self.assertEqual(code, 0, err)
+
+    def test_verify_reports_a_missing_board_and_a_different_animation(self):
+        code, _out, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        (self.tree / "vendor/extra/branding/bootanimation.zip").write_bytes(b"other")
+        (self.tree / "vendor/extra/BoardConfigExtra.mk").unlink()
+        code, _out, err = self.check(*self.all_options())
+        self.assertEqual(code, 1)
+        self.assertIn("BoardConfigExtra.mk: missing", err)
+        self.assertIn("does not carry the given boot animation", err)
+
+    def test_verify_reports_unusable_pictures(self):
+        code, _out, err = self.check("--recovery-images", str(self.tmp / "absent"))
+        self.assertEqual(code, 1)
+        self.assertIn("no recovery picture directory", err)
+        (self.art / "unknown.png").write_bytes(png((0, 0, 0)))
+        code, _out, err = self.check("--recovery-images", str(self.art.parent))
+        self.assertEqual(code, 1)
+        self.assertIn("unknown.png", err)
+
+    def test_a_recovery_without_its_ui_file_is_refused(self):
+        self.ui.unlink()
+        self.commit_recovery("no-ui")
+        code, _out, err = self.brand("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("screen_ui.cpp", err)
+        code, _out, err = self.check("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 1)
+        self.assertIn("screen_ui.cpp", err)
+
+    def test_a_broken_checkout_is_refused(self):
+        (self.tree / "bootable/recovery/.git/HEAD").write_text(
+            "garbage\n", encoding="utf-8"
+        )
+        code, _out, err = self.brand()
+        self.assertEqual(code, 2)
+        self.assertIn("git checkout in", err)
+
+    def test_the_upstream_colour_leaves_the_file_as_it_is(self):
+        code, _out, err = self.brand("--recovery-colors", "HEADER=#f890ff")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.ui.read_text(encoding="utf-8"), UPSTREAM_UI)
+
+    def test_verify_reports_a_case_without_a_colour(self):
+        self.ui.write_text(
+            "void ScreenRecoveryUI::SetColor(UIElement e) const {\n"
+            "    case UIElement::MENU:\n"
+            "      break;\n",
+            encoding="utf-8",
+        )
+        self.commit_recovery("unterminated")
+        code, _out, err = self.check("--recovery-colors", "MENU=#111111")
+        self.assertEqual(code, 1)
+        self.assertIn("no gr_color( in the case MENU", err)
+
+    def test_a_broken_git_status_is_reported(self):
+        head = self.tree / "bootable/recovery/.git/HEAD"
+        head.write_text("garbage\n", encoding="utf-8")
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("cannot read the tree status", err)

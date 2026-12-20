@@ -15,6 +15,7 @@ still selects sources one by one, for a contract without modules.
   integrate.py check-output <product-out> --tree TREE [--module NAME | --source NAME...]
   integrate.py flash        <zip> --serial SERIAL
 
+An asset module (declared with no sources: branding) installs what the options of the apply command give: the boot animation, the recovery pictures and the recovery colours, and nothing else; an option left out of a later apply takes its files back to the upstream state.
 apply is idempotent: a patch already applied is left alone, a file already written
 is rewritten with the same content. verify reads the tree and reports every
 difference, so a build is started only on a tree that matches this repository.
@@ -29,8 +30,10 @@ is unusable.
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import kernel_config
@@ -57,6 +60,18 @@ FRAGMENT = (
 )
 EXTRA = Path("vendor/extra")
 BOARD = EXTRA / "BoardConfigExtra.mk"
+# The colours of a recovery are constants of its C++ code (SetColor) and one
+# picture sits in one prebuilt_res module per density, so no overlay can
+# change either of them: an asset module rewrites the two in the synced tree,
+# from the options of the caller, and leaves the recovery at the revision the
+# tree gives it.
+RECOVERY = Path("bootable/recovery")
+RECOVERY_UI = RECOVERY / "recovery_ui/screen_ui.cpp"
+GR_COLOR = re.compile(r"gr_color\(([^()]*)\)")
+# The definition, not one of the SetColor(UIElement::X) calls that precede it.
+SET_COLOR = re.compile(r"::SetColor\(UIElement\s+\w+\)")
+CASE_LABEL = re.compile(r"case UIElement::([A-Za-z0-9_]+):")
+HEX_COLOR = re.compile(r"^([A-Z][A-Za-z0-9_]*)=(#?[0-9A-Fa-f]{6})$")
 
 
 def paths_of(module):
@@ -399,6 +414,335 @@ def ensure(path, text):
     path.write_text(text, encoding="utf-8")
     return True
 
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return True
+
+
+def copy_same(target, source):
+    """Copy the file when the target differs from it, like ensure()."""
+    try:
+        if target.read_bytes() == source.read_bytes():
+            return False
+    except OSError:
+        pass
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    return True
+
+
+def validate_bootanimation(path):
+    """A readable zip with a desc.txt, refused loudly otherwise."""
+    path = Path(path)
+    if not path.is_file():
+        raise IntegrationError(f"{path}: no boot animation file")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            if "desc.txt" not in archive.namelist():
+                raise zipfile.BadZipFile("no desc.txt")
+    except (OSError, zipfile.BadZipFile) as error:
+        raise IntegrationError(f"{path}: not a boot animation: {error}") from error
+
+
+def parse_colors(text):
+    """{element: (red, green, blue)} of NAME=RRGGBB pairs, refused loudly otherwise."""
+    colors = {}
+    for item in text.replace(",", " ").split():
+        match = HEX_COLOR.match(item)
+        if match is None:
+            raise IntegrationError(
+                f"recovery colors: {item!r} is not NAME=RRGGBB "
+                "(a UIElement case of the recovery switch and a six-digit colour)"
+            )
+        name, value = match.groups()
+        value = value.removeprefix("#")
+        colors[name] = tuple(int(value[i : i + 2], 16) for i in (0, 2, 4))
+    if not colors:
+        raise IntegrationError("recovery colors: no NAME=RRGGBB pair")
+    return colors
+
+
+def color_groups(text):
+    """The (labels, body) groups of the UIElement switch of the file text.
+
+    A group is the run of consecutive case UIElement::LABEL: lines and the
+    statements up to the break that ends it; several labels share one body and
+    the unlabelled default case belongs to no group. The colours are constants
+    of the recovery C++ code, so only this switch is read: from the line carrying
+    SetColor(UIElement definition on, to the next line holding a brace of its own.
+    """
+    lines = text.splitlines(keepends=True)
+    start = next(
+        (index for index, line in enumerate(lines) if SET_COLOR.search(line)),
+        None,
+    )
+    if start is None:
+        raise IntegrationError(
+            f"{RECOVERY_UI}: no SetColor(UIElement ...): the recovery moved, "
+            "update the module"
+        )
+    groups, labels, body = [], [], None
+    for index in range(start, len(lines)):
+        line = lines[index]
+        if line.startswith("}"):
+            break
+        label = CASE_LABEL.match(line.strip())
+        if label is not None:
+            labels.append(label.group(1))
+            continue
+        if labels:
+            if body is None:
+                body = []
+            body.append((index, line))
+            if line.strip() == "break;":
+                groups.append((labels, body))
+                labels, body = [], None
+    if labels:
+        raise IntegrationError(
+            f"{RECOVERY_UI}: the case {', '.join(labels)} has no break;"
+        )
+    return groups
+
+
+def rewrite_colors(text, colors):
+    """The text with the last gr_color of every requested case rewritten.
+
+    A requested label rewrites the colour outside the fastbootd branch of its
+    case: the last gr_color(...) of the case body (a fastbootd branch comes
+    first, and the plain cases carry a single colour). The alpha of the
+    original tuple is kept when it is a plain number, 255 otherwise.
+    """
+    groups = color_groups(text)
+    every = sorted({label for labels, _ in groups for label in labels})
+    missing = [name for name in colors if name not in every]
+    if missing:
+        raise IntegrationError(
+            f"{RECOVERY_UI}: no case for {', '.join(missing)}"
+            f" (cases: {', '.join(every)})"
+        )
+    lines = text.splitlines(keepends=True)
+    for labels, body in groups:
+        wanted = next((colors[label] for label in labels if label in colors), None)
+        if wanted is None:
+            continue
+        index = next((at for at, line in reversed(body) if GR_COLOR.search(line)), None)
+        if index is None:
+            raise IntegrationError(
+                f"{RECOVERY_UI}: no gr_color( in the case {', '.join(labels)}: "
+                "the recovery moved, update the module"
+            )
+        line = lines[index]
+        match = GR_COLOR.search(line)
+        args = [argument.strip() for argument in match.group(1).split(",")]
+        alpha = args[-1] if args[-1].isdigit() else "255"
+        inside = f"0x{wanted[0]:02x}, 0x{wanted[1]:02x}, 0x{wanted[2]:02x}, {alpha}"
+        lines[index] = (
+            line[: match.start()] + f"gr_color({inside})" + line[match.end() :]
+        )
+    return "".join(lines)
+
+
+def case_color(text, label):
+    """The (red, green, blue) of the last gr_color of the named case, or None.
+
+    None says the case holds no plain colour (an expression, like the dimmed
+    tuples of an untouched recovery): verify reports the case as unread, and an
+    unknown label refuses loudly.
+    """
+    body = next((body for labels, body in color_groups(text) if label in labels), None)
+    if body is None:
+        raise IntegrationError(
+            f"{RECOVERY_UI}: no case for {label}: the recovery moved, update the module"
+        )
+    for _, line in reversed(body):
+        match = GR_COLOR.search(line)
+        if match is None:
+            continue
+        args = [argument.strip() for argument in match.group(1).split(",")]
+        try:
+            return tuple(int(argument, 0) for argument in args[:3])
+        except ValueError:
+            return None
+    raise IntegrationError(f"{RECOVERY_UI}: no gr_color( in the case {label}")
+
+
+def reset_recovery(tree):
+    """The upstream files of the recovery the module owns, back before any write."""
+    recovery = tree / RECOVERY
+    known = [
+        path for path in ("recovery_ui/screen_ui.cpp",) if (recovery / path).exists()
+    ]
+    if any(recovery.glob("res-*")):
+        known.append("res-*")
+    if not known:
+        return
+    code, _, err = patchset.git("checkout", "-q", "--", *known, cwd=str(recovery))
+    if code != 0:
+        raise IntegrationError(
+            f"git checkout in {recovery}: {err.strip() or 'unknown'}"
+        )
+
+
+def pictures_of(images):
+    """The caller res-<density>/<picture>.png files, refused when the directory has none."""
+    art = Path(images)
+    if not art.is_dir():
+        raise IntegrationError(f"{art}: no recovery picture directory")
+    ours = sorted(art.glob("res-*/*.png"))
+    if not ours:
+        raise IntegrationError(f"{art}: no recovery picture")
+    return ours
+
+
+def asset_install(tree, selection, options):
+    """What the given options of an asset module make of the tree, nothing else.
+
+    A given option is installed: the boot animation is copied and carried by
+    the board block (TARGET_BOOTANIMATION), the pictures replace the upstream
+    ones, the colours are rewritten. An option left out takes that part back
+    off: the upstream file is restored, the board line goes, so re-running
+    apply after dropping an option leaves the tree consistent with the options.
+    """
+    tree = Path(tree)
+    module = selection.module
+    lines = []
+    target = tree / EXTRA / module / "bootanimation.zip"
+    if options["bootanimation"]:
+        validate_bootanimation(options["bootanimation"])
+        lines.append(f"TARGET_BOOTANIMATION := {EXTRA / module / 'bootanimation.zip'}")
+        copy_same(target, options["bootanimation"])
+    elif target.exists():
+        target.unlink()
+    ensure(
+        tree / BOARD,
+        board_text(
+            (tree / BOARD).read_text(encoding="utf-8")
+            if (tree / BOARD).exists()
+            else "",
+            lines,
+            module,
+        ),
+    )
+    if not (tree / RECOVERY / ".git").exists():
+        if options["recovery_images"] is not None or options["recovery_colors"]:
+            raise IntegrationError(
+                f"{tree / RECOVERY}: is missing from the tree: the sync did not complete"
+            )
+        return [], []
+    reset_recovery(tree)
+    if options["recovery_colors"]:
+        path = tree / RECOVERY_UI
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            raise IntegrationError(f"{RECOVERY_UI}: {error}") from error
+        rewritten = rewrite_colors(text, options["recovery_colors"])
+        if rewritten != text:
+            path.write_text(rewritten, encoding="utf-8")
+    if options["recovery_images"] is not None:
+        for picture in pictures_of(options["recovery_images"]):
+            target = tree / RECOVERY / picture.parent.name / "images" / picture.name
+            if not target.is_file():
+                raise IntegrationError(f"the recovery no longer has {target}")
+            copy_same(target, picture)
+    return [], []
+
+
+def leftovers(tree, pathspec, what):
+    """The changes the recovery carries on the paths of the module, nothing given."""
+    code, out, _ = patchset.git(
+        "status",
+        "--porcelain",
+        "--",
+        pathspec,
+        cwd=str(tree / RECOVERY),
+    )
+    if code != 0:
+        return [f"{tree / RECOVERY}: cannot read the tree status"]
+    return [
+        f"{tree / RECOVERY}: carries a {what} change with none given: {line}"
+        for line in out.splitlines()
+        if line.strip()
+    ]
+
+
+def asset_verify(tree, selection, options):
+    """Every difference between the tree and the given options, in reading order."""
+    tree = Path(tree)
+    module = selection.module
+    paths = paths_of(module)
+    problems = []
+    try:
+        board = (tree / BOARD).read_text(encoding="utf-8")
+    except OSError:
+        board = ""
+        problems.append(f"{BOARD}: missing")
+    line = f"TARGET_BOOTANIMATION := {EXTRA / module / 'bootanimation.zip'}"
+    target = tree / EXTRA / module / "bootanimation.zip"
+    if paths["begin"] not in board:
+        problems.append(f"{BOARD}: this repository's block is missing")
+    if options["bootanimation"]:
+        if line not in board:
+            problems.append(f"{BOARD}: does not set {line}")
+        try:
+            want = options["bootanimation"].read_bytes()
+            if target.read_bytes() != want:
+                problems.append(f"{target}: does not carry the given boot animation")
+        except OSError as error:
+            problems.append(f"{target}: {error}")
+    else:
+        if paths["begin"] in board and line in board:
+            problems.append(f"{BOARD}: still sets {line} with no boot animation given")
+        if target.exists():
+            problems.append(
+                f"{target}: is still in the tree with no boot animation given"
+            )
+    if not (tree / RECOVERY / ".git").exists():
+        if options["recovery_colors"] or options["recovery_images"] is not None:
+            problems.append(f"{tree / RECOVERY}: is missing from the tree")
+        return problems
+    if options["recovery_colors"]:
+        path = tree / RECOVERY_UI
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            problems.append(str(error))
+            text = None
+        if text is not None:
+            for name, wanted in options["recovery_colors"].items():
+                try:
+                    current = case_color(text, name)
+                except IntegrationError as error:
+                    problems.append(str(error))
+                    continue
+                if current is None:
+                    problems.append(
+                        f"{RECOVERY_UI}: {name} holds no plain colour "
+                        "(the recovery moved, update the module)"
+                    )
+                elif current != wanted:
+                    problems.append(
+                        f"{RECOVERY_UI}: {name} is {current}, not the colour given"
+                    )
+    else:
+        problems += leftovers(tree, "recovery_ui/screen_ui.cpp", "colour")
+    if options["recovery_images"] is not None:
+        ours = []
+        try:
+            ours = pictures_of(options["recovery_images"])
+        except IntegrationError as error:
+            problems.append(str(error))
+        for picture in ours:
+            to = tree / RECOVERY / picture.parent.name / "images" / picture.name
+            try:
+                if to.read_bytes() != picture.read_bytes():
+                    problems.append(f"{to}: does not carry the given picture")
+            except OSError as error:
+                problems.append(f"{to}: {error}")
+    else:
+        problems += leftovers(tree, "res-*", "picture")
+    return problems
+
 
 def patch_files(patch):
     """The files a patch changes, read from its own headers."""
@@ -431,7 +775,11 @@ def select(contract_path, module_name, sources, patches_arg):
         if not declared:
             raise IntegrationError(f"{contract_path}: the contract declares no modules")
         module = modules.get(declared, module_name)
-        patches = [Path(patches_arg)] if patches_arg else [module["patches"]]
+        patches = (
+            [Path(patches_arg)]
+            if patches_arg
+            else ([module["patches"]] if "patches" in module else [])
+        )
         return Selection(
             module_name,
             list(module["sources"]),
@@ -485,11 +833,13 @@ def apply_patches(tree, contract, patch_dirs, names):
         patchset.apply_set(dest, files)
 
 
-def install(tree, contract, selection, device=None):
+def install(tree, contract, selection, device=None, options=None):
     tree = Path(tree)
     names = selection.names
     if not (tree / ".repo").is_dir():
         raise IntegrationError(f"{tree}: not a synced tree (no .repo)")
+    if not names:
+        return asset_install(tree, selection, options or {})
     found = source_modules(tree, contract, names)
     packages, _ = installed([m for name in names for m in found[name]])
     apply_patches(tree, contract, selection.patches, names)
@@ -536,10 +886,12 @@ def install(tree, contract, selection, device=None):
     return packages, wired
 
 
-def verify(tree, contract, selection, device=None):
+def verify(tree, contract, selection, device=None, options=None):
     """Every difference between the tree and what apply writes, in reading order."""
     tree = Path(tree)
     names = selection.names
+    if not names:
+        return asset_verify(tree, selection, options or {})
     paths = paths_of(selection.module)
     problems = []
     try:
@@ -654,6 +1006,8 @@ def check_output(tree, product_out, contract, selection):
     """The installed paths of the sources' modules and the kernel's fragment options."""
     tree, out = Path(tree), Path(product_out)
     names = selection.names
+    if not names:
+        return []
     problems = []
     try:
         found = source_modules(tree, contract, names)
@@ -728,11 +1082,17 @@ def main(argv=None):
             help="device codename (default: ASTRALOID_DEVICE or DEVICE env, "
             "else the one device/*/*/AndroidProducts.mk of the tree)",
         )
+        sub.add_argument("--bootanimation", default="")
+        sub.add_argument("--recovery-images", default="", dest="recovery_images")
+        sub.add_argument("--recovery-colors", default="", dest="recovery_colors")
     out = commands.add_parser("check-output", parents=[common])
     out.add_argument("product_out")
     out.add_argument("--tree", required=True)
     out.add_argument("--module", default="")
     out.add_argument("--source", action="append", default=[])
+    out.add_argument("--bootanimation", default="")
+    out.add_argument("--recovery-images", default="", dest="recovery_images")
+    out.add_argument("--recovery-colors", default="", dest="recovery_colors")
     flash_cmd = commands.add_parser("flash")
     flash_cmd.add_argument("zip")
     flash_cmd.add_argument("--serial", required=True)
@@ -748,14 +1108,29 @@ def main(argv=None):
                 f"no source named {', '.join(missing)} in {args.contract}"
             )
         selection = select(args.contract, args.module, args.source, args.patches)
+        options = {
+            "bootanimation": Path(args.bootanimation) if args.bootanimation else None,
+            "recovery_images": (
+                Path(args.recovery_images) if args.recovery_images else None
+            ),
+            "recovery_colors": (
+                parse_colors(args.recovery_colors) if args.recovery_colors else None
+            ),
+        }
         if args.command == "apply":
             device = (
                 args.device
                 or os.environ.get("ASTRALOID_DEVICE")
                 or os.environ.get("DEVICE")
             )
-            packages, wired = install(args.tree, contract, selection, device or None)
-            print(f"apply: {args.tree}: {', '.join(packages)}")
+            packages, wired = install(
+                args.tree, contract, selection, device or None, options
+            )
+            print(
+                f"apply: {args.tree}: {', '.join(packages)}"
+                if packages
+                else f"apply: {args.tree}: {selection.module} (assets)"
+            )
             for relative in wired:
                 print(f"apply: product inherit added to {relative}")
             return 0
@@ -765,7 +1140,7 @@ def main(argv=None):
                 or os.environ.get("ASTRALOID_DEVICE")
                 or os.environ.get("DEVICE")
             )
-            problems = verify(args.tree, contract, selection, device or None)
+            problems = verify(args.tree, contract, selection, device or None, options)
         else:
             problems = check_output(args.tree, args.product_out, contract, selection)
     except (IntegrationError, modules.ModuleError, projects.ProjectError) as error:

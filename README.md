@@ -70,6 +70,9 @@ product/board/sepolicy wiring, and verifies the tree. Inputs:
 | `local_path` | | Existing checkout of this repository on the runner instead of the action's own checkout |
 | `repository` | the action's repository | Another fork of this repository |
 | `ref` | the action's ref | Another branch, tag or commit of this repository |
+| `bootanimation` |  | Optional file of a boot animation (a zip with a `desc.txt`) to install as `TARGET_BOOTANIMATION`; empty adds none |
+| `recovery-images` |  | Optional directory of recovery pictures (`res-<density>/<picture>.png`) replacing the upstream ones; empty keeps the upstream pictures |
+| `recovery-colors` |  | Optional colours of the recovery UI, `NAME=RRGGBB` pairs (NAME is a `UIElement` case of `SetColor`); empty keeps the upstream colours |
 
 ### Full job (reusable workflow)
 
@@ -93,7 +96,9 @@ jobs:
 Inputs: `device` (required), `branch`, `variant`, `module`, `sources`, `manifest_url`,
 `tree` (path of the tree, default `lineage`), `build` (default `false`),
 `runs_on` (JSON list of runner labels, default `["self-hosted","linux","x64"]`),
-`stack_repository` and `stack_ref` (where this repository is taken from).
+`stack_repository` and `stack_ref` (where this repository is taken from). The optional
+`bootanimation`, `recovery-images` and `recovery-colors` brand the boot animation and
+the recovery of the tree (the asset modules, such as `branding`)
 
 ### From the command line
 
@@ -136,7 +141,7 @@ Adding a module for a maintainer:
    --module <name>`), `patches/<source>/` for the sources it patches,
    `overlay/`, `tests/` and a `README.md`.
 2. Declare it in the `modules` list of `contract/interfaces.json` with its
-   name, description, sources, `modules/<name>/patches` directory and files.
+   name, description, sources, `modules/<name>/patches` directory and files (an asset module declares an empty `sources` and carries no `patches`)
 3. Run `python3 tools/module_registry.py check` and the module tests.
 
 One step per module in a caller's workflow: the `module` input picks the module
@@ -153,12 +158,31 @@ fragment, board block and kernel fragment are written.
 
 With `module` left out, `linux` is installed, as before.
 
+An asset module (empty `sources`) pins no project and carries no patch set:
+`branding` installs only what the caller gives it - the optional boot
+animation, the optional recovery pictures and the recovery colour codes:
+
+```yaml
+      - name: Add the branding
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          module: branding
+          tree: ${{ github.workspace }}/lineage
+          bootanimation: ${{ github.workspace }}/branding/bootanimation.zip
+          recovery-images: ${{ github.workspace }}/branding/recovery
+          recovery-colors: HEADER=#f2d974, MENU_BG=#141c45
+```
+
+Whatever is left out (or dropped from a later call) leaves the upstream files
+of the tree in place. `modules/branding/README.md` holds the formats and the
+list of the colour cases.
+
 ## Repository layout
 
 - `contract/interfaces.json`: the pinned sources, the declared modules and the
   interfaces checked between them.
 - `modules/`: one directory per extension module; `modules/linux/` is the
-  Linux application stack.
+  Linux application stack and `modules/branding/` the branding template.
 - `manifests/device.xml`: the Thor device manifest.
 - `tools/`: the module and manifest generators, the patch applier, the
   integration tool, the pure-tree restore, the cleanup helper and the checks.

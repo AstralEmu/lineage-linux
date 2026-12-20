@@ -38,6 +38,14 @@
         "modules/linux/overlay/BoardConfigExtra.mk",
         "modules/linux/overlay/kernel/container.config"
       ]
+    },
+    {
+      "name": "branding",
+      "description": "Branding and recovery template: an optional boot animation, optional recovery pictures and recovery colours, all given by the caller; the tree keeps its own recovery revision",
+      "sources": [],
+      "files": [
+        "modules/branding/README.md"
+      ]
     }
   ],
   "interfaces": [
