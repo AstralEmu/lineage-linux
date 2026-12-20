@@ -9,7 +9,7 @@
 # on without turning anything into a module.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
-TMPDIR=${TMPDIR:-$HOME/.cache/astraloid/tmp}
+TMPDIR=${TMPDIR:-$HOME/.cache/linux-android/tmp}
 mkdir -p "$TMPDIR"
 export TMPDIR
 work=$(mktemp -d "$TMPDIR/kernel-test.XXXXXX")
@@ -80,8 +80,8 @@ fi
 # TARGET_KERNEL_CONFIG name list, resolved under arch/<arch>/configs, then the
 # installed container.config last, each through merge_config.sh and olddefconfig,
 # all out of tree (O=) so the synced sources keep no generated file.
-astraloid_home=${ASTRALOID_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/astraloid}
-tree=$astraloid_home/tree
+linux_android_home=${LINUX_ANDROID_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/linux-android}
+tree=$linux_android_home/tree
 shopt -s nullglob
 merge_scripts=("$tree"/kernel/*/*/scripts/kconfig/merge_config.sh)
 boards=("$tree"/device/*/*/BoardConfig*.mk)
