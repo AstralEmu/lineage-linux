@@ -1,0 +1,87 @@
+# Defaults extension module
+
+First-boot defaults on a LineageOS/AOSP tree through standard Android settings
+keys (owner order 2026-12-19 22:40Z: refresh rate or unlock are Android
+settings, never imposed or configured by the Thor Assistant). The module is
+the generic part of the Astraloid overlay defaults (the parity settings steps
+and the swappiness helper), with none of the Thor-specific values: no
+screensaver RRO (the dreams defaults name the Thor dreams service) and no
+debloat list (not a settings key, no caller-configurable value).
+
+## What it adds to a tree
+
+- `vendor/extra/defaults/`: this directory, copied by `tools/integrate.py apply`
+  (the module has no sources, so `apply` copies its `overlay/` files);
+- `vendor/extra/defaults/options.conf`: written by `apply` from the options of
+  the contract and the caller's `--option` values, copied to
+  `etc/defaults/options.conf` of both system_ext (settings steps) and vendor
+  (swappiness helper) by the product fragment;
+- the inherit line `$(call inherit-product-if-exists,
+  vendor/extra/defaults/product.mk)` in `vendor/extra/product.mk`, written by
+  `apply`;
+- `defaults-settings` (`sh_binary`, system_ext): the settings steps and their init
+  service, run as `shell` (the platform shell domain already holds the
+  permissions of these commands, like the Astraloid parity service);
+- `defaults-swappiness` (`vendor` init files copied by the product fragment):
+  writes `vm.swappiness` as root once the kernel post-boot oneshot stopped and
+  once on `boot_completed` for a tree with no post-boot script.
+
+## The keys
+
+| Option (conf key) | Standard mechanism | Default |
+| --- | --- | --- |
+| `screen_off_timeout` | `settings put system screen_off_timeout` (ms) | 300000 |
+| `peak_refresh_rate` | `settings put system peak_refresh_rate` (Hz) | 120 |
+| `min_refresh_rate` | `settings put system min_refresh_rate` (Hz) | 120 |
+| `lockscreen_disabled` | `locksettings set-disabled` | true |
+| `ui_night_mode` | `cmd uimode night `<yes|no|auto>` | yes |
+| `wifi_scan_throttle_enabled` | `cmd wifi set-scan-throttling-enabled` (root only, its own service) | 0 |
+| `vm_swappiness` | root write to `/proc/sys/vm/swappiness` at every boot | 0 |
+
+Every settings step is recorded in a global setting (`defaults_step_<step>`)
+only when it succeeded and never runs again: a later choice of the user
+stays, a factory reset clears the records with the settings and the defaults
+apply again, and a failed step is retried at the next boot (the record keys
+follow the Astraloid parity script). A value the script cannot validate (a
+timeout that is not a number, a night mode outside yes/no/auto and so on)
+keeps failing loudly instead of writing garbage. `vm_swappiness` is a
+sysctl, not a settings key: it is re-written every boot (the sysctl resets at
+every boot), skipped with a log line when the conf carries no value or the
+node is read-only.
+
+## Setting the values as a caller
+
+The conf is generated, never hand-edited (`verify` flags a hand edit).
+The caller sets values with `--option`, repeatable:
+
+````sh
+python3 tools/integrate.py apply /path/to/tree --module defaults \
+    --option peak_refresh_rate=144 --option lockscreen_disabled=false
+````
+
+A value already in the tree conf wins over the declared default, so a re-run
+without `--option` keeps what the caller chose. Through the composite action,
+the space-separated list goes to the `module_options` input; the reusable
+workflow carries the same `module_options` input. Unknown or empty keys are
+refused at `apply` and flagged by `verify`.
+
+## Tests
+
+`bash modules/defaults/tests/test.sh` (run from the repository root) proves the
+runtime behaviour with command shims: every step applies its conf value once,
+a second run keeps the applied values, a user choice pre-recorded is kept, an
+invalid value fails the step without being written, and the swappiness helper
+writes the configured value or skips cleanly without one and on a read-only
+node. The integration tests of the module shape live in `tests/test_defaults_module.py`
+of the repository.
+
+## Not verified yet
+
+A ROM build with this module and its boot. The apply/verify side is proven
+against a fake tree, the runtime side against the command shims and by running
+the two scripts by hand on an AYN Thor (Android 17, 2026-12-20): the six
+settings steps applied, a second run kept a user choice and the swappiness
+helper wrote its value. The init triggers are not proven: on that device an
+existing `init.svc.kernel-post-boot=stopped` service of the same form never
+started at boot, and the `boot_completed` trigger of the swappiness helper can
+lose the race against the vendor post-boot script.

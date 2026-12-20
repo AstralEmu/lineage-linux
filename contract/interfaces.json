@@ -38,6 +38,50 @@
         "modules/linux/overlay/BoardConfigExtra.mk",
         "modules/linux/overlay/kernel/container.config"
       ]
+    },
+    {
+      "name": "defaults",
+      "description": "First-boot defaults through standard Android settings keys: screen timeout, refresh-rate range, lockscreen, night mode, Wi-Fi scan throttling and vm.swappiness, values set by the caller",
+      "sources": [],
+      "options": {
+        "screen_off_timeout": {
+          "description": "screen-off timeout in milliseconds (Settings.System screen_off_timeout)",
+          "default": "300000"
+        },
+        "peak_refresh_rate": {
+          "description": "highest refresh rate in Hz (Settings.System peak_refresh_rate)",
+          "default": "120"
+        },
+        "min_refresh_rate": {
+          "description": "lowest refresh rate in Hz (Settings.System min_refresh_rate)",
+          "default": "120"
+        },
+        "lockscreen_disabled": {
+          "description": "true or false: locksettings set-disabled (the lockscreen state)",
+          "default": "true"
+        },
+        "ui_night_mode": {
+          "description": "yes, no or auto: cmd uimode night (Settings.Secure ui_night_mode)",
+          "default": "yes"
+        },
+        "wifi_scan_throttle_enabled": {
+          "description": "0 or 1: cmd wifi set-scan-throttling-enabled (Wi-Fi config store, run as root)",
+          "default": "0"
+        },
+        "vm_swappiness": {
+          "description": "vm.swappiness value written at every boot",
+          "default": "0"
+        }
+      },
+      "files": [
+        "modules/defaults/README.md",
+        "modules/defaults/overlay/Android.bp",
+        "modules/defaults/overlay/product.mk",
+        "modules/defaults/overlay/defaults-settings.sh",
+        "modules/defaults/overlay/defaults-settings.rc",
+        "modules/defaults/overlay/init/defaults-swappiness.sh",
+        "modules/defaults/overlay/init/defaults-swappiness.rc"
+      ]
     }
   ],
   "interfaces": [
