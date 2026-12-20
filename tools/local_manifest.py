@@ -2,19 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 """Write the repo local manifest from the pinned projects of the contract.
 
-The manifest adds the projects of contract/interfaces.json (the Linux stack) to
-a synced LineageOS tree, at the path and the revision the contract gives them.
-repo merges a local manifest over the tree's own default.xml; each project is
-preceded by a remove-project, so a project that takes the path of an existing
-one (external/zstd) replaces it instead of colliding with it. Nothing
-device-specific is written here: add a project to the contract and regenerate.
+The manifest adds the projects of a contract module to a synced LineageOS tree,
+at the path and the revision the contract gives them. repo merges a local
+manifest over the tree's own default.xml; each project is preceded by a
+remove-project, so a project that takes the path of an existing one
+(external/zstd) replaces it instead of colliding with it. Nothing
+device-specific is written here: declare a module in the contract and
+regenerate.
 
-  local_manifest.py [--contract FILE] [--output FILE] [--check] [--source NAME]...
+  local_manifest.py [--contract FILE] [--output FILE] [--check]
+                    [--module NAME | --source NAME...]
 
 --check compares the file with what the contract says and exits 1 when it
 differs; CI runs it, so a moved pin cannot leave a stale manifest behind.
---source writes only the named sources: a tree that must not take another
-source of the contract (the Linux build leaves Launcher3 out) names its own.
+--module writes the manifest of one declared module (default: the default
+module when the contract declares modules); --source writes only the named
+sources (a tree that must not take another source of the module, or a contract
+without modules).
 """
 
 import argparse
@@ -25,11 +29,12 @@ from urllib.parse import urlsplit
 from xml.parsers import expat
 from xml.sax.saxutils import quoteattr
 
+import module_registry as modules
 import projects
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = ROOT / "contract/interfaces.json"
-OUTPUT = ROOT / "manifests/linux.xml"
+OUTPUT = ROOT / "modules" / modules.DEFAULT / "manifest.xml"
 
 
 def remote_for(url):
@@ -97,13 +102,28 @@ def render(contract):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--contract", default=CONTRACT)
-    parser.add_argument("--output", default=OUTPUT)
+    parser.add_argument("--output", default="")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--module", default="")
     parser.add_argument("--source", action="append", default=[])
     args = parser.parse_args(argv)
     try:
         contract = projects.load(args.contract)
-        if args.source:
+        if args.module and args.source:
+            raise projects.ProjectError(
+                "name one --module or the --source list, not both"
+            )
+        declared = modules.load(args.contract)
+        chosen = ""
+        if args.module or (declared and not args.source):
+            if not declared:
+                raise projects.ProjectError(
+                    f"{args.contract}: the contract declares no modules"
+                )
+            chosen = args.module or modules.DEFAULT
+            module = modules.get(declared, chosen)
+            contract = {name: contract[name] for name in module["sources"]}
+        elif args.source:
             missing = sorted(name for name in args.source if name not in contract)
             if missing:
                 raise projects.ProjectError(
@@ -111,27 +131,29 @@ def main(argv=None):
                 )
             contract = {name: contract[name] for name in args.source}
         text = render(contract)
-    except projects.ProjectError as error:
+    except (projects.ProjectError, modules.ModuleError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    output = Path(args.output) if args.output else OUTPUT
+    if chosen and not args.output:
+        output = modules.contract_root(args.contract) / f"modules/{chosen}/manifest.xml"
     if args.check:
         try:
-            current = Path(args.output).read_text(encoding="utf-8")
+            current = output.read_text(encoding="utf-8")
         except OSError:
             print(
-                f"error: {args.output} is missing: run tools/local_manifest.py",
+                f"error: {output} is missing: run tools/local_manifest.py",
                 file=sys.stderr,
             )
             return 1
         if current != text:
             print(
-                f"error: {args.output} does not match the contract: run tools/local_manifest.py",
+                f"error: {output} does not match the contract: run tools/local_manifest.py",
                 file=sys.stderr,
             )
             return 1
-        print(f"{args.output}: matches the contract")
+        print(f"{output}: matches the contract")
         return 0
-    output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(text, encoding="utf-8")
     print(f"{output}: {len(contract)} project(s)")

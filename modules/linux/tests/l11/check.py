@@ -12,9 +12,9 @@ pinned sources that the contract (contract/interfaces.json) does not cover yet.
 
 import re
 import sys
-import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
+from xml.parsers import expat
 
 A = "{http://schemas.android.com/apk/res/android}"
 CHECKS: list[tuple[str, str, Callable[..., list[str] | None]]] = []
@@ -95,6 +95,42 @@ def a2(w, l):
     return missing
 
 
+class Node:
+    """One XML element of a manifest, read with expat (no ElementTree on the input)."""
+
+    def __init__(self, tag, attrs):
+        self.tag = tag
+        self.attrs = attrs
+        self.children = []
+
+    def get(self, name):
+        return self.attrs.get(name)
+
+    def iter(self, tag):
+        if self.tag == tag:
+            yield self
+        for child in self.children:
+            yield from child.iter(tag)
+
+
+def parse_xml(path):
+    """The root Node of an XML file."""
+    root = Node("#document", {})
+    stack = [root]
+    # Namespaced names come out as "uri}local"; the checks look them up as "{uri}local".
+    parser = expat.ParserCreate(namespace_separator="}")
+
+    def start(tag, attrs):
+        node = Node(tag, {("{" + k if "}" in k else k): v for k, v in attrs.items()})
+        stack[-1].children.append(node)
+        stack.append(node)
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = lambda _tag: stack.pop()
+    parser.Parse(Path(path).read_bytes(), True)
+    return root
+
+
 @check(
     "A3", "the shortcuts are spread over the launcher activities the manifest declares"
 )
@@ -107,7 +143,7 @@ def a3(w, l):
     )
     if missing:
         return missing
-    manifest = ET.parse(w.root / "AndroidManifest.xml").getroot()
+    manifest = parse_xml(w.root / "AndroidManifest.xml")
     aliases = [
         alias
         for alias in manifest.iter("activity-alias")
@@ -415,7 +451,7 @@ def c3(w, l):
     authority = literal(text, "AUTHORITY")
     if not authority or authority not in (w.read("AndroidManifest.xml") or ""):
         return [f"ClipProvider's {authority} is not declared in the manifest"]
-    manifest = ET.parse(w.root / "AndroidManifest.xml").getroot()
+    manifest = parse_xml(w.root / "AndroidManifest.xml")
     provider = next(
         (p for p in manifest.iter("provider") if p.get(A + "authorities") == authority),
         None,
@@ -458,7 +494,7 @@ def main(argv):
     for ident, what, fn in CHECKS:
         try:
             problems = fn(wayland, launcher) or []
-        except (ET.ParseError, OSError) as error:
+        except (expat.ExpatError, OSError) as error:
             problems = [repr(error)]
         if problems:
             failures += 1

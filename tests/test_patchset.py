@@ -103,6 +103,14 @@ class PatchsetTest(unittest.TestCase):
     def cached_file(self):
         return self.tmp / "cache" / "Demo" / "change.txt"
 
+    def test_legacy_contract_reads_the_tree_top_patches_directory(self):
+        saved = patchset.ROOT
+        self.addCleanup(setattr, patchset, "ROOT", saved)
+        patchset.ROOT = self.tmp
+        contract = projects.load(self.contract)
+        sets, problems = patchset.all_sets(contract, self.contract)
+        self.assertEqual((sorted(sets), problems), (["Demo"], []))
+
     # -- check -----------------------------------------------------------------
     def test_check_accepts_a_valid_set(self):
         code, out, err = self.run_tool("check")
@@ -595,7 +603,7 @@ class CommittedLayoutTest(unittest.TestCase):
                 "HEAD",
                 "--",
                 "contract",
-                "patches",
+                "modules",
             ],
             check=True,
             capture_output=True,
@@ -620,8 +628,6 @@ class CommittedLayoutTest(unittest.TestCase):
                     "check",
                     "--contract",
                     str(dest / "contract/interfaces.json"),
-                    "--patches",
-                    str(dest / "patches"),
                 ]
             )
         self.assertEqual((code, err.getvalue()), (0, ""))
