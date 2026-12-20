@@ -795,13 +795,14 @@ class RealLinuxModuleTest(unittest.TestCase):
         code, _, err = self.call_integrate("apply", str(self.tree), "--module", "nope")
         self.assertEqual(code, 2)
         self.assertIn(
-            "no module named nope in the contract (declared: defaults, linux, pixel-shift)",
+            "no module named nope in the contract "
+        "(declared: defaults, dock, linux, pixel-shift)",
             err,
         )
 
     def test_real_contract_declares_linux_and_its_manifest_matches(self):
         declared = modules.load(ROOT / "contract/interfaces.json")
-        self.assertEqual(sorted(declared), ["defaults", "linux", "pixel-shift"])
+        self.assertEqual(sorted(declared), ["defaults", "dock", "linux", "pixel-shift"])
         self.assertEqual(
             declared["linux"]["sources"], ["PcWayland", "PcTerminal", "zstd"]
         )
