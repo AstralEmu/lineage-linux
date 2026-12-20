@@ -28,7 +28,7 @@ done
 if grep -nE '^[^#]*/usr/lib64' "$pw/x11/build_bundle.sh" "$pw/x11/build_in_container.sh"; then
 	die 'the bundle build still names the library folder of one architecture'
 fi
-if grep -nE '^[^#]*set-interpreter "\$ROOT/lib/ld-' "$pw/x11/build_bundle.sh" "$pw/x11/build_in_container.sh"; then
+if grep -nE "^[^#]*set-interpreter \"\\\$ROOT/lib/ld-" "$pw/x11/build_bundle.sh" "$pw/x11/build_in_container.sh"; then
 	die 'the bundle build still names the loader of one architecture'
 fi
 grep -Fq 'bundle_loader' "$pw/x11/build_in_container.sh" \
