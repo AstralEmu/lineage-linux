@@ -40,6 +40,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import apps_module
 import kernel_config
 import local_manifest
 import module_registry as modules
@@ -456,6 +457,8 @@ class Selection:
     declared module (None for a contract without modules) and the caller's
     --option values."""
 
+    apps = ""
+
     def __init__(
         self,
         module,
@@ -612,6 +615,21 @@ def options_values(tree, module, overrides):
     return values
 
 
+def generator(selection):
+    """The generator of the selected module, or None."""
+    return (selection.declared or {}).get("generator")
+
+
+def target_abi(tree, option):
+    """The ABI of the {abi} asset placeholder: the caller's option, else the one
+    TARGET_CPU_ABI of the device board files ("" when they do not say)."""
+    if option != "auto":
+        return option
+    boards = sorted(Path(tree).glob("device/*/*/BoardConfig*.mk"))
+    found = set(board_value(boards, "TARGET_CPU_ABI"))
+    return found.pop() if len(found) == 1 else ""
+
+
 def install(tree, contract, selection, device=None):
     tree = Path(tree)
     names = selection.names
@@ -686,10 +704,17 @@ def install(tree, contract, selection, device=None):
                 tree / EXTRA / selection.module / relative,
                 source.read_text(encoding="utf-8"),
             )
+        values = {}
         if module.get("options"):
             values = options_values(tree, module, selection.options)
             ensure(
                 tree / EXTRA / module["name"] / CONF_NAME, options_text(module, values)
+            )
+        if generator(selection):
+            packages = apps_module.apply(
+                tree / EXTRA / module["name"],
+                selection.apps,
+                target_abi(tree, values["abi"]),
             )
     return packages, wired
 
@@ -754,6 +779,11 @@ def verify(tree, contract, selection, device=None):
                         problems.append(
                             f"{conf.relative_to(tree)}: no {key}: re-run apply"
                         )
+        if generator(selection):
+            try:
+                problems.extend(apps_module.verify(dest, selection.apps))
+            except apps_module.AppsError as error:
+                problems.append(str(error))
     if packages or not names:
         try:
             if paths["inherit"] not in (tree / EXTRA / "product.mk").read_text(
@@ -889,6 +919,10 @@ def check_output(tree, product_out, contract, selection):
             _, paths = installed([m for name in names for m in found[name]])
         except IntegrationError as error:
             return [str(error)]
+    if generator(selection):
+        paths = apps_module.installed_paths(tree / EXTRA / selection.module)
+        if not paths:
+            problems.append(f"{EXTRA / selection.module}: no app applied")
     if not out.is_dir():
         raise IntegrationError(f"{out}: no such product output directory")
     for path in paths:
@@ -955,6 +989,11 @@ def main(argv=None):
         sub.add_argument("--source", action="append", default=[])
         sub.add_argument("--option", action="append", default=[], metavar="KEY=VALUE")
         sub.add_argument(
+            "--apps",
+            default="",
+            help="JSON array of the apps of the apps module (see its README)",
+        )
+        sub.add_argument(
             "--device",
             default="",
             help="device codename (default: ASTRALOID_DEVICE or DEVICE env, "
@@ -994,6 +1033,9 @@ def main(argv=None):
                     f"module {selection.module}: no option named {', '.join(unknown)}"
                 )
         selection.options = options
+        selection.apps = getattr(args, "apps", "")
+        if selection.apps and not generator(selection):
+            raise IntegrationError(f"module {selection.module} takes no apps")
         if args.command == "apply":
             device = (
                 args.device
@@ -1014,7 +1056,12 @@ def main(argv=None):
             problems = verify(args.tree, contract, selection, device or None)
         else:
             problems = check_output(args.tree, args.product_out, contract, selection)
-    except (IntegrationError, modules.ModuleError, projects.ProjectError) as error:
+    except (
+        IntegrationError,
+        apps_module.AppsError,
+        modules.ModuleError,
+        projects.ProjectError,
+    ) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     for problem in problems:

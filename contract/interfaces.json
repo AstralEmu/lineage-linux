@@ -104,6 +104,21 @@
       ]
     },
     {
+      "name": "apps",
+      "description": "Preinstall the apps the caller declares (sources, hashes, licenses, default permissions), none built in",
+      "sources": [],
+      "generator": "apps",
+      "options": {
+        "abi": {
+          "description": "ABI for the {abi} asset placeholder; auto reads TARGET_CPU_ABI from the device board files",
+          "default": "auto"
+        }
+      },
+      "files": [
+        "modules/apps/README.md"
+      ]
+    },
+    {
       "name": "pixel-shift",
       "description": "OLED burn-in mitigation: a system_server service and a static resource overlay that shift the content of every panel by a few pixels over time",
       "sources": [],
