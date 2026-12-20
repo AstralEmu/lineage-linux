@@ -184,13 +184,12 @@ def validate(contract, root, where):
                 value = option["default"]
                 if (
                     not isinstance(value, str)
-                    or not value
                     or value != value.strip()
                     or "\n" in value
                 ):
                     raise ModuleError(
-                        f"{here}: option {key}: default must be a non-empty "
-                        "single-line string"
+                        f"{here}: option {key}: default must be a single-line "
+                        "string (empty: the caller sets the value)"
                     )
         base = root / module_dir / "overlay"
         modules[name] = {
