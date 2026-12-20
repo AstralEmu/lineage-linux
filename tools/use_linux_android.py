@@ -256,6 +256,7 @@ def run(
             "restore",
             "--tree",
             str(tree),
+            "--any-revision",
         ]
         for name in with_patches:
             restore_args += ["--source", name]
