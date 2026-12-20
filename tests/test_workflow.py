@@ -63,15 +63,20 @@ class NegativeScanTest(unittest.TestCase):
     """
 
     def test_no_astraloid_literal_under_the_pipeline_dirs(self):
-        matches = []
-        for name in SCAN_DIRS:
-            for path in sorted((ROOT / name).rglob("*")):
-                if not path.is_file() or "__pycache__" in path.parts:
-                    continue
-                text = path.read_text(encoding="utf-8", errors="replace")
-                for number, line in enumerate(text.splitlines(), 1):
-                    if "astraloid" in line.lower():
-                        matches.append(f"{path.relative_to(ROOT)}:{number}")
+        paths = sorted(
+            p
+            for name in SCAN_DIRS
+            for p in (ROOT / name).rglob("*")
+            if p.is_file() and "__pycache__" not in p.parts
+        )
+        matches = [
+            f"{path.relative_to(ROOT)}:{number}"
+            for path in paths
+            for number, line in enumerate(
+                path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+            )
+            if "astraloid" in line.lower()
+        ]
         self.assertEqual(matches, [])
 
     def test_readme_exempt_lines_are_the_only_ones_left(self):
