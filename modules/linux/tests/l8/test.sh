@@ -3,16 +3,16 @@
 # L8: PcWayland full screen on arm64, the wl_shm path, no freeform.
 #
 # Fetches the pinned PcWayland checkout (contract/interfaces.json), applies
-# patches/PcWayland/*.patch in sorted order, and judges the result two ways:
+# modules/linux/patches/PcWayland/*.patch in sorted order, and judges the result two ways:
 #   - native: builds the compositor's host tests and runs the shell suite; the
 #     new checks pass, and the same suite fails once the dmabuf gate is removed
 #     (the test bites);
 #   - Kotlin: the windowing paths read the freeform feature at runtime and set no
 #     launch bounds without it, so no device is named anywhere.
 # The host toolchain is used when it has the wayland headers; otherwise the
-# container of tests/Containerfile.l8 builds and runs the same commands.
+# container of modules/linux/tests/Containerfile.l8 builds and runs the same commands.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l8-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
@@ -37,7 +37,7 @@ fi
 # A scratch copy: the patches are applied here, the cache stays at the pin.
 cp -a "$cache" "$work/pcwayland"
 git -C "$work/pcwayland" checkout -q -- .
-for patch in "$root"/patches/PcWayland/*.patch; do
+for patch in "$root"/modules/linux/patches/PcWayland/*.patch; do
     git -C "$work/pcwayland" apply --check "$patch" || die "$(basename "$patch") does not apply to the pin"
     git -C "$work/pcwayland" apply "$patch"
 done
@@ -77,7 +77,7 @@ if pkg-config --exists wayland-server wayland-client xkbcommon 2>/dev/null \
 else
     image=localhost/lineage-linux-l8-test
     podman build -q --build-arg "IMAGE=${L8_IMAGE:-docker.io/library/debian:stable-slim}" \
-        -t "$image" -f "$root/tests/Containerfile.l8" "$root/tests" >/dev/null
+        -t "$image" -f "$root/modules/linux/tests/Containerfile.l8" "$root/modules/linux/tests" >/dev/null
     run_native() {
         podman run --rm --network none -v "$1:/src:ro,z" -v "$work:/work:z" -w /src "$image" \
             sh -c 'rm -rf /work/tree && cp -a /src /work/tree && cd /work/tree && make -j"$(nproc)" build/test_wl_shell >/dev/null && ./build/test_wl_shell'

@@ -5,12 +5,12 @@
 #
 # Fetches the pinned PcWayland and Launcher3 checkouts (contract/interfaces.json) and checks the
 # facts the two apps must agree on: the launcher entry of every Linux app, the task identity of
-# its window, the close path and the clipboard. tests/l11/check.py holds the checks; this script
+# its window, the close path and the clipboard. modules/linux/tests/l11/check.py holds the checks; this script
 # runs them on the pins, then proves each one bites by mutating one anchor of a hard-linked copy.
 #
 # Nothing here starts a container, a compositor or a device; a device is proven by L13.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l11-test.XXXXXX")
 trap 'rm -rf "${work}"' EXIT

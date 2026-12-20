@@ -8,23 +8,23 @@
 #   - the contract: every interface of the chain is at its pin (tools/check_contract.py, the L9-*
 #     entries of the contract);
 #   - keyboard and touch at the compositor: the pinned native tests test_wl_input and test_keymap,
-#     built by native/Makefile, and tests/l9/test_wl_touch.cc, which drives the seat the way
+#     built by native/Makefile, and modules/linux/tests/l9/test_wl_touch.cc, which drives the seat the way
 #     WaylandView feeds it from Android's MotionEvents and reads what a real wl_touch client gets
-#     (the harness binds wl_touch through patches/PcWayland/0004);
-#   - the gamepad: tests/l9/test_hostdev.c drives the pinned containerd's hostdev.c over a fake
+#     (the harness binds wl_touch through modules/linux/patches/PcWayland/0004);
+#   - the gamepad: modules/linux/tests/l9/test_hostdev.c drives the pinned containerd's hostdev.c over a fake
 #     sysfs, /dev and container mount table, and checks that a controller's event and joystick
 #     nodes are attached to a running container and detached with the switch;
-#   - the second screen: tests/l9/LaunchDisplaysTest.kt drives the pinned LaunchDisplays.kt, the
+#   - the second screen: modules/linux/tests/l9/LaunchDisplaysTest.kt drives the pinned LaunchDisplays.kt, the
 #     memory that opens a Linux window on the display its app was launched from.
 #
 # Each check of ours is proven to bite: a mutated copy of the code under test must fail exactly it.
 #
 # Tools: cc, c++ and the wayland/xkbcommon development files on the host, and the tree's kotlinc
 # with JUnit (ANDROID_BUILD_TOP, default ~/.cache/astraloid/tree). A leg whose tools the host
-# lacks runs in tests/Containerfile.l9 through podman; without podman the run stops and says
+# lacks runs in modules/linux/tests/Containerfile.l9 through podman; without podman the run stops and says
 # which tool is missing (nothing is skipped).
 set -euo pipefail
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l9-test.XXXXXX")
 trap 'rm -rf "${work}"' EXIT
@@ -60,11 +60,11 @@ pw=$(fetch PcWayland "${pw_url}" "${pw_pin}")
 # ---- the tools -----------------------------------------------------------------------------
 image=localhost/lineage-linux-l9-test
 built=
-container() { # <command...>: the same command in tests/Containerfile.l9
-    command -v podman >/dev/null || die "this host lacks the tools of an L9 leg and podman is not installed for tests/Containerfile.l9"
+container() { # <command...>: the same command in modules/linux/tests/Containerfile.l9
+    command -v podman >/dev/null || die "this host lacks the tools of an L9 leg and podman is not installed for modules/linux/tests/Containerfile.l9"
     if [ -z "${built}" ]; then
-        podman build -q -t "${image}" -f "$root/tests/Containerfile.l9" "$root/tests" >/dev/null \
-            || die 'tests/Containerfile.l9 does not build'
+        podman build -q -t "${image}" -f "$root/modules/linux/tests/Containerfile.l9" "$root/modules/linux/tests" >/dev/null \
+            || die 'modules/linux/tests/Containerfile.l9 does not build'
         built=1
     fi
     podman run --rm --network none --userns=keep-id -v "$root:/repo:ro,z" -v "${work}:/work:z" -w /work \
@@ -89,14 +89,14 @@ say "contract: the input interfaces hold at PcTerminal ${pt_pin} and PcWayland $
 # ---- 2. the production sources -------------------------------------------------------------
 patched() { # <checkout> <destination> <source>
     cp -a "$1" "$2"
-    for patch in "$root"/patches/"$3"/*.patch; do
+    for patch in "$root"/modules/linux/patches/"$3"/*.patch; do
         git -C "$2" apply --check "$patch" || die "$(basename "$patch") does not apply to the pin"
         git -C "$2" apply "$patch"
     done
 }
 patched "${pt}" "${work}/PcTerminal" PcTerminal
 patched "${pw}" "${work}/PcWayland" PcWayland
-say "patched: $(find "$root/patches/PcTerminal" -name '*.patch' | wc -l) + $(find "$root/patches/PcWayland" -name '*.patch' | wc -l) patch(es) on the pins"
+say "patched: $(find "$root/modules/linux/patches/PcTerminal" -name '*.patch' | wc -l) + $(find "$root/modules/linux/patches/PcWayland" -name '*.patch' | wc -l) patch(es) on the pins"
 
 # ---- 3. keyboard and touch at the compositor ------------------------------------------------
 native_build() { # <tree>: the three native input tests, run
@@ -111,10 +111,10 @@ if host_native; then
     out=$(native_build "${work}/PcWayland") || die 'the native input tests failed'
 else
     jobs=$(nproc 2>/dev/null || echo 2)
-    out=$(container "cp /repo/tests/l9/test_wl_touch.cc /work/PcWayland/native/tests/ &&
+    out=$(container "cp /repo/modules/linux/tests/l9/test_wl_touch.cc /work/PcWayland/native/tests/ &&
         make -C /work/PcWayland/native -j${jobs} build/test_wl_input build/test_keymap build/test_wl_touch >/dev/null &&
         /work/PcWayland/native/build/test_wl_input && /work/PcWayland/native/build/test_keymap &&
-        /work/PcWayland/native/build/test_wl_touch") || die 'the native input tests failed in tests/Containerfile.l9'
+        /work/PcWayland/native/build/test_wl_touch") || die 'the native input tests failed in modules/linux/tests/Containerfile.l9'
 fi
 for want in focusSendsEnterAndKeysCarryModifiers lettersFollowShiftAndCapsLock \
     fingersReachWlTouchInTheSurfaceSLogicalCoordinates aClientWithoutWlTouchGetsThePointer; do
@@ -133,9 +133,9 @@ if gamepad_build "${work}/PcTerminal" "${work}/test_hostdev"; then
     out=$("${work}/test_hostdev") || die 'the gamepad checks failed'
 else
     out=$(container 'cc -O1 -g -Wall -Wextra -Werror -std=gnu11 -I/work/PcTerminal/containerd/src \
-        -o /work/test_hostdev /repo/tests/l9/test_hostdev.c /work/PcTerminal/containerd/src/hostdev.c \
+        -o /work/test_hostdev /repo/modules/linux/tests/l9/test_hostdev.c /work/PcTerminal/containerd/src/hostdev.c \
         /work/PcTerminal/containerd/src/switches.c /work/PcTerminal/containerd/src/json.c &&
-        /work/test_hostdev') || die 'the gamepad checks failed in tests/Containerfile.l9'
+        /work/test_hostdev') || die 'the gamepad checks failed in modules/linux/tests/Containerfile.l9'
 fi
 [ "$(grep -c '^ok' <<<"${out}")" = 8 ] || die "expected 8 gamepad checks: ${out}"
 say "gamepad: $(printf '%s\n' "${out}" | tail -n 1)"
@@ -187,7 +187,7 @@ if host_native; then
 else
     jobs=$(nproc 2>/dev/null || echo 2)
     container "make -C /work/red-touch/native -j${jobs} build/test_wl_touch >/dev/null" \
-        || die 'the red touch test does not build in tests/Containerfile.l9'
+        || die 'the red touch test does not build in modules/linux/tests/Containerfile.l9'
     if red=$(container '/work/red-touch/native/build/test_wl_touch' 2>&1); then
         die 'the touch checks pass without wl_touch.down'
     fi
