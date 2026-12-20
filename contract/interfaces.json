@@ -82,6 +82,21 @@
         "modules/defaults/overlay/init/defaults-swappiness.sh",
         "modules/defaults/overlay/init/defaults-swappiness.rc"
       ]
+    },
+    {
+      "name": "apps",
+      "description": "Preinstall the apps the caller declares (sources, hashes, licenses, default permissions), none built in",
+      "sources": [],
+      "generator": "apps",
+      "options": {
+        "abi": {
+          "description": "ABI for the {abi} asset placeholder; auto reads TARGET_CPU_ABI from the device board files",
+          "default": "auto"
+        }
+      },
+      "files": [
+        "modules/apps/README.md"
+      ]
     }
   ],
   "interfaces": [

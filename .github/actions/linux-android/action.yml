@@ -29,6 +29,12 @@ inputs:
       values the tree already carries
     required: false
     default: ''
+  apps:
+    description: >-
+      JSON array of the apps the apps module preinstalls (modules/apps/README.md);
+      empty keeps the apps the tree already carries
+    required: false
+    default: ''
   repository:
     description: >-
       Repository (owner/name) of lineage-linux to take the tools from; empty
@@ -91,6 +97,8 @@ runs:
         LINUX_ANDROID_MODULE: ${{ inputs.module }}
         LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
         LINUX_ANDROID_OPTIONS: ${{ inputs.module_options }}
+        LINUX_ANDROID_APPS: ${{ inputs.apps }}
+        GITHUB_TOKEN: ${{ github.token }}
         LINUX_ANDROID_LOCAL_PATH: ${{ inputs.local_path }}
         LINUX_ANDROID_REPOSITORY: ${{ inputs.repository }}
         LINUX_ANDROID_REF: ${{ inputs.ref }}
