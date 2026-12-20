@@ -457,6 +457,7 @@ class ShareTest(unittest.TestCase):
             {
                 "tree",
                 "module",
+                "apps",
                 "sources",
                 "engine",
                 "image",
