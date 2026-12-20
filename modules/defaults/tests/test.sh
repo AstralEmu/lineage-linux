@@ -151,6 +151,31 @@ got global defaults_step_night_mode null
 got secure ui_night_mode null
 got system screen_off_timeout 300000
 
+# 5. an unset option (an empty value line) is skipped, not a failure, not recorded
+: > "$state"
+cat > "$conf" <<'CFOEOF'
+screen_off_timeout=300000
+peak_refresh_rate=
+lockscreen_disabled=true
+ui_night_mode=yes
+wifi_scan_throttle_enabled=0
+CFOEOF
+run_settings || fail "unset run failed"
+has "$work/err" 'no value in' 'unset stderr'
+got system peak_refresh_rate null
+got system min_refresh_rate null
+got global defaults_step_peak_refresh_rate null
+got global defaults_step_min_refresh_rate null
+got system screen_off_timeout 300000
+got global defaults_step_screen_off_timeout 1
+
+# 6. a value set later still applies: an unset step recorded nothing
+printf 'min_refresh_rate=60\n' >> "$conf"
+run_settings || fail "unset-then-set run failed"
+got system peak_refresh_rate null
+got system min_refresh_rate 60
+got global defaults_step_min_refresh_rate 1
+
 # the swappiness helper
 proc=$work/proc-file
 : > "$proc"
@@ -159,19 +184,19 @@ run_swap() {
     sh "$root/modules/defaults/overlay/init/defaults-swappiness.sh" 2>"$work/err2" >/dev/null
 }
 
-# 5. the configured value is written
+# 7. the configured value is written
 printf 'vm_swappiness=7\n' >> "$conf"
 run_swap || fail "swappiness run failed"
 [ "$(cat "$proc")" = 7 ] || fail "swappiness value"
 
-# 6. without the key: the old value kept and a log line
+# 8. without the key: the old value kept and a log line
 cp "$conf" "$conf.bak"
 grep -v '^vm_swappiness=' "$conf.bak" > "$conf"
 run_swap || fail "swappiness without key failed"
 has "$work/err2" 'no vm_swappiness value' 'swappiness without key stderr'
 [ "$(cat "$proc")" = 7 ] || fail "swappiness value kept"
 
-# 7. a node that cannot be written (absent, so root fails on it too): skipped
+# 9. a node that cannot be written (absent, so root fails on it too): skipped
 printf 'vm_swappiness=12\n' >> "$conf"
 DEFAULTS_PROC="$work/absent/swappiness" run_swap || fail "swappiness unwritable run failed"
 has "$work/err2" 'not writable' 'swappiness unwritable stderr'

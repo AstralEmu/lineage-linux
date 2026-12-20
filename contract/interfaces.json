@@ -49,12 +49,12 @@
           "default": "300000"
         },
         "peak_refresh_rate": {
-          "description": "highest refresh rate in Hz (Settings.System peak_refresh_rate)",
-          "default": "120"
+          "description": "highest refresh rate in Hz (Settings.System peak_refresh_rate), unset by default: the caller sets it",
+          "default": ""
         },
         "min_refresh_rate": {
-          "description": "lowest refresh rate in Hz (Settings.System min_refresh_rate)",
-          "default": "120"
+          "description": "lowest refresh rate in Hz (Settings.System min_refresh_rate), unset by default: the caller sets it",
+          "default": ""
         },
         "lockscreen_disabled": {
           "description": "true or false: locksettings set-disabled (the lockscreen state)",
