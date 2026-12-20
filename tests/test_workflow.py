@@ -3,69 +3,10 @@
 connected mode: pure LineageOS standalone, or the Astraloid overlay with this
 repository's Linux stack applied inside Astraloid's keyless prepare container."""
 
-import os
-import stat
-import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-WORKFLOW = ROOT / ".github/workflows/build.yml"
-SHIM = ROOT / "tools/connected-engine.sh"
-SCRIPT = "/astraloid/scripts/in-container.sh"
-
-FAKE_ENGINE = """#!/bin/bash
-{
-    printf 'BEGIN\\0'
-    printf '%s\\0' "$@"
-    printf 'END\\0'
-} >> "$FAKE_ENGINE_LOG"
-if [ "${1:-}" = --version ]; then
-    printf 'podman version 5.0.0\\n'
-fi
-exit 0
-"""
-
-
-def job_block(text, name):
-    """The lines of one job of the workflow, from its header to the next job."""
-    lines = text.splitlines(keepends=True)
-    header = f"  {name}:\n"
-    start = next(i for i, line in enumerate(lines) if line == header)
-    out = []
-    for line in lines[start:]:
-        if out and line.startswith("  ") and not line.startswith("   "):
-            break
-        out.append(line)
-    return "".join(out)
-
-
-
-
-
-
-ACTION = ROOT / ".github/actions/linux-android/action.yml"
-INTEGRATE = ROOT / ".github/workflows/integrate.yml"
-README = ROOT / "README.md"
-
-
-def yaml_blocks(text):
-    """The fenced yaml code blocks of a markdown file."""
-    blocks, current = [], None
-    for line in text.splitlines():
-        if current is None and line.strip() == "```yaml":
-            current = []
-        elif current is not None and line.strip() == "```":
-            blocks.append("\n".join(current))
-            current = None
-        elif current is not None:
-            current.append(line)
-    return blocks
-
-
-
-
 BUILDTREE = ROOT / ".github/workflows/build.yml"
 SCAN_DIRS = (".github", "tools", "modules", "contract")
 README_PATH = ROOT / "README.md"
