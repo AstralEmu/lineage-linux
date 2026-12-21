@@ -9,8 +9,9 @@ module, [modules/linux](modules/linux/README.md), is a Linux application stack:
 - **PcTerminal / pc-containerd**: the container daemon and its terminal front end
   ([modules/linux/patches/PcTerminal](modules/linux/patches/PcTerminal)).
 - **zstd**: exposed to the container daemon ([modules/linux/patches/zstd](modules/linux/patches/zstd)).
-- **Kernel fragment**: the namespace, cgroup, Landlock and SysV IPC options the
-  container daemon needs ([modules/linux/overlay/kernel/container.config](modules/linux/overlay/kernel/container.config)).
+- **Kernel fragment**: the namespace, cgroup, Landlock and IPC-namespace
+  options the container daemon needs, through the POSIX message queues and
+  never the System V IPC the kernel requirement of the build forbids ([modules/linux/overlay/kernel/container.config](modules/linux/overlay/kernel/container.config)).
 - **Integration tools** under [tools/](tools): the local manifest of the pinned
   sources, the patch applier, the product/board/sepolicy wiring and the checks
   that verify a tree and its built product.
