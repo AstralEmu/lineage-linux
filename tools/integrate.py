@@ -581,14 +581,15 @@ def options_text(module, values):
 
 def conf_values(module, conf):
     """{key: value} of an options.conf, refused when a key is unknown to the
-    module or carries no value."""
+    module or carries no '='; an empty value is legal: the caller sets no
+    value, the module applies nothing for it."""
     values = {}
     for line in conf.read_text(encoding="utf-8").splitlines():
         if line.startswith("#") or not line.strip():
             continue
-        key, _, value = line.partition("=")
-        if not value:
-            raise IntegrationError(f"{conf}: {key}: the option carries no value")
+        key, sep, value = line.partition("=")
+        if not sep:
+            raise IntegrationError(f"{conf}: {line}: the option carries no value")
         if key not in module["options"]:
             raise IntegrationError(
                 f"{conf}: no option named {key}"
@@ -996,7 +997,7 @@ def main(argv=None):
         sub.add_argument(
             "--device",
             default="",
-            help="device codename (default: ASTRALOID_DEVICE or DEVICE env, "
+            help="device codename (default: the DEVICE env, "
             "else the one device/*/*/AndroidProducts.mk of the tree)",
         )
     out = commands.add_parser("check-output", parents=[common])
@@ -1037,22 +1038,14 @@ def main(argv=None):
         if selection.apps and not generator(selection):
             raise IntegrationError(f"module {selection.module} takes no apps")
         if args.command == "apply":
-            device = (
-                args.device
-                or os.environ.get("ASTRALOID_DEVICE")
-                or os.environ.get("DEVICE")
-            )
+            device = args.device or os.environ.get("DEVICE")
             packages, wired = install(args.tree, contract, selection, device or None)
             print(f"apply: {args.tree}: {', '.join(packages) or 'no source'}")
             for relative in wired:
                 print(f"apply: product inherit added to {relative}")
             return 0
         if args.command == "verify":
-            device = (
-                args.device
-                or os.environ.get("ASTRALOID_DEVICE")
-                or os.environ.get("DEVICE")
-            )
+            device = args.device or os.environ.get("DEVICE")
             problems = verify(args.tree, contract, selection, device or None)
         else:
             problems = check_output(args.tree, args.product_out, contract, selection)
