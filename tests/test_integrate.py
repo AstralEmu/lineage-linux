@@ -1002,3 +1002,64 @@ class FlashTest(Fixture):
         code, _, err = self.call("flash", str(self.tmp / "absent.zip"), "--serial", "S")
         self.assertEqual(code, 2)
         self.assertIn("no such file", err)
+class OverlaySepolicyTest(unittest.TestCase):
+    """The module sepolicy: the flat files in one system_ext line, the
+    vendor/ subdirectory in one BOARD_VENDOR_SEPOLICY_DIRS line."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tree = Path(self.tmp.name) / "tree"
+        (self.tree / ".repo").mkdir(parents=True)
+        self.addCleanup(self.tmp.cleanup)
+
+    def selection(self, root, module="mine"):
+        directory = root / "modules" / module
+        return integrate.Selection(module, [], [], None, directory, None, {})
+
+    def stack(self, files):
+        root = Path(self.tmp.name) / "stack"
+        for name, body in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        return root
+
+    def test_the_flat_sepolicy_takes_one_system_ext_line(self):
+        root = self.stack({
+            "modules/mine/overlay/sepolicy/mine.te": "type mine_t;\n",
+        })
+        lines = integrate.overlay_files(self.tree, self.selection(root))
+        self.assertTrue((self.tree / "vendor/extra/mine/sepolicy/mine.te").is_file())
+        self.assertEqual(lines, ["SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/extra/mine/sepolicy"])
+
+    def test_the_vendor_subdirectory_takes_one_vendor_line(self):
+        root = self.stack({
+            "modules/mine/overlay/sepolicy/vendor/mine.te": "type mine_t;\n",
+            "modules/mine/overlay/sepolicy/vendor/public/types.te": "type mine_pub;\n",
+        })
+        lines = integrate.overlay_files(self.tree, self.selection(root))
+        self.assertTrue((self.tree / "vendor/extra/mine/sepolicy/vendor/mine.te").is_file())
+        self.assertTrue((self.tree / "vendor/extra/mine/sepolicy/vendor/public/types.te").is_file())
+        self.assertEqual(lines, ["BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/mine/sepolicy/vendor"])
+
+    def test_a_flat_file_beside_the_vendor_subdirectory_installs_both(self):
+        root = self.stack({
+            "modules/mine/overlay/sepolicy/mine.te": "type mine_t;\n",
+            "modules/mine/overlay/sepolicy/vendor/mine.te": "type mine_t;\n",
+        })
+        lines = integrate.overlay_files(self.tree, self.selection(root))
+        self.assertEqual(
+            lines,
+            [
+                "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/extra/mine/sepolicy",
+                "BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/mine/sepolicy/vendor",
+            ],
+        )
+
+    def test_another_subdirectory_is_refused(self):
+        root = self.stack({
+            "modules/mine/overlay/sepolicy/other/mine.te": "type mine_t;\n",
+        })
+        with self.assertRaises(integrate.IntegrationError) as caught:
+            integrate.overlay_files(self.tree, self.selection(root))
+        self.assertIn("sepolicy subdirectory", str(caught.exception))
