@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <!-- The device supports desktop mode, so the developer option of
+         DesktopModeHelper is visible and the profile setting of the tile app
+         alone decides the mode. The static overlay applies at every boot, the
+         setting decides: 1 desktop (OVERRIDE_ON), 0 console (OVERRIDE_OFF).
+         Values not overridden here stay upstream, notably
+         config_canInternalDisplayHostDesktops: the internal display never
+         hosts desktop sessions, desktop lives on the connected display. -->
+    <bool name="config_isDesktopModeSupported">true</bool>
+    <bool name="config_isDesktopModeDevOptionSupported">true</bool>
+</resources>

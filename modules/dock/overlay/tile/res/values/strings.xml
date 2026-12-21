@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <!-- English only, like every string of the module. -->
+    <string name="app_name" translatable="false">Dock</string>
+    <string name="tile_label" translatable="false">Dock profile</string>
+    <string name="profile_desktop" translatable="false">Desktop</string>
+    <string name="profile_console" translatable="false">Console</string>
+</resources>
