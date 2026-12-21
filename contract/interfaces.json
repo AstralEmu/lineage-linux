@@ -134,6 +134,16 @@
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftSchedule.java",
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"
       ]
+    },
+    {
+      "name": "pc-image",
+      "description": "The container shipped in the ROM: the pmOS/Alpine + systemd rootfs image resolved at build time and embedded at /system_ext/pc-image for pc-containerd to provision at first boot",
+      "sources": [],
+      "generator": "pc-image",
+      "files": [
+        "modules/pc-image/README.md",
+        "modules/pc-image/overlay/product.mk"
+      ]
     }
   ],
   "interfaces": [
