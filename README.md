@@ -15,6 +15,12 @@ module, [modules/linux](modules/linux/README.md), is a Linux application stack:
   sources, the patch applier, the product/board/sepolicy wiring and the checks
   that verify a tree and its built product.
 
+The [filesystems module](modules/filesystems/README.md) is the removable-volume
+half: btrfs and NTFS3 in the device kernel, the vold mounts (a volume blkid
+reports as "ntfs" goes through the in-kernel driver) and the sepolicy type the
+NTFS3 superblock is labelled with, applied the same way with `module:
+filesystems`.
+
 Everything is applied into an existing LineageOS tree by the tooling in this
 repository; nothing in the tree is edited by hand. Each extension module is
 installed on its own; see [Extension modules](#extension-modules).
@@ -62,6 +68,7 @@ product/board/sepolicy wiring, and verifies the tree. Inputs:
 | --- | --- | --- |
 | `tree` | (required) | Path of your synced LineageOS tree (it must hold `.repo`) |
 | `module` | `linux` | Extension module to install (declared under `modules` in `contract/interfaces.json`) |
+| `apps` | | JSON array of the apps of the `apps` module ([modules/apps/README.md](modules/apps/README.md)) |
 | `sources` | (the module's sources) | Contract sources to integrate; names a subset of the module's sources |
 | `engine` | `host` | `host` runs on the runner; `podman` or `docker` runs inside a container from `image` (for a build done in a container) |
 | `image` | `python:3.12` | Container image for `engine` `podman` or `docker` |
@@ -130,6 +137,11 @@ reads the declaration), `contract/interfaces.json`, the composite action
 `.github/actions/linux-android` and the reusable workflow
 `.github/workflows/integrate.yml`.
 
+A module with a kernel fragment (`linux`, `filesystems`) requires the device
+kernel sources in the tree (`TARGET_KERNEL_SOURCE`): `apply` copies the fragment
+into `arch/<arch>/configs` of that source, and a tree without them is refused
+there.
+
 Adding a module for a maintainer:
 
 1. Create `modules/<name>/` with `manifest.xml` (run `tools/local_manifest.py
@@ -170,9 +182,10 @@ With `module` left out, `linux` is installed, as before.
 - `contract/interfaces.json`: the pinned sources, the declared modules and the
   interfaces checked between them.
 - `modules/`: one directory per extension module; `modules/linux/` is the
-  Linux application stack and `modules/defaults/` sets the first-boot defaults
-  over standard Android settings keys, values chosen by the caller;
-  `modules/pixel-shift/` shifts the content of OLED panels against burn-in;
+  Linux application stack, [`modules/apps/`](modules/apps/README.md) preinstalls
+  the apps a caller declares, `modules/defaults/` sets the first-boot defaults
+  over standard Android settings keys, values chosen by the caller,
+  `modules/pixel-shift/` shifts the content of OLED panels against burn-in, and
   `modules/dock/` is the tile choosing desktop windowing or the plain console
   over a docked device.
 - `manifests/device.xml`: the Thor device manifest.
