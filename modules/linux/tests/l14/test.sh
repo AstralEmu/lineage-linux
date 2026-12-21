@@ -113,8 +113,8 @@ have "$work/pcwayland/README.md" 'ro.pcwayland.dmabuf_import' "README gate"
 have "$work/pcwayland/README.md" 'VK_EXT_image_drm_format_modifier' "README modifier limit"
 
 # The Android sources compile with the tree's own clang and headers.
-astro_home=${ASTRALOID_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/astraloid}
-tree=${TREE:-$astro_home/tree}
+linux_android_home=${LINUX_ANDROID_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/linux-android}
+tree=${TREE:-$linux_android_home/tree}
 clang=
 shopt -s nullglob
 candidates=("$tree"/prebuilts/clang/host/linux-x86/clang-*/bin/clang++)

@@ -60,9 +60,13 @@ jobs:
         run: L11_CACHE="$RUNNER_TEMP/l11-pins" bash modules/linux/tests/l11/test.sh
       - name: the Adreno importer of the compositor (L14)
         run: bash modules/linux/tests/l14/test.sh
+      - name: the Linux app launcher slots (L35)
+        run: L35_CACHE="$RUNNER_TEMP/l35-pins" bash modules/linux/tests/l35/test.sh
+      - name: the launcher wiring of the Linux apps (L35)
+        run: L35_CACHE="$RUNNER_TEMP/l35-pins" bash modules/linux/tests/l35/wiring.sh
       # The platform policy needs a newer checkpolicy than the runner's distro release ships, so the
       # test runs in the moving ubuntu:rolling image.
-      - name: the enforcing SELinux candidate and the platform refusals (L18)
+      - name: the enforcing SELinux policy and the targeted exemptions (L18)
         run: >-
           docker run --rm -v "$PWD:/src:ro" docker.io/library/ubuntu:rolling bash -c
           'apt-get update -qq && apt-get install -y -qq --no-install-recommends

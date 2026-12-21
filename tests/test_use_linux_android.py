@@ -516,3 +516,217 @@ class MainTest(Fixture):
                 str(ROOT / "tools/use_linux_android.py"), run_name="__main__"
             )
         self.assertEqual(exited.exception.code, 0)
+
+
+class ModulesPlanTest(unittest.TestCase):
+    """The --modules plan: every declared module, or the named ones (L31)."""
+
+    def build_stack(self, contract):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stack = Path(tmp.name)
+        (stack / "contract").mkdir()
+        (stack / "contract/interfaces.json").write_text(
+            json.dumps(contract), encoding="utf-8"
+        )
+        return stack
+
+    def modules_stack(self):
+        stack = self.build_stack(
+            {
+                "sources": {
+                    "App": {"url": "u", "commit": "0" * 40, "path": "apps/App"}
+                },
+                "modules": [
+                    {
+                        "name": "alpha",
+                        "description": "a",
+                        "sources": ["App"],
+                        "patches": "modules/alpha/patches",
+                        "files": ["modules/alpha/README.md"],
+                    },
+                    {
+                        "name": "beta",
+                        "description": "b",
+                        "sources": [],
+                        "files": ["modules/beta/README.md"],
+                    },
+                ],
+            }
+        )
+        (stack / "modules/alpha/patches").mkdir(parents=True)
+        (stack / "modules/beta").mkdir()
+        (stack / "modules/alpha/README.md").write_text("x\n", encoding="utf-8")
+        (stack / "modules/beta/README.md").write_text("x\n", encoding="utf-8")
+        return stack
+
+    def test_empty_modules_picks_every_declared_module(self):
+        stack = self.modules_stack()
+        self.assertEqual(
+            use_linux_android.plan_modules(stack, "alpha", "", ""),
+            [
+                ("alpha", stack / "modules/alpha/patches", ["App"], True),
+                ("beta", None, [], True),
+            ],
+        )
+
+    def test_named_modules_keep_their_order(self):
+        stack = self.modules_stack()
+        self.assertEqual(
+            use_linux_android.plan_modules(stack, "alpha", "", "beta alpha"),
+            [
+                ("beta", None, [], True),
+                ("alpha", stack / "modules/alpha/patches", ["App"], True),
+            ],
+        )
+
+    def test_unknown_module_is_refused(self):
+        stack = self.modules_stack()
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.plan_modules(stack, "alpha", "", "gamma")
+        self.assertIn("no module named gamma", str(raised.exception))
+
+    def test_sources_with_modules_are_refused(self):
+        stack = self.modules_stack()
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.plan_modules(stack, "alpha", "App", "alpha")
+        self.assertIn("--sources restricts one module", str(raised.exception))
+
+    def test_a_broken_contract_is_refused(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stack = Path(tmp.name)
+        (stack / "contract").mkdir()
+        (stack / "contract/interfaces.json").write_text("{", encoding="utf-8")
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.plan_modules(stack, "alpha", "", "alpha")
+        self.assertIn("interfaces.json:", str(raised.exception))
+
+    def test_modules_on_a_contract_without_modules_are_refused(self):
+        stack = self.build_stack({"sources": {}})
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.plan_modules(stack, "linux", "", "alpha")
+        self.assertIn("declares no module", str(raised.exception))
+
+    def test_sources_only_contract_stays_a_single_unnamed_entry(self):
+        stack = self.build_stack(
+            {"sources": {"App": {"url": "u", "commit": "0" * 40, "path": "apps/App"}}}
+        )
+        self.assertEqual(
+            use_linux_android.plan_modules(stack, "linux", "App"),
+            [("linux", None, ["App"], False)],
+        )
+
+
+class ModulesRunTest(Fixture):
+    """A contract that declares modules: the run integrates them per module."""
+
+    def setUp(self):
+        super().setUp()
+        stack = self.stack
+        (stack / "modules/both/patches/App").mkdir(parents=True)
+        shutil.copy(
+            stack / "patches/App/0001-app-readme.patch",
+            stack / "modules/both/patches/App/0001-app-readme.patch",
+        )
+        (stack / "modules/both/README.md").write_text("both\n", encoding="utf-8")
+        (stack / "modules/both/manifest.xml").write_text(
+            "<manifest />\n", encoding="utf-8"
+        )
+        contract_file = stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        contract["modules"] = [
+            {
+                "name": "both",
+                "description": "App and Daemon",
+                "sources": ["App", "Daemon"],
+                "patches": "modules/both/patches",
+                "files": [
+                    "modules/both/README.md",
+                    "modules/both/manifest.xml",
+                ],
+            }
+        ]
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+
+    def run_tool(self, **kwargs):
+        out = io.StringIO()
+        options = {"sync": False, "out": out.write}
+        options.update(kwargs)
+        use_linux_android.run(self.tree, self.stack, "", **options)
+        return out.getvalue()
+
+    def test_modules_run_writes_the_module_manifest_and_the_patch(self):
+        out = self.run_tool(modules_text="both")
+        manifest = self.tree / ".repo/local_manifests/both.xml"
+        self.assertTrue(manifest.exists(), list(manifest.parent.iterdir()))
+        self.assertEqual(
+            (self.tree / "apps/App/README.md").read_text(encoding="utf-8"),
+            "app\npatched\n",
+        )
+        self.assertIn("both: App, Daemon", out)
+
+    def test_manifest_only_runs_the_manifest_and_nothing_else(self):
+        log = self.tmp / "manifest-only.log"
+        bindir = self.tmp / "bin-manifest"
+        bindir.mkdir()
+        engine = bindir / "podman"
+        engine.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        engine.chmod(0o755)
+        env = {"PATH": str(bindir) + os.pathsep + os.environ["PATH"]}
+        with mock.patch.dict(os.environ, env):
+            self.run_tool(modules_text="both", manifest_only=True, engine="podman")
+        calls = log.read_text(encoding="utf-8").splitlines()
+        joined = "\n".join(calls)
+        self.assertIn("local_manifest.py", joined)
+        self.assertIn("patchset.py restore", joined)
+        self.assertNotIn("integrate.py", joined)
+
+    def test_manifest_only_on_the_host_does_not_apply(self):
+        out = self.run_tool(modules_text="both", manifest_only=True)
+        self.assertTrue((self.tree / ".repo/local_manifests/both.xml").exists())
+        self.assertEqual(
+            (self.tree / "apps/App/README.md").read_text(encoding="utf-8"),
+            "app\n",
+        )
+        self.assertIn("both: App, Daemon", out)
+
+    def call(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = use_linux_android.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_modules_flag_of_the_cli(self):
+        code, out, err = self.call(
+            "--tree",
+            str(self.tree),
+            "--stack",
+            str(self.stack),
+            "--modules",
+            "both",
+            "--no-sync",
+            "--no-verify",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("both: App, Daemon", out)
+
+    def test_manifest_only_flag_of_the_cli(self):
+        code, _out, err = self.call(
+            "--tree",
+            str(self.tree),
+            "--stack",
+            str(self.stack),
+            "--modules",
+            "both",
+            "--manifest-only",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.tree / ".repo/local_manifests/both.xml").exists())
+        self.assertEqual(
+            (self.tree / "apps/App/README.md").read_text(encoding="utf-8"),
+            "app\n",
+        )

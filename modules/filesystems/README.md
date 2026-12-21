@@ -3,8 +3,8 @@
 The filesystems of removable volumes for a LineageOS 24 tree: the btrfs and
 NTFS3 kernel fragment, the vold support that mounts such volumes, and the
 sepolicy type the NTFS3 superblock is labelled with. The content is the
-proven Astraloid storage feature (the kernel config and the vold patch a
-Thor ROM runs), reshaped as a module.
+proven storage feature of the Thor ROM (the kernel config and the vold
+patch it runs), reshaped as a module.
 
 ## What it adds to a tree
 
@@ -12,7 +12,7 @@ Thor ROM runs), reshaped as a module.
 
 - `overlay/kernel/filesystems.config`: the kernel fragment, copied into `<TARGET_KERNEL_SOURCE>/arch/<arch>/configs` and appended to `TARGET_KERNEL_CONFIG`.
 
-- `overlay/sepolicy/`: installed as `vendor/extra/filesystems/sepolicy/` and exported with `SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS`: the private type `astraloid_ntfs3` (`sdcard_type, fs_type, mlstrustedobject`) and the `genfscon ntfs3 /` label.
+- `overlay/sepolicy/`: installed as `vendor/extra/filesystems/sepolicy/` and exported with `SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS`: the private type `filesystems_ntfs3` (`sdcard_type, fs_type, mlstrustedobject`) and the `genfscon ntfs3 /` label.
 
 - The local manifest `.repo/local_manifests/filesystems.xml`, which pins `system/vold` at the commit the patch was written against.
 
