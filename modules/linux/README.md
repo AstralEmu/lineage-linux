@@ -8,7 +8,9 @@ unchanged.
 ## What it adds to a tree
 
 - `manifest.xml`: the local manifest of the pinned projects (PcWayland,
-  PcTerminal, zstd), copied to `.repo/local_manifests/linux.xml`.
+  PcTerminal, zstd and the PC Launcher3 at `packages/apps/Launcher3`, which
+  replaces the tree's launcher the contract names in `replaces`), copied to
+  `.repo/local_manifests/linux.xml`.
 - `patches/PcWayland`, `patches/PcTerminal`, `patches/zstd`: the patch sets
   applied to those projects at their pins.
 - `overlay/BoardConfigExtra.mk`: the board block written to
@@ -39,6 +41,6 @@ Or from the command line, on a synced tree:
 
 The module carries its own tests under `tests/`: `tests/kernel/test.sh`
 (kernel fragment and its merge), `tests/l6`, `tests/l7`, `tests/l8`,
-`tests/l9`, `tests/l10`, `tests/l11`, `tests/l14` and the container
+`tests/l9`, `tests/l10`, `tests/l11`, `tests/l14`, `tests/l35` and the container
 definitions `tests/Containerfile.l*`. Run one from the repository root, for
 example `bash modules/linux/tests/kernel/test.sh`; CI runs the same scripts.

@@ -3,17 +3,21 @@
 
 A project is one entry of the sources of contract/interfaces.json: the URL it
 is fetched from, the commit it is pinned at and, when it is synced into the
-LineageOS tree, the path it takes there. The patch applier, the local manifest
-generator and their tests load projects through this module, so a rule is
-written once.
+LineageOS tree, the path it takes there, plus the base project the local
+manifest has to remove first when the pinned checkout takes the path of another
+project ("replaces"). The patch applier, the local manifest generator and their
+tests load projects through this module, so a rule is written once.
 """
 
 import json
 import re
 from pathlib import PurePosixPath
+from urllib.parse import urlsplit
 
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
+# A project name of a repo manifest: owner/repository (the "replaces" value).
+REPLACES = re.compile(r"^[A-Za-z][A-Za-z0-9_./-]*$")
 # A URL that carries credentials (user:token@host) must never reach a checkout,
 # a generated manifest or a log line.
 CREDENTIALS = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/]*@")
@@ -46,7 +50,7 @@ def load(path):
             raise ProjectError(f"{path}: sources must be a non-empty object")
     except (OSError, ValueError, KeyError) as error:
         raise ProjectError(f"{path}: {error!r}") from error
-    projects, paths = {}, {}
+    projects, paths, replaced_by = {}, {}, {}
     for name, source in sources.items():
         if not NAME.match(name):
             raise ProjectError(
@@ -83,5 +87,32 @@ def load(path):
                     f"{path}: sources {paths[tree_path]} and {name} share the path {tree_path}"
                 )
             paths[tree_path] = name
-        projects[name] = {"url": url, "commit": commit, "path": tree_path}
+        else:
+            if source.get("replaces") is not None:
+                raise ProjectError(f"{path}: source {name}: replaces needs a path")
+        # "replaces" names the project of the base manifest on the same tree path
+        # whose name differs (the tree's launcher under the pinned fork): the local
+        # manifest removes it first, or repo refuses the shared path.
+        replaces = source.get("replaces")
+        if replaces is not None:
+            if not isinstance(replaces, str) or not REPLACES.match(replaces):
+                raise ProjectError(
+                    f"{path}: source {name}: replaces {replaces!r}"
+                    " is not a project name"
+                )
+            own = urlsplit(url).path.strip("/").removesuffix(".git")
+            if replaces == own:
+                raise ProjectError(f"{path}: source {name}: replaces itself")
+            if replaces in replaced_by:
+                raise ProjectError(
+                    f"{path}: sources {replaced_by[replaces]} and {name}"
+                    " replace the same project"
+                )
+            replaced_by[replaces] = name
+        projects[name] = {
+            "url": url,
+            "commit": commit,
+            "path": tree_path,
+            "replaces": replaces,
+        }
     return projects
