@@ -679,6 +679,10 @@ class RealLinuxModuleTest(unittest.TestCase):
                 "external/zstd/Android.bp",
                 'cc_library {\n    name: "libzstd",\n}\n',
             ),
+            "Launcher3": (
+                "packages/apps/Launcher3/Android.bp",
+                APP_BP.replace('name: "App"', 'name: "Launcher3QuickStep"'),
+            ),
         }
         for name, (rel, text) in blueprints.items():
             dest = self.tree / contract["sources"][name]["path"]
@@ -806,7 +810,8 @@ class RealLinuxModuleTest(unittest.TestCase):
             ["apps", "defaults", "filesystems", "linux", "pixel-shift"],
         )
         self.assertEqual(
-            declared["linux"]["sources"], ["PcWayland", "PcTerminal", "zstd"]
+            declared["linux"]["sources"],
+            ["PcWayland", "PcTerminal", "zstd", "Launcher3"],
         )
         self.assertEqual(declared["filesystems"]["sources"], ["vold"])
         code, out, err = run_tool(local_manifest, ["--module", "linux", "--check"])
