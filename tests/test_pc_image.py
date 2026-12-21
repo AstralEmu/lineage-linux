@@ -605,6 +605,16 @@ class IntegrateWireTest(unittest.TestCase):
         )
         return integrate, selection
 
+    def test_a_tools_dir_missing_from_sys_path_is_reinstalled(self) -> None:
+        """A sys.path without the tools dir still loads integrate: it is re-added."""
+        tools = str(ROOT / "tools")
+        sys.path[:] = [
+            p for p in sys.path if os.path.abspath(p) != os.path.abspath(tools)
+        ]
+        self.assertNotIn(tools, sys.path)
+        self.integrate()
+        self.assertEqual(sys.path[0], tools)
+
     def test_install_runs_the_supply_once(self) -> None:
         integrate, selection = self.integrate()
         calls = []

@@ -1017,12 +1017,13 @@ class RealFilesystemsModuleTest(unittest.TestCase):
         self.assertIn("matches this repository", out)
 
 
-
 class PcImageGeneratorTest(unittest.TestCase):
     """A module with a foreign generator is refused by the contract loader."""
 
     def test_a_module_with_a_foreign_generator_is_refused(self) -> None:
-        contract = json.loads((ROOT / "contract/interfaces.json").read_text(encoding="utf-8"))
+        contract = json.loads(
+            (ROOT / "contract/interfaces.json").read_text(encoding="utf-8")
+        )
         contract["modules"].append(
             {
                 "name": "wrong-gen",
