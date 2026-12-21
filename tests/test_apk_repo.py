@@ -416,9 +416,9 @@ class IndexTest(unittest.TestCase):
             path = Path(tmp) / "alpha-1.0-r0.apk"
             path.write_bytes(body)
             record = apkrepo.parse_apk(path)
-        expected_c = "Q1" + base64.b64encode(hashlib.sha1(control).digest()).decode(
-            "ascii"
-        )
+        expected_c = "Q1" + base64.b64encode(
+            hashlib.sha1(control, usedforsecurity=False).digest()
+        ).decode("ascii")
         self.assertEqual(record["C"], expected_c)
         self.assertEqual(record["P"], "alpha")
         self.assertEqual(record["V"], "1.0-r0")

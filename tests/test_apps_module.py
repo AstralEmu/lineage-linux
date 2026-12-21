@@ -30,7 +30,9 @@ def sha(data):
 
 
 def blob(data):
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    return hashlib.sha1(
+        b"blob %d\0" % len(data) + data, usedforsecurity=False
+    ).hexdigest()
 
 
 def apk(package, members=()):
