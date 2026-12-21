@@ -1,0 +1,71 @@
+diff --git a/README.md b/README.md
+index ba0547e..3935620 100644
+--- a/README.md
++++ b/README.md
+@@ -276,7 +276,10 @@ ShortcutManager takes a limited number of shortcuts per launcher activity (usual
+ shortcuts are spread over `AppsActivity` and 39 activity-aliases (`LinuxApps1`...`LinuxApps39`): 600 apps.
+ `ShortcutSync` finds the holders by asking the package manager for the package's launcher activities, so
+ holding more takes only more aliases in the manifest. Launcher3 hides all of PcWayland's own launcher activities; other launchers would show them,
+-and `AppsActivity` is still a plain list of the Linux apps. Running windows show in the taskbar and
++and `AppsActivity` is still a plain list of the Linux apps. On every sync
++'ShortcutSync' keeps the holders the shortcuts need enabled and turns the
++empty ones off, so a launcher that does not hide the holders lists only the
++slots a Linux app owns. Running windows show in the taskbar and
+ Overview with their own title and icon. Every window is a task of PcWayland's package, so the window's
+ task intent carries its Linux app in `Intent.setIdentifier` (`org.lineageos.pcwayland.app:` and the
+ shortcut id, matched from the Wayland app_id; the app_id itself when no entry matches). Launcher3's
+diff --git a/src/org/lineageos/pcwayland/ShortcutSync.kt b/src/org/lineageos/pcwayland/ShortcutSync.kt
+index 619e6e6..6423dd5 100644
+--- a/src/org/lineageos/pcwayland/ShortcutSync.kt
++++ b/src/org/lineageos/pcwayland/ShortcutSync.kt
+@@ -74,10 +74,11 @@ class ShortcutSync(private val context: Context) {
+ 
+     // Publishing makes every launcher reload the entries: only when something changed.
+     private fun publish(plan: ShortcutPlan, hasChanged: Boolean) {
+-        val published = shortcuts.dynamicShortcuts.associate { it.id to it.shortLabel.toString() }
+-        if (plan.isSameAs(published) && plan.remove.isEmpty() && !hasChanged) return
+         val hosts = findHosts()
+         val groups = plan.byHost(shortcuts.maxShortcutCountPerActivity, hosts.size)
++        syncHosts(hosts, groups)
++        val published = shortcuts.dynamicShortcuts.associate { it.id to it.shortLabel.toString() }
++        if (plan.isSameAs(published) && plan.remove.isEmpty() && !hasChanged) return
+         val shown = groups.sumOf { it.size }
+         if (shown < plan.publish.size) Log.w(TAG, "${plan.publish.size} Linux apps, the launcher takes $shown")
+         val infos = groups.flatMapIndexed { host, group -> group.mapIndexed { rank, s -> infoOf(s, rank, hosts[host]) } }
+@@ -85,6 +86,25 @@ class ShortcutSync(private val context: Context) {
+         if (plan.remove.isNotEmpty()) shortcuts.disableShortcuts(plan.remove.toList())
+     }
+ 
++    /**
++     * Holds the slots in step with the shortcuts: a launcher that hides the holders shows the
++     * shortcuts alone, but any other launcher lists each enabled holder as its own entry, so an
++     * unowned slot shows a plain "Linux apps" icon with no app behind it. The holders no
++     * shortcut uses are disabled, the ones a shortcut needs stay on: ShortcutManager does not
++     * list the shortcuts of a disabled activity. AppsActivity keeps its state: it opens the
++     * containers, it does not hold shortcuts.
++     */
++    private fun syncHosts(hosts: List<String>, groups: List<List<AppShortcut>>) {
++        for ((host, group) in hosts.zip(groups)) {
++            if (host == APPS_ACTIVITY) continue
++            val component = ComponentName(context, host)
++            val state = if (group.isEmpty()) PackageManager.COMPONENT_ENABLED_STATE_DISABLED
++                else PackageManager.COMPONENT_ENABLED_STATE_ENABLED
++            if (context.packageManager.getComponentEnabledSetting(component) == state) continue
++            runCatching { context.packageManager.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP) }
++                .onFailure { Log.w(TAG, "host $host: ${it.message}") }
++        }
++    }
+     /**
+      * The launcher activities that hold the shortcuts: AppsActivity and every LinuxApps<n> alias the manifest
+      * declares, in order. ShortcutManager takes a limited number per activity; adding aliases to the manifest
+@@ -92,7 +112,9 @@ class ShortcutSync(private val context: Context) {
+      */
+     private fun findHosts(): List<String> {
+         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName)
+-        val names = context.packageManager.queryIntentActivities(launcher, 0)
++        // A holder a previous pass turned off is listed too: the manifest's capacity, and the
++        // slot of an app that returns, must both stay reachable.
++        val names = context.packageManager.queryIntentActivities(launcher, PackageManager.MATCH_DISABLED_COMPONENTS)
+             .map { it.activityInfo.name }
+             .filter { it == APPS_ACTIVITY || it.startsWith(HOLDER_PREFIX) }
+         return names.sortedBy { it.removePrefix(HOLDER_PREFIX).toIntOrNull() ?: 0 }.ifEmpty { listOf(APPS_ACTIVITY) }

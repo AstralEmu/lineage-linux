@@ -60,7 +60,7 @@ FRAGMENT = "".join(
     for option in (
         "CONFIG_USER_NS",
         "CONFIG_PID_NS",
-        "CONFIG_SYSVIPC",
+        "CONFIG_POSIX_MQUEUE",
         "CONFIG_IPC_NS",
         "CONFIG_CGROUP_PIDS",
         "CONFIG_SECURITY_LANDLOCK",
@@ -679,6 +679,10 @@ class RealLinuxModuleTest(unittest.TestCase):
                 "external/zstd/Android.bp",
                 'cc_library {\n    name: "libzstd",\n}\n',
             ),
+            "Launcher3": (
+                "packages/apps/Launcher3/Android.bp",
+                APP_BP.replace('name: "App"', 'name: "Launcher3QuickStep"'),
+            ),
         }
         for name, (rel, text) in blueprints.items():
             dest = self.tree / contract["sources"][name]["path"]
@@ -807,7 +811,8 @@ class RealLinuxModuleTest(unittest.TestCase):
             ["apps", "defaults", "dock", "filesystems", "linux", "pixel-shift"],
         )
         self.assertEqual(
-            declared["linux"]["sources"], ["PcWayland", "PcTerminal", "zstd"]
+            declared["linux"]["sources"],
+            ["PcWayland", "PcTerminal", "zstd", "Launcher3"],
         )
         self.assertEqual(declared["filesystems"]["sources"], ["vold"])
         code, out, err = run_tool(local_manifest, ["--module", "linux", "--check"])
@@ -934,13 +939,13 @@ class RealFilesystemsModuleTest(unittest.TestCase):
         )
         sep = self.tree / "vendor/extra/filesystems/sepolicy"
         self.assertEqual(
-            (sep / "astraloid_filesystems.te").read_text(encoding="utf-8"),
+            (sep / "filesystems_ntfs3.te").read_text(encoding="utf-8"),
             (
-                ROOT / "modules/filesystems/overlay/sepolicy/astraloid_filesystems.te"
+                ROOT / "modules/filesystems/overlay/sepolicy/filesystems_ntfs3.te"
             ).read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "genfscon ntfs3 / u:object_r:astraloid_ntfs3:s0",
+            "genfscon ntfs3 / u:object_r:filesystems_ntfs3:s0",
             (sep / "genfs_contexts").read_text(encoding="utf-8"),
         )
         self.assertFalse((self.tree / "vendor/extra/filesystems/product.mk").exists())
@@ -983,9 +988,7 @@ class RealFilesystemsModuleTest(unittest.TestCase):
 
     def test_verify_reports_a_changed_sepolicy_file(self):
         self.call_integrate("apply", str(self.tree), "--module", "filesystems")
-        changed = (
-            self.tree / "vendor/extra/filesystems/sepolicy/astraloid_filesystems.te"
-        )
+        changed = self.tree / "vendor/extra/filesystems/sepolicy/filesystems_ntfs3.te"
         changed.write_text("# changed\n", encoding="utf-8")
         code, _, err = self.call_integrate(
             "verify", str(self.tree), "--module", "filesystems"

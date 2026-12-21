@@ -46,12 +46,22 @@ class FragmentTest(unittest.TestCase):
 
     def test_a_missing_option_fails(self):
         text = self.fragment.read_text(encoding="utf-8").replace(
-            "CONFIG_SYSVIPC=y\n", ""
+            "CONFIG_POSIX_MQUEUE=y\n", ""
         )
         self.fragment.write_text(text, encoding="utf-8")
         code, _, err = self.run_tool("check")
         self.assertEqual(code, 1)
-        self.assertIn("CONFIG_SYSVIPC is missing", err)
+        self.assertIn("CONFIG_POSIX_MQUEUE is missing", err)
+
+    def test_system_v_ipc_is_refused(self):
+        self.fragment.write_text(
+            self.fragment.read_text(encoding="utf-8") + "CONFIG_SYSVIPC=y\n",
+            encoding="utf-8",
+        )
+        code, _, err = self.run_tool("check")
+        self.assertEqual(code, 1)
+        self.assertIn("CONFIG_SYSVIPC=y", err)
+        self.assertIn("the kernel requirement", err)
 
     def test_a_module_fails(self):
         self.fragment.write_text(
