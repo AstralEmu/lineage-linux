@@ -799,7 +799,7 @@ class RealLinuxModuleTest(unittest.TestCase):
         code, _, err = self.call_integrate("apply", str(self.tree), "--module", "nope")
         self.assertEqual(code, 2)
         self.assertIn(
-            "no module named nope in the contract (declared: apps, defaults, filesystems, linux, pixel-shift)",
+            "no module named nope in the contract (declared: apps, defaults, filesystems, linux, pc-image, pixel-shift)",
             err,
         )
 
@@ -807,7 +807,7 @@ class RealLinuxModuleTest(unittest.TestCase):
         declared = modules.load(ROOT / "contract/interfaces.json")
         self.assertEqual(
             sorted(declared),
-            ["apps", "defaults", "filesystems", "linux", "pixel-shift"],
+            ["apps", "defaults", "filesystems", "linux", "pc-image", "pixel-shift"],
         )
         self.assertEqual(
             declared["linux"]["sources"],
@@ -1015,3 +1015,26 @@ class RealFilesystemsModuleTest(unittest.TestCase):
         )
         self.assertEqual((code, err), (0, ""), err)
         self.assertIn("matches this repository", out)
+
+
+
+class PcImageGeneratorTest(unittest.TestCase):
+    """A module with a foreign generator is refused by the contract loader."""
+
+    def test_a_module_with_a_foreign_generator_is_refused(self) -> None:
+        contract = json.loads((ROOT / "contract/interfaces.json").read_text(encoding="utf-8"))
+        contract["modules"].append(
+            {
+                "name": "wrong-gen",
+                "description": "a module with a generator the contract does not declare",
+                "sources": [],
+                "generator": "not-a-generator",
+                "files": ["modules/apps/README.md"],
+            }
+        )
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "contract.json"
+        path.write_text(json.dumps(contract), encoding="utf-8")
+        with self.assertRaises(modules.ModuleError):
+            modules.load(path)

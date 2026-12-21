@@ -45,6 +45,7 @@ import kernel_config
 import local_manifest
 import module_registry as modules
 import patchset
+import pc_image
 import projects
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -711,12 +712,14 @@ def install(tree, contract, selection, device=None):
             ensure(
                 tree / EXTRA / module["name"] / CONF_NAME, options_text(module, values)
             )
-        if generator(selection):
+        if generator(selection) == "apps":
             packages = apps_module.apply(
                 tree / EXTRA / module["name"],
                 selection.apps,
                 target_abi(tree, values["abi"]),
             )
+        if generator(selection) == "pc-image":
+            pc_image.install(tree, str(ROOT), selection.module)
     return packages, wired
 
 
@@ -780,10 +783,15 @@ def verify(tree, contract, selection, device=None):
                         problems.append(
                             f"{conf.relative_to(tree)}: no {key}: re-run apply"
                         )
-        if generator(selection):
+        if generator(selection) == "apps":
             try:
                 problems.extend(apps_module.verify(dest, selection.apps))
             except apps_module.AppsError as error:
+                problems.append(str(error))
+        if generator(selection) == "pc-image":
+            try:
+                pc_image.verify(tree, selection.module)
+            except pc_image.PcImageError as error:
                 problems.append(str(error))
     if packages or not names:
         try:
