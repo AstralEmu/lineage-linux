@@ -60,7 +60,7 @@ FRAGMENT = "".join(
     for option in (
         "CONFIG_USER_NS",
         "CONFIG_PID_NS",
-        "CONFIG_SYSVIPC",
+        "CONFIG_POSIX_MQUEUE",
         "CONFIG_IPC_NS",
         "CONFIG_CGROUP_PIDS",
         "CONFIG_SECURITY_LANDLOCK",
