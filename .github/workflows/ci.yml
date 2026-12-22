@@ -64,6 +64,8 @@ jobs:
         run: L35_CACHE="$RUNNER_TEMP/l35-pins" bash modules/linux/tests/l35/test.sh
       - name: the launcher wiring of the Linux apps (L35)
         run: L35_CACHE="$RUNNER_TEMP/l35-pins" bash modules/linux/tests/l35/wiring.sh
+      - name: the launcher quickstep compiles against lineage-24 SystemUI (L44)
+        run: L44_CACHE="$RUNNER_TEMP/l44-pins" bash modules/linux/tests/l44/test.sh
       # The platform policy needs a newer checkpolicy than the runner's distro release ships, so the
       # test runs in the moving ubuntu:rolling image.
       - name: the enforcing SELinux policy and the targeted exemptions (L18)

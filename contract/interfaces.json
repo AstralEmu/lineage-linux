@@ -15,7 +15,11 @@
       "url": "https://github.com/mateusseiboth/android_packages_apps_Launcher3",
       "commit": "0d4b98ed5b7e2119c4b4d27f319302d39945be09",
       "path": "packages/apps/Launcher3",
-      "replaces": "LineageOS/android_packages_apps_Launcher3"
+      "replaces": "LineageOS/android_packages_apps_Launcher3",
+      "exclude_modules": [
+        "Launcher3Go",
+        "Launcher3QuickStepGo"
+      ]
     },
     "zstd": {
       "url": "https://github.com/LineageOS/android_external_zstd",
@@ -118,6 +122,24 @@
       },
       "files": [
         "modules/apps/README.md"
+      ]
+    },
+    {
+      "name": "dock",
+      "description": "Dock profiles: a Quick Settings tile choosing desktop windowing or the plain console behaviour, through the desktop mode developer option setting forced by a platform-signed app and a static resource overlay on the two support booleans",
+      "sources": [],
+      "files": [
+        "modules/dock/README.md",
+        "modules/dock/overlay/product.mk",
+        "modules/dock/overlay/tile/Android.bp",
+        "modules/dock/overlay/tile/AndroidManifest.xml",
+        "modules/dock/overlay/tile/res/values/strings.xml",
+        "modules/dock/overlay/tile/res/drawable/ic_dock.xml",
+        "modules/dock/overlay/tile/src/org/lineageos/dock/DockProfiles.java",
+        "modules/dock/overlay/tile/src/org/lineageos/dock/DockTileService.java",
+        "modules/dock/overlay/desktop/Android.bp",
+        "modules/dock/overlay/desktop/AndroidManifest.xml",
+        "modules/dock/overlay/desktop/res/values/config.xml"
       ]
     },
     {

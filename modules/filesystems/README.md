@@ -16,6 +16,22 @@ patch it runs), reshaped as a module.
 
 - The local manifest `.repo/local_manifests/filesystems.xml`, which pins `system/vold` at the commit the patch was written against.
 
+## One step in a caller workflow
+
+```yaml
+      - name: Add the filesystems extension module
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: filesystems
+          tree: ${{ github.workspace }}/lineage
+```
+
+Or from the command line, after your `repo sync`:
+
+```sh
+python3 tools/use_linux_android.py --tree /path/to/lineage --stack . --modules filesystems
+```
+
 ## The kernel sources are required
 
 The fragment is installed into the kernel tree: a tree without `TARGET_KERNEL_SOURCE` (the device kernel sources, synced by `repo`) fails `apply` with "no kernel configs directory". `TARGET_KERNEL_CONFIG` and `TARGET_KERNEL_SOURCE` of the device board files tell the integration where; nothing else of the tree is read.
