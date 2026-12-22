@@ -596,7 +596,7 @@ class RealDefaultsTest(unittest.TestCase):
         declared = modules.load(ROOT / "contract/interfaces.json")
         self.assertEqual(
             sorted(declared),
-            ["apps", "defaults", "filesystems", "linux", "pc-image", "pixel-shift"],
+            ["apps", "defaults", "dock", "filesystems", "linux", "pc-image", "pixel-shift"],
         )
         self.assertEqual(
             list(declared["defaults"]["options"]),

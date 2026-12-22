@@ -121,6 +121,24 @@
       ]
     },
     {
+      "name": "dock",
+      "description": "Dock profiles: a Quick Settings tile choosing desktop windowing or the plain console behaviour, through the desktop mode developer option setting forced by a platform-signed app and a static resource overlay on the two support booleans",
+      "sources": [],
+      "files": [
+        "modules/dock/README.md",
+        "modules/dock/overlay/product.mk",
+        "modules/dock/overlay/tile/Android.bp",
+        "modules/dock/overlay/tile/AndroidManifest.xml",
+        "modules/dock/overlay/tile/res/values/strings.xml",
+        "modules/dock/overlay/tile/res/drawable/ic_dock.xml",
+        "modules/dock/overlay/tile/src/org/lineageos/dock/DockProfiles.java",
+        "modules/dock/overlay/tile/src/org/lineageos/dock/DockTileService.java",
+        "modules/dock/overlay/desktop/Android.bp",
+        "modules/dock/overlay/desktop/AndroidManifest.xml",
+        "modules/dock/overlay/desktop/res/values/config.xml"
+      ]
+    },
+    {
       "name": "pixel-shift",
       "description": "OLED burn-in mitigation: a system_server service and a static resource overlay that shift the content of every panel by a few pixels over time",
       "sources": [],
