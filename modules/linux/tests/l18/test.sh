@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# L18: an enforcing CANDIDATE policy for pc-containerd (candidate-enforcing.patch) compiles against
-# the unmodified platform policy (pinned system/sepolicy revision), and every route the containers
-# would need is refused by a platform neverallow: one compile probe per route, each naming the
-# platform file. The candidate is kept out of the module patch chain: under it the containers cannot
-# start, so builds keep the permissive domain. The pins come from the network. Needs an upstream
-# SELinuxProject checkpolicy (CHECKPOLICY or on PATH); without one the test fails.
+# L18: the enforcing policy of pc-containerd. The platform patch
+# (platform-patches/0001) applies to the pinned platform policy and the patched
+# policy compiles with its neverallows on; the pin patch 0007 empties the
+# system_ext declaration that the platform can no longer carry. The same
+# compile keeps refusing every shape the stack does not use, and the five
+# neverallow exemptions stay named on the one domain alone. The pins come from
+# the network. Needs an upstream SELinuxProject checkpolicy (CHECKPOLICY or on
+# the PATH); without one the test fails.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 here=$root/modules/linux/tests/l18
@@ -34,56 +36,92 @@ print(source["url"], source["commit"])
 PY
 )
 [ -n "${url:-}" ] && [ -n "${commit:-}" ] || die 'the contract has no PcTerminal pin'
-fetch_pin "$cachedir/pin-PcTerminal" "$url" "$commit" "$work/pcterminal"
-for patch in "$root"/modules/linux/patches/PcTerminal/*.patch "$here/candidate-enforcing.patch"; do
-    git -C "$work/pcterminal" apply --check "$patch" || die "$(basename "$patch") does not apply to the pin"
-    git -C "$work/pcterminal" apply "$patch"
-done
-te=$work/pcterminal/containerd/sepolicy/private/pc_containerd.te
 
-# Static contract: the policy grants none of what the platform refuses.
-rules=$work/rules.te
-grep -v '^[[:space:]]*#' "$te" > "$rules"
-absent() { if grep -Eq -- "$1" "$rules"; then die "$2"; fi; }
-present() { grep -Fq -- "$1" "$rules" || die "$2"; }
-absent '^[[:space:]]*permissive[[:space:]]' 'the policy declares a permissive domain'
-absent ':filesystem' 'the policy asks for filesystem mounts'
-absent 'cap_userns' 'the policy asks for user-namespace capabilities'
-absent 'dyntransition' 'the policy changes domain by setcon'
-absent 'entrypoint' 'the policy asks for an entrypoint'
-present 'init_daemon_domain(pc_containerd)' 'the daemon is not an init daemon domain'
-present 'cgroup_v2:dir' 'the daemon lost its cgroup v2 grants'
 # A given, installed or locally built upstream checkpolicy. No compile, no pass.
 checkpolicy=${CHECKPOLICY:-$(command -v checkpolicy || printf %s "$cachedir/selinux/checkpolicy/checkpolicy")}
 [ -x "$checkpolicy" ] || die "no checkpolicy at $checkpolicy: install it or set CHECKPOLICY"
 
-# The platform policy the refusal anchors are read from.
+fetch_pin "$cachedir/pin-PcTerminal" "$url" "$commit" "$work/pcterminal"
+for patch in "$root"/modules/linux/patches/PcTerminal/*.patch; do
+    git -C "$work/pcterminal" apply --check "$patch" \
+        || die "$(basename "$patch") does not apply to the pin"
+    git -C "$work/pcterminal" apply "$patch"
+done
+# The system_ext declaration is emptied: the domain lives on the platform now.
+if grep -Eq '^type ' "$work/pcterminal/containerd/sepolicy/private/pc_containerd.te"; then
+    die 'the pin te still declares the domain'
+fi
+# The file contexts of the daemon stay in the module.
+grep -Fq 'pc-containerd    u:object_r:pc_containerd_exec:s0' \
+    "$work/pcterminal/containerd/sepolicy/private/file_contexts" \
+    || die 'the daemon lost its file_contexts'
+
+# The platform patch applies to the pinned platform policy.
 fetch_pin "$cachedir/pin-sepolicy" https://github.com/LineageOS/android_system_sepolicy \
     50f04a0f2c10954c74fb4df1947db338332430d8 "$work/sepolicy"
+for patch in "$root"/modules/linux/platform-patches/*.patch; do
+    git -C "$work/sepolicy" apply --check "$patch" \
+        || die "$(basename "$patch") does not apply to the pinned platform policy"
+    git -C "$work/sepolicy" apply "$patch"
+done
 
-# compile <name> <extra dir>: assemble and run checkpolicy; its log is <name>.log.
+te=$work/sepolicy/private/pc_containerd.te
+# The static contract of the domain: nothing the platform would refuse beyond
+# the five named lines, and every refused route still untouched.
+rules=$(grep -v '^[[:space:]]*#' "$te")
+absent() { if grep -Eq -- "$1" <<<"$rules"; then die "$2"; fi; }
+present() { grep -Fq -- "$1" <<<"$rules" || die "$2"; }
+absent '^[[:space:]]*permissive[[:space:]]' 'the policy declares a permissive domain'
+absent 'entrypoint' 'the policy asks for an entrypoint'
+absent 'relabelto\|relabelfrom' 'the policy asks for a superblock relabel'
+absent 'dac_override' 'the policy bypasses DAC by force'
+absent 'setfscreate\|setcurrent\|dyntransition\|type_transition' \
+    'the policy asks for a domain change the stack does not use'
+present 'init_daemon_domain(pc_containerd)' 'the daemon is not an init daemon domain'
+present ':filesystem { mount remount };' 'the policy lost the container mount plan'
+present 'execute execute_no_trans' 'the policy lost the /data execution'
+present 'cap_userns' 'the policy lost the user namespace capabilities'
+present '{ block_device vold_device }:blk_file getattr;' \
+    'the policy lost the device node clone getattr'
+present 'usb_device:chr_file getattr;' \
+    'the policy lost the input node clone getattr'
+[ "$(grep -c 'blk_file' "$te")" = 1 ] \
+    || die 'the policy grants more than getattr on block devices'
+
+# The five neverallow exemptions name the one domain only, at the indent
+# each set uses.
+[ "$(grep -c '^    -pc_containerd' "$work/sepolicy/private/domain.te")" = 2 ] \
+    || die 'the four-space neverallow exemptions are not two'
+[ "$(grep -c '^  -pc_containerd' "$work/sepolicy/private/domain.te")" = 2 ] \
+    || die 'the two-space neverallow exemptions are not two'
+[ "$(grep -c '^  pc_containerd #' "$work/sepolicy/private/domain.te")" = 1 ] \
+    || die 'the dac_read_search complement is missing'
+[ "$(grep -c 'pc_containerd' "$work/sepolicy/private/domain.te")" = 5 ] \
+    || die 'domain.te names the domain outside the five exemption lines'
+
+# The layout of every platform patch set, through the tool itself (it imports
+# its siblings from its directory, so no isolated interpreter here).
+python3 "$root/tools/platform_patches.py" check || die 'the platform patch layout failed'
+
+# compile <name> <extra private dir>: assemble and run checkpolicy; neverallows on.
 compile() {
-    bash "$here/build.sh" "$work/sepolicy" "$work/$1.conf" "$2"
-    python3 -I "$here/strip_xperm.py" "$work/$1.conf" 2>"$work/$1.stripped"
-    "$checkpolicy" -M -c 30 -o "$work/$1.bin" "$work/$1.conf" >"$work/$1.log" 2>&1
+    bash "$here/build.sh" "$1" "$work/$2.conf" ${3:+"$3"} >/dev/null 2>"$work/$2.m4"
+    python3 -I "$here/strip_xperm.py" "$work/$2.conf" 2>"$work/$2.strip"
+    "$checkpolicy" -M -c 30 -o "$work/$2.bin" "$work/$2.conf" >"$work/$2.log" 2>&1
 }
 
-mkdir "$work/final" "$work/shapes"
-cp "$te" "$work/final/"
-compile final "$work/final" \
-    || { tail -20 "$work/final.log" >&2; die 'the enforcing policy does not compile against the platform policy'; }
+# nominal: the enforced policy compiles against the platform, every neverallow
+# on and none of them lifted but the five lines.
+compile "$work/sepolicy" final \
+    || { tail -20 "$work/final.log" >&2; die 'the enforcing policy does not compile'; }
 
-cp "$te" "$work/shapes/"
+# error: the refusal shapes still fail against the PATCHED platform: the
+# exemptions name one domain, every probe type is refused as before.
+mkdir "$work/shapes"
 cp "$here/shapes-refusals.te" "$work/shapes/pc_refusals.te"
-if compile shapes "$work/shapes"; then die 'the refusal shapes compiled: a closed route is open'; fi
-
-# The statically open shape (shapes-open.te): the zygote family is the only entry the platform
-# still allows into a capability-free container domain, and the compile of the shape is the proof.
-# A lead, not a route: zygote does not exec payloads today (modules/linux/README.md).
-mkdir "$work/open"
-cp "$te" "$work/open/"
-cp "$here/shapes-open.te" "$work/open/"
-compile open "$work/open" || { tail -20 "$work/open.log" >&2; die 'the statically open zygote shape does not compile'; }
+if compile "$work/sepolicy" shapes "$work/shapes"; then
+    die 'the refusal shapes compiled: a closed route is open'
+fi
 
 # refused <allow fragment> <platform file of the neverallow>
 refused() {
@@ -100,12 +138,14 @@ refused 'isolated_app pc_linux_data_file:file { execute execute_no_trans };' pri
 refused 'pc_probe_mount cgroup_v2:filesystem { mount };' private/domain.te
 refused 'pc_probe_kvm kvm_device:chr_file { getattr };' private/crosvm.te
 refused 'pc_probe_kvm block_device:blk_file' private/domain.te
-# the rootless shapes (2026-12-20): every entry but the zygote family is refused
-refused 'pc_containerd pc_probe_rootless_daemon:process { transition };' private/domain.te
-refused 'pc_containerd pc_probe_rootless_vendor:process { transition };' private/domain.te
-refused 'pc_containerd pc_probe_rootless_vendor_exec:file { execute };' private/domain.te
-refused 'pc_containerd pc_probe_rootless_vendor_exec:file { read getattr map execute open };' private/domain.te
-refused 'app_zygote pc_probe_rootless_zyg:process { transition };' private/app_zygote.te
-refused 'pc_containerd shell:process { transition };' private/domain.te
+refused 'pc_probe_ptr pc_probe_ptr:capability { sys_ptrace };' private/domain.te
+refused 'pc_probe_dac pc_probe_dac:capability { dac_read_search };' private/domain.te
+
+# edge: the zygote-entry shape the platform still allows keeps compiling (the
+# retained lead of the refusals work, untouched by the patch).
+mkdir "$work/open"
+cp "$here/shapes-open.te" "$work/open/"
+compile "$work/sepolicy" open "$work/open" \
+    || { tail -20 "$work/open.log" >&2; die 'the statically open zygote shape does not compile'; }
 
 echo 'l18 tests passed'

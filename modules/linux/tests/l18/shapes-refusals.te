@@ -22,6 +22,12 @@ allow app_zygote pc_linux_data_file:file { execute execute_no_trans };
 allow app_zygote system_app:unix_stream_socket connectto;
 # isolated_app executes (the isolated route)
 allow isolated_app pc_linux_data_file:file { execute execute_no_trans };
+# the ptrace capability and the dac_read_search neverallows name only
+# pc_containerd in the platform patch: a probe domain still hits both.
+type pc_probe_ptr, domain;
+allow pc_probe_ptr pc_probe_ptr:capability { sys_ptrace };
+type pc_probe_dac, domain;
+allow pc_probe_dac pc_probe_dac:capability { dac_read_search };
 # namespace machinery: mounts by a project domain, and the KVM device
 type pc_probe_mount, domain;
 allow pc_probe_mount { fs_type -sdcard_type -fusefs_type }:filesystem { mount };

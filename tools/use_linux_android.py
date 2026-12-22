@@ -276,6 +276,16 @@ def run(
     paths = contract_paths(stack, all_names)
     py = python or sys.executable
     runner = Runner(engine, image, tree, stack)
+    # The platform patches of a previous run come off before any sync (the
+    # caller of --manifest-only syncs after this too).
+    runner.run(
+        [
+            py,
+            str(stack / "tools/platform_patches.py"),
+            "restore",
+            str(tree),
+        ]
+    )
     picked = ", ".join(name for name, _, _, _ in plan)
     present = all(
         (tree / path).exists() and (tree / path / ".git").exists() for path in paths
