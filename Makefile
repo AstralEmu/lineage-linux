@@ -42,10 +42,12 @@ gate-lint-c gate-tests-c gate-lint-c++ gate-tests-c++:
 	bash modules/linux/tests/l9/test.sh
 	bash tests/gpu.sh
 
-# Java: the pixel shift module; its suite compiles every source with
-# -Xlint:all -Werror against the platform API stubs, then runs on the host JVM.
+# Java: the pixel shift and the adaptive refresh modules; each suite compiles
+# every source with -Xlint:all -Werror against the platform API stubs, then
+# runs on the host JVM.
 gate-lint-java gate-tests-java:
 	bash modules/pixel-shift/tests/test.sh
+	bash modules/adaptive-refresh/tests/test.sh
 
 gate-lint-kotlin gate-tests-kotlin:
 	bash modules/linux/tests/l9/test.sh

@@ -799,7 +799,8 @@ class RealLinuxModuleTest(unittest.TestCase):
         code, _, err = self.call_integrate("apply", str(self.tree), "--module", "nope")
         self.assertEqual(code, 2)
         self.assertIn(
-            "no module named nope in the contract (declared: apps, defaults, filesystems, linux, pixel-shift)",
+            "no module named nope in the contract (declared: adaptive-refresh, apps, defaults, "
+            "filesystems, linux, pixel-shift)",
             err,
         )
 
@@ -807,7 +808,14 @@ class RealLinuxModuleTest(unittest.TestCase):
         declared = modules.load(ROOT / "contract/interfaces.json")
         self.assertEqual(
             sorted(declared),
-            ["apps", "defaults", "filesystems", "linux", "pixel-shift"],
+            [
+                "adaptive-refresh",
+                "apps",
+                "defaults",
+                "filesystems",
+                "linux",
+                "pixel-shift",
+            ],
         )
         self.assertEqual(
             declared["linux"]["sources"],

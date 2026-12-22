@@ -185,7 +185,10 @@ With `modules` left out, every declared module is installed.
   Linux application stack, [`modules/apps/`](modules/apps/README.md) preinstalls
   the apps a caller declares, `modules/defaults/` sets the first-boot defaults
   over standard Android settings keys, values chosen by the caller, and
-  `modules/pixel-shift/` shifts the content of OLED panels against burn-in.
+  `modules/pixel-shift/` shifts the content of OLED panels against burn-in;
+  [`modules/adaptive-refresh/`](modules/adaptive-refresh/README.md) bounds the
+  panel refresh rates from the need of the app in focus, with a Settings
+  homepage entry (automatic or a fixed rate) that overrides the service.
 - `manifests/device.xml`: the Thor device manifest.
 - `tools/`: the module and manifest generators, the patch applier, the
   integration tool and the checks.

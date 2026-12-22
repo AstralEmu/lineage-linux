@@ -106,6 +106,29 @@
       ]
     },
     {
+      "name": "adaptive-refresh",
+      "description": "Adaptive panel refresh: an init service that bounds peak_refresh_rate/min_refresh_rate from the frame-rate need of the app in focus, the Settings homepage entry (automatic or a fixed rate) that writes adaptive_refresh_mode and overrides it, the runtime mode list of the panels read at every decision",
+      "sources": [],
+      "options": {
+        "mode": {
+          "description": "initial mode seeded once at boot: auto, or a fixed refresh rate in Hz (Settings.System adaptive_refresh_mode)",
+          "default": "auto"
+        }
+      },
+      "files": [
+        "modules/adaptive-refresh/README.md",
+        "modules/adaptive-refresh/overlay/Android.bp",
+        "modules/adaptive-refresh/overlay/product.mk",
+        "modules/adaptive-refresh/overlay/adaptive-refresh.sh",
+        "modules/adaptive-refresh/overlay/adaptive-refresh.rc",
+        "modules/adaptive-refresh/overlay/entry/Android.bp",
+        "modules/adaptive-refresh/overlay/entry/AndroidManifest.xml",
+        "modules/adaptive-refresh/overlay/entry/res/values/strings.xml",
+        "modules/adaptive-refresh/overlay/entry/src/org/lineageos/refresh/entry/ModePolicy.java",
+        "modules/adaptive-refresh/overlay/entry/src/org/lineageos/refresh/entry/AdaptiveRefreshEntryActivity.java"
+      ]
+    },
+    {
       "name": "apps",
       "description": "Preinstall the apps the caller declares (sources, hashes, licenses, default permissions), none built in",
       "sources": [],
