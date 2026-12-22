@@ -92,6 +92,17 @@ grep -q '^FAIL floating-views-override ' <<< "${out}" \
     || die "taking 0002 off did not reopen the close-floating-views gap: $(printf '%s\n' "${out}" | sed -n 's/^FAIL /  /p')"
 printf '  red: taking 0002 off restores the TIS binder override\n'
 
+# 2b. the quick-actions flag: take 0004 off, the missing QuickStepContract constant is back
+qa=${work}/red-quick-actions
+prepare "${qa}"
+git -C "${qa}" apply --reverse "${setdir}/0004-taskbar-quick-actions-absent-from-lineage-24.patch" \
+    || die "patch 0004 does not come off its pin"
+out=$(check "${qa}") || status=$?
+[ "${status}" -ne 0 ] || die "every check still passes without the quick-actions binding"
+grep -q '^FAIL quick-actions-flag ' <<< "${out}" \
+    || die "taking 0004 off did not reopen the quick-actions gap: $(printf '%s\n' "${out}" | sed -n 's/^FAIL /  /p')"
+printf '  red: taking 0004 off restores the missing QuickStepContract flag\n'
+
 # 3. an entry anchor of LinuxApps.kt
 red entries entry-task-prefix src/com/android/launcher3/model/LinuxApps.kt '/TASK_PREFIX = /d'
 
