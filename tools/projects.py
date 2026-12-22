@@ -109,10 +109,22 @@ def load(path):
                     " replace the same project"
                 )
             replaced_by[replaces] = name
+        # "exclude_modules" names the Soong modules of the source that the product does
+        # not install (tools/integrate.py source_modules).
+        excluded = source.get("exclude_modules", [])
+        if (
+            not isinstance(excluded, list)
+            or not all(isinstance(item, str) and NAME.match(item) for item in excluded)
+            or len(set(excluded)) != len(excluded)
+        ):
+            raise ProjectError(
+                f"{path}: source {name}: exclude_modules is not a list of unique module names"
+            )
         projects[name] = {
             "url": url,
             "commit": commit,
             "path": tree_path,
             "replaces": replaces,
+            "exclude_modules": excluded,
         }
     return projects

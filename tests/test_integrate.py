@@ -325,6 +325,31 @@ class ModuleTest(unittest.TestCase):
         self.assertEqual(packages, ["App"])
         self.assertEqual(paths, ["system_ext/priv-app/App/App.apk"])
 
+    def test_excluded_modules_of_a_source_are_not_installed(self):
+        """The Launcher3 fork declares Launcher3Go and Launcher3QuickStepGo next to the
+        regular launcher; both Go apps override Launcher3QuickStep, so installing every
+        app of the source put the Go launcher, which has no fixed landscape grid, in the
+        ROM (run 51101720757: HOME crash loop). The contract names the modules a source
+        does not install: they are dropped by source_modules, whatever their kind."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tree = Path(tmp.name)
+        src = tree / "apps/Launcher"
+        src.mkdir(parents=True)
+        go = APP_BP.replace('"App"', '"AppGo"').replace(
+            "    privileged: true,\n",
+            '    privileged: true,\n    overrides: [\n        "App",\n    ],\n',
+        )
+        (src / "Android.bp").write_text(APP_BP + go, encoding="utf-8")
+        contract = {"Launcher": {"path": "apps/Launcher"}}
+        found = integrate.source_modules(tree, contract, ["Launcher"])
+        self.assertEqual(integrate.installed(found["Launcher"])[0], ["App", "AppGo"])
+        contract["Launcher"]["exclude_modules"] = ["AppGo"]
+        found = integrate.source_modules(tree, contract, ["Launcher"])
+        packages, paths = integrate.installed(found["Launcher"])
+        self.assertEqual(packages, ["App"])
+        self.assertEqual(paths, ["system_ext/priv-app/App/App.apk"])
+
     def test_an_app_of_the_source_itself_keeps_the_partition_rule(self):
         """The fixture rule never covers the apps of the source at its root: the
         partition properties of a real app are still verified, with or without a

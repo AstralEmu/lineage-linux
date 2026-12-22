@@ -167,6 +167,11 @@ def source_modules(tree, contract, names):
             except OSError as error:
                 raise IntegrationError(f"{name}: {error}") from error
             for module in soong_modules(text):
+                # The contract names the modules a source declares but the product does
+                # not install (the Go variants of the Launcher3 fork override the regular
+                # launcher: run 51101720757).
+                if module["name"] in contract[name].get("exclude_modules", ()):
+                    continue
                 module["file"] = bp
                 modules.append(module)
         if not modules:
