@@ -7,15 +7,15 @@
 # ReceiveFileDescriptorVector); the kernel still truncates the control message when the
 # receiving domain may not use the fd, and PcTerminal then reports the daemon as
 # unreachable (the libbase line: control message was truncated when receiving file
-# descriptors). The policy grant allow system_app devpts:fd use in the PcTerminal patch
-# set is what the terminal needs; this test pins it on the patched pin.
+# descriptors). The policy grants allow system_app devpts:fd use and allow system_app
+# pc_containerd:fd use in the PcTerminal patch set are what the terminal needs; this
+# test pins them on the patched pin.
 #
 # Fetches the pinned PcTerminal (contract/interfaces.json), applies the module patch set in
 # file-name order and checks the policy block; every check is proven to bite by mutating
 # one anchor of a copied checkout. Nothing here starts a container or a device.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
-here=$(dirname "$0")
 work=$(mktemp -d "${TMPDIR:-/tmp}/l40-test.XXXXXX")
 trap 'rm -rf "${work}"' EXIT
 die() { printf "FAIL: %s\n" "$*" >&2; exit 1; }
@@ -47,7 +47,7 @@ prepare() { # <destination>: the pin with the module patch set applied
     done
 }
 
-checks() { # <target>: three policy anchors of the pty fd handover
+checks() { # <target>: four policy anchors of the pty fd handover
     local te="$1/containerd/sepolicy/private/pc_containerd.te" failed=0
     [ -f "$te" ] || die "the pty policy file is missing"
     grep -Eq "^allow system_app devpts:fd use;$" "$te" \
@@ -56,17 +56,20 @@ checks() { # <target>: three policy anchors of the pty fd handover
         || { printf "FAIL S2 the daemon socket grant was dropped\n"; failed=1; }
     grep -Eq "^permissive pc_containerd;$" "$te" \
         || { printf "FAIL S3 the daemon is no longer permissive\n"; failed=1; }
+    grep -Eq "^allow system_app pc_containerd:fd use;$" "$te" \
+        || { printf "FAIL S4 the system app may not receive the daemon fds (pc_containerd:fd use is absent)\n"; failed=1; }
     [ "$failed" = 0 ] || return 1
     printf "%s\n" "ok S1 the system app receives the pty fd (devpts:fd use)"
     printf "%s\n" "ok S2 the daemon socket grant stands"
     printf "%s\n" "ok S3 the daemon stays permissive"
-    printf "%s\n" "3 checks, 0 failed"
+    printf "%s\n" "ok S4 the system app receives the daemon fds (pc_containerd:fd use)"
+    printf "%s\n" "4 checks, 0 failed"
 }
 
 # ---- the patched pin -----------------------------------------------------------------------
 prepare "$work/patched"
 out=$(checks "$work/patched") || { printf "%s\n" "$out" >&2; die "a check fails on the patched pin"; }
-grep -Eq "^3 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
+grep -Eq "^4 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
 printf "%s\n" "$out"
 printf "pin: PcTerminal %s\n" "$terminal_pin"
 
@@ -86,5 +89,6 @@ red() { # <label> <expected id> <sed expression>
 red no-fd-use S1 "/^allow system_app devpts:fd use;$/d"
 red no-socket S2 "/^unix_socket_connect(system_app, pc_containerd, pc_containerd)$/d"
 red not-permissive S3 "/^permissive pc_containerd;$/d"
+red no-daemon-fd-use S4 "/^allow system_app pc_containerd:fd use;$/d"
 
 printf "%s\n" "l40 tests passed"
