@@ -820,16 +820,49 @@ def backend_try(ctx, kind):
 
 
 def cmd_new(ctx, a):
+    """A ticket the gantt can launch: estimate and sub-agent brief required (owner 2026-12-20)."""
+    USAGE = ('usage: tk new "<title: the owner request, verbatim>" [<body>] '
+             '--minutes <positive number> --prompt "<sub-agent brief>" [--start]')
     start = "--start" in a
-    a = [x for x in a if x != "--start"]
-    if not a:
-        die('usage: tk new "<title: the owner request, verbatim>" [--start]')
-    if len(a) > 2 or any(x.startswith("--") for x in a):
-        die('usage: tk new "<title>" ["<body>"] [--start] (unknown option or extra argument: no ticket created)')
+    rest = [x for x in a if x != "--start"]
+
+    def take(name):
+        if name not in rest:
+            return None
+        i = rest.index(name)
+        if i + 1 >= len(rest) or not rest[i + 1]:
+            die("%s (%s needs a value: no ticket created)" % (USAGE, name))
+        v = rest[i + 1]
+        del rest[i:i + 2]
+        return v
+
+    minutes_raw = take("--minutes")
+    prompt = take("--prompt")
+    if any(x.startswith("--") for x in rest):
+        die("%s (unknown option: no ticket created)" % USAGE)
+    if not rest or len(rest) > 2:
+        die(USAGE)
+    if minutes_raw is None:
+        die("%s (--minutes <positive number> is required: no ticket created)" % USAGE)
+    try:
+        minutes = float(minutes_raw)
+    except ValueError:
+        die("%s (--minutes needs a number, got %r: no ticket created)" % (USAGE, minutes_raw))
+    if minutes <= 0:
+        die("%s (--minutes must be positive, got %r: no ticket created)" % (USAGE, minutes_raw))
+    if prompt is None or not prompt.strip():
+        die("%s (--prompt <sub-agent brief> is required: no ticket created)" % USAGE)
     init(ctx)
     b = backend(ctx)
-    tid = b.new(a[0], a[1] if len(a) > 1 else "")
+    tid = b.new(rest[0], rest[1] if len(rest) > 1 else "")
     print(tid)
+    sys.path.insert(0, os.path.join(tk_home(), "sched"))
+    import store as sched_store
+    try:
+        sched_store.estimate(ctx.top, [{"key": tid, "minutes": minutes, "prompt": prompt}])
+    except Exception as e:  # loud: a created ticket without its estimate would block the board
+        die("ticket %s was created but its estimate was refused (%s); "
+            "save it with tk/sched/cli.py estimate before launching" % (tid, e))
     if start:
         cmd_status(ctx, tid, "in-progress", b)
 
@@ -891,7 +924,27 @@ def cmd_handover(ctx, tid, why=""):
     print("%s handed over: shown to this repository's session until 'tk start %s'" % (tid, tid))
 
 
+BLOCKER_SHAPE = ("a blocker note must have these lines:\n"
+                 "  kind: command\n  claim: <what is blocked>\n  cmd: <command that still fails>\n"
+                 "or\n  kind: decision\n  claim: <what is blocked>\n  ref: <where the decision is asked>\n"
+                 "lift it later with a note: kind: unblocked")
+
+
+def malformed_blocker(text):
+    """True when a note announces a blocker the planner cannot read (owner 2026-12-20: blocked
+    tickets written as "kind: blocked-*" were never held and were relaunched in a loop)."""
+    if not re.search(r"(?im)^\s*(?:blocker\s+)?kind\s*[:=]\s*(block|command\b|decision\b)", text):
+        return False
+    fields = {}
+    for m in re.finditer(r"(?m)^\s*([A-Za-z]+)\s*:[ \t]*(.*?)\s*$", text):
+        fields.setdefault(m.group(1).lower(), m.group(2))
+    need = {"command": "cmd", "decision": "ref"}.get(fields.get("kind", "").lower())
+    return not (need and fields.get("claim") and fields.get(need))
+
+
 def cmd_note(ctx, tid, text):
+    if malformed_blocker(text):
+        die("note refused, ticket %s: %s" % (tid, BLOCKER_SHAPE))
     if frozen(backend(ctx).get(tid)):
         die("ticket %s is validated: frozen, no note. Open a new ticket for the follow-up." % tid)
     backend(ctx).note(tid, text)
@@ -2128,8 +2181,8 @@ def main(argv):
     elif c == "ci-status":
         sys.exit(cmd_ci_status(ctx, a))
     elif c == "new":
-        if any(x in ("-h", "--help") for x in a) or (a and a[0].startswith("-")):
-            die('usage: tk new "<title>" [options] (no ticket created)')
+        if any(x in ("-h", "--help") for x in a):
+            die('usage: tk new "<title>" [<body>] --minutes <positive number> --prompt "<brief>" [--start]')
         with_fallback(ctx, lambda: cmd_new(ctx, a))
     elif c in ("start", "review", "done"):
         if not a:

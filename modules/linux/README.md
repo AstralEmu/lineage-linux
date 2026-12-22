@@ -13,6 +13,13 @@ unchanged.
   `.repo/local_manifests/linux.xml`.
 - `patches/PcWayland`, `patches/PcTerminal`, `patches/zstd`: the patch sets
   applied to those projects at their pins.
+- `patches/Launcher3`: the patch set binding the fork's quickstep to lineage-24.0's
+  SystemUI: the CapivaConnect phone panel and the new-desk taskbar actions do
+  nothing (`ISystemUiProxy`/`IDesktopMode` of the tree declare no such methods),
+  moving a task to a chosen desk moves it to its display's desk
+  (`moveToDesktop`), the taskbar dialog stash falls back to the
+  `SYSUI_STATE_DIALOG_SHOWING` flag and SystemUI cannot close floating views
+  through the launcher any more.
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).
@@ -41,6 +48,6 @@ Or from the command line, on a synced tree:
 
 The module carries its own tests under `tests/`: `tests/kernel/test.sh`
 (kernel fragment and its merge), `tests/l6`, `tests/l7`, `tests/l8`,
-`tests/l9`, `tests/l10`, `tests/l11`, `tests/l14`, `tests/l35` and the container
+`tests/l9`, `tests/l10`, `tests/l11`, `tests/l14`, `tests/l35`, `tests/l44` and the container
 definitions `tests/Containerfile.l*`. Run one from the repository root, for
 example `bash modules/linux/tests/kernel/test.sh`; CI runs the same scripts.
