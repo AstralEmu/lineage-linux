@@ -64,6 +64,7 @@ jobs:
         run: L35_CACHE="$RUNNER_TEMP/l35-pins" bash modules/linux/tests/l35/test.sh
       - name: the pty fd of the exec reply reaches the terminal app (L40)
         run: L40_CACHE="$RUNNER_TEMP/l40-pins" bash modules/linux/tests/l40/test.sh
+      - name: the launcher wiring of the Linux apps (L35)
         run: L35_CACHE="$RUNNER_TEMP/l35-pins" bash modules/linux/tests/l35/wiring.sh
       - name: the host tools of the input suite (wayland headers, C compiler)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libwayland-bin libxkbcommon-dev
