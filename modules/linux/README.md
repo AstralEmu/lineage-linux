@@ -34,7 +34,7 @@ unchanged.
       - name: Add the linux extension module
         uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
         with:
-          module: linux
+          modules: linux
           tree: ${{ github.workspace }}/lineage
 ```
 
