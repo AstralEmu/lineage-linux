@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# fex-compat-tool: the entry point Steam runs when it starts the FEX
+# compatibility tool of this depot (the upstream toolmanifest.vdf commandline
+# is "/fex-compat-tool %verb% --"). FEX upstream builds no such file: the
+# Valve-side fex-depot pipeline adds it on SteamOS, so the package carries it.
+# FEXCompatTool writes the portable FEX configuration of the depot and execs
+# its FEX interpreter (emulator.json: main_argv ./FEXCompatTool, argv
+# ./usr/bin/FEX); the Steam verb and the program stay in the arguments
+# untouched (Source/Steam/CompatTool.cpp forwards argv unchanged).
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+if [ ! -x "$here/FEXCompatTool" ]; then
+	echo "fex-compat-tool: FEXCompatTool is missing from the Steam depot" >&2
+	exit 1
+fi
+exec "$here/FEXCompatTool" "$@"
