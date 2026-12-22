@@ -298,6 +298,80 @@ class ModuleTest(unittest.TestCase):
         packages, _ = integrate.installed(integrate.soong_modules(CONTAINERD_BP))
         self.assertEqual(packages, ["daemon"])
 
+    def test_a_tests_fixture_app_of_a_source_is_not_read(self):
+        """An android_app below a tests/ directory of a source is a test fixture of
+        the upstream project (the Launcher3 fork carries the Aardwolf dummy app,
+        run 50957415691): source_modules does not read it, and the product never
+        installs it."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tree = Path(tmp.name)
+        src = tree / "apps/Full"
+        src.mkdir(parents=True)
+        (src / "Android.bp").write_text(APP_BP, encoding="utf-8")
+        fixture = src / "tests/multivalentTests/dummy_app"
+        fixture.mkdir(parents=True)
+        fixture.joinpath("Android.bp").write_text(
+            "android_app {\n"
+            '    name: "Aardwolf",\n'
+            '    srcs: ["src/**/*.java"],\n'
+            '    sdk_version: "current",\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        found = integrate.source_modules(tree, {"App": {"path": "apps/Full"}}, ["App"])
+        self.assertEqual([m["name"] for m in found["App"]], ["AppCore", "App"])
+        packages, paths = integrate.installed(found["App"])
+        self.assertEqual(packages, ["App"])
+        self.assertEqual(paths, ["system_ext/priv-app/App/App.apk"])
+
+    def test_excluded_modules_of_a_source_are_not_installed(self):
+        """The Launcher3 fork declares Launcher3Go and Launcher3QuickStepGo next to the
+        regular launcher; both Go apps override Launcher3QuickStep, so installing every
+        app of the source put the Go launcher, which has no fixed landscape grid, in the
+        ROM (run 51101720757: HOME crash loop). The contract names the modules a source
+        does not install: they are dropped by source_modules, whatever their kind."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tree = Path(tmp.name)
+        src = tree / "apps/Launcher"
+        src.mkdir(parents=True)
+        go = APP_BP.replace('"App"', '"AppGo"').replace(
+            "    privileged: true,\n",
+            '    privileged: true,\n    overrides: [\n        "App",\n    ],\n',
+        )
+        (src / "Android.bp").write_text(APP_BP + go, encoding="utf-8")
+        contract = {"Launcher": {"path": "apps/Launcher"}}
+        found = integrate.source_modules(tree, contract, ["Launcher"])
+        self.assertEqual(integrate.installed(found["Launcher"])[0], ["App", "AppGo"])
+        contract["Launcher"]["exclude_modules"] = ["AppGo"]
+        found = integrate.source_modules(tree, contract, ["Launcher"])
+        packages, paths = integrate.installed(found["Launcher"])
+        self.assertEqual(packages, ["App"])
+        self.assertEqual(paths, ["system_ext/priv-app/App/App.apk"])
+
+    def test_an_app_of_the_source_itself_keeps_the_partition_rule(self):
+        """The fixture rule never covers the apps of the source at its root: the
+        partition properties of a real app are still verified, with or without a
+        fixture below tests/."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tree = Path(tmp.name)
+        src = tree / "apps/App"
+        src.mkdir(parents=True)
+        (src / "Android.bp").write_text(
+            APP_BP.replace("    system_ext_specific: true,\n", ""), encoding="utf-8"
+        )
+        fixture = src / "tests/dummy"
+        fixture.mkdir(parents=True)
+        fixture.joinpath("Android.bp").write_text(
+            'android_app {\n    name: "Fixture",\n}\n', encoding="utf-8"
+        )
+        found = integrate.source_modules(tree, {"App": {"path": "apps/App"}}, ["App"])
+        with self.assertRaises(integrate.IntegrationError) as caught:
+            integrate.installed(found["App"])
+        self.assertIn("system_ext_specific", str(caught.exception))
+
 
 class ApplyTest(Fixture):
     def test_apply_writes_the_manifest_the_product_the_board_and_the_kernel(self):
