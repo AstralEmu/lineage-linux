@@ -28,6 +28,4 @@ fi
 export FEX_ROOTFS="$rootfs"
 export FEX_THUNKHOSTLIBS="$fex/usr/lib/aarch64-linux-gnu/fex-emu/HostThunks"
 export FEX_THUNKGUESTLIBS="$fex/usr/share/fex-emu/GuestThunks"
-export STEAMOS=1
-export STEAM_RUNTIME=1
 exec "$fex/usr/bin/FEXBash" -c 'exec /bin/bash /usr/lib/steam/valve/bin_steam.sh "$@"' steam "$@"

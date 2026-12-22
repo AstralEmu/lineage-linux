@@ -190,6 +190,15 @@ With `modules` left out, every declared module is installed.
   `modules/pixel-shift/` shifts the content of OLED panels against burn-in, and
   `modules/dock/` is the tile choosing desktop windowing or the plain console
   over a docked device.
+- `apk-repo/`: the signed rolling apk repository, built by
+  `.github/workflows/apk-repo.yml` and published on GitHub Pages as the
+  package source the container image is meant to add: `fex-emu` (the FEX
+  Steam compatibility tool, built like the upstream SteamRT4 job, plus the
+  `fex-compat-tool` entry point the depot toolmanifest names and upstream
+  FEX does not build), `steam-runtime-arm64` (Valve's Steam Linux Runtime 4
+  arm64 compatibility tool) and `steam` (a wrapper that downloads the Valve
+  client at install time and starts it through FEX; nothing of the client
+  itself is redistributed).
 - `manifests/device.xml`: the Thor device manifest.
 - `tools/`: the module and manifest generators, the patch applier, the
   integration tool and the checks.
