@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# The service runs in the platform's shell domain, which already holds the
+# permission of every command it runs (settings, dumpsys, cmd): no SELinux rule
+# is added. The service runs for the whole boot: the loop decides again every
+# INTERVAL seconds and init restarts it with a backoff should it die.
+service adaptive-refresh /system/bin/sh /system_ext/bin/adaptive-refresh loop
+    class late_start
+    user shell
+    group shell
+    seclabel u:r:shell:s0
+    stdio_to_kmsg
+
+on property:sys.boot_completed=1
+    start adaptive-refresh

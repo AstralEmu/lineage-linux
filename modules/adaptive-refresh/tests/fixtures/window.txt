@@ -1,0 +1,2 @@
+  mCurrentFocus=Window{53573b1 u0 com.android.launcher3/com.android.launcher3.secondarydisplay.SecondaryDisplayLauncher}
+  mCurrentFocus=Window{60e1711 u0 org.lineageos.pcterminal/org.lineageos.pcterminal.MainActivity}
