@@ -39,6 +39,16 @@ click toggles the profile even before QS binds the tile.
 
 One step in a caller's workflow:
 
+```yaml
+      - name: Add the dock extension module
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: dock
+          tree: ${{ github.workspace }}/lineage
+```
+
+Or from the command line:
+
 ```sh
 python3 tools/integrate.py apply /path/to/tree --module dock
 ```
