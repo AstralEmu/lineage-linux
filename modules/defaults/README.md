@@ -70,6 +70,25 @@ the space-separated list goes to the `module_options` input; the reusable
 workflow carries the same `module_options` input. Unknown or empty keys are
 refused at `apply` and flagged by `verify`.
 
+## One step in a workflow
+
+The composite action, after `repo sync` and before the build. The value of
+`module_options` below is the space-separated KEY=VALUE list of the contract
+defaults; the two refresh-rate keys are unset by default and the caller adds
+them (`peak_refresh_rate=144 min_refresh_rate=60`) when the panel is known:
+
+```yaml
+      - name: Set the first-boot defaults
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: defaults
+          tree: ${{ github.workspace }}/lineage
+          module_options: 'screen_off_timeout=300000 lockscreen_disabled=true ui_night_mode=yes wifi_scan_throttle_enabled=0 vm_swappiness=0'
+```
+
+The same keys reach the reusable workflow as its `module_options` input, or
+`--option` on the command line as the section below shows.
+
 ## Tests
 
 `bash modules/defaults/tests/test.sh` (run from the repository root) proves the
