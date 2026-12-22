@@ -143,15 +143,23 @@ def soong_modules(text):
 
 def source_modules(tree, contract, names):
     """{source: [module]} for the sources named, read from every Android.bp of
-    the source: a daemon sits next to its own Blueprint file, in a subdirectory."""
+    the source: a daemon sits next to its own Blueprint file, in a subdirectory.
+    Android.bp files below a tests/ directory of the source are test fixtures of
+    the upstream project (test apps, the dummy app of a fork): they never take
+    part in the build, so they are not read."""
     found = {}
     for name in names:
         path = contract[name]["path"]
         if not path:
             raise IntegrationError(f"{name}: the contract gives it no path in the tree")
-        blueprints = sorted((Path(tree) / path).rglob("Android.bp"))
+        source_dir = Path(tree) / path
+        blueprints = sorted(
+            blueprint
+            for blueprint in source_dir.rglob("Android.bp")
+            if "tests" not in blueprint.parent.relative_to(source_dir).parts
+        )
         if not blueprints:
-            raise IntegrationError(f"{Path(tree) / path}: no Android.bp")
+            raise IntegrationError(f"{source_dir}: no Android.bp")
         modules = []
         for bp in blueprints:
             try:
