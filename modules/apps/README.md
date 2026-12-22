@@ -13,7 +13,8 @@ are two independent entries of this example: keep either one, or replace them.
       - name: Preinstall apps
         uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
         with:
-          module: apps
+          modules: apps
+          module_options: abi=auto
           tree: ${{ github.workspace }}/lineage
           apps: |
             [

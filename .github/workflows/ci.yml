@@ -66,6 +66,8 @@ jobs:
         run: L40_CACHE="$RUNNER_TEMP/l40-pins" bash modules/linux/tests/l40/test.sh
       - name: the launcher wiring of the Linux apps (L35)
         run: L35_CACHE="$RUNNER_TEMP/l35-pins" bash modules/linux/tests/l35/wiring.sh
+      - name: the launcher quickstep compiles against lineage-24 SystemUI (L44)
+        run: L44_CACHE="$RUNNER_TEMP/l44-pins" bash modules/linux/tests/l44/test.sh
       - name: the host tools of the input suite (wayland headers, C compiler)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libwayland-bin libxkbcommon-dev
       - name: touch, keyboard, gamepad and the second screen reach the container (L9)
