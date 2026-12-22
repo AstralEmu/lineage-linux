@@ -40,6 +40,11 @@ ABSENCE = (
         r"desktopMode\?\.moveTaskToNewDesk\(",
     ),
     (
+        "quick-actions-flag",
+        "no quick-actions flag of QuickStepContract stays",
+        r"SYSUI_STATE_QUICK_ACTIONS_SHOWING",
+    ),
+    (
         "dialog-stash-flag",
         "no dialog-stash flag of QuickStepContract stays",
         r"SYSUI_STATE_DIALOG_STASH_TASKBAR",
