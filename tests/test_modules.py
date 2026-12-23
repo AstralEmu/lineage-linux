@@ -679,10 +679,6 @@ class RealLinuxModuleTest(unittest.TestCase):
                 "external/zstd/Android.bp",
                 'cc_library {\n    name: "libzstd",\n}\n',
             ),
-            "Launcher3": (
-                "packages/apps/Launcher3/Android.bp",
-                APP_BP.replace('name: "App"', 'name: "Launcher3QuickStep"'),
-            ),
             "frameworks": (
                 "frameworks/base/README.txt",
                 "frameworks/base is a patch-only source: no product module.\n",
@@ -817,7 +813,7 @@ class RealLinuxModuleTest(unittest.TestCase):
         )
         self.assertEqual(
             declared["linux"]["sources"],
-            ["PcWayland", "PcTerminal", "zstd", "Launcher3", "frameworks"],
+            ["PcWayland", "PcTerminal", "zstd", "frameworks"],
         )
         self.assertEqual(declared["filesystems"]["sources"], ["vold"])
         code, out, err = run_tool(local_manifest, ["--module", "linux", "--check"])
