@@ -566,7 +566,7 @@ def apply_patches(tree, contract, patch_dirs, names):
             raise IntegrationError(
                 f"{name}: {applied} of {len(files)} patches applied in {dest}: restore first"
             )
-        patchset.require_clean(dest, "apply")
+        patchset.require_clean(dest, "apply", files)
         patchset.apply_set(dest, files)
 
 
