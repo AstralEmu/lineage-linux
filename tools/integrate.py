@@ -152,6 +152,10 @@ def source_modules(tree, contract, names):
         path = contract[name]["path"]
         if not path:
             raise IntegrationError(f"{name}: the contract gives it no path in the tree")
+        if not contract[name].get("product_modules", True):
+            # The product installs nothing from the source: no blueprint is read.
+            found[name] = []
+            continue
         source_dir = Path(tree) / path
         blueprints = sorted(
             blueprint

@@ -104,7 +104,7 @@ red_file() { # <label> <expected id> <sed expression> <contract|manifest>
     printf 'red %s: %s\n' "${label}" "${want}"
 }
 
-red_file w1-source W1 's/^        "Launcher3"$/        "Launcher3x"/' --contract
+red_file w1-source W1 's/^        "Launcher3",\?$/        "Launcher3x",/' --contract
 red_file w2-project W2 '/<project name="mateusseiboth[/]android_packages_apps_Launcher3"/d' --manifest
 red_file w2-remove W2 '/name="LineageOS[/]android_packages_apps_Launcher3"/d' --manifest
 red_file w3-model W3 's/"present": true/"present": false/' --contract

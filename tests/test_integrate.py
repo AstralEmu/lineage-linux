@@ -350,6 +350,24 @@ class ModuleTest(unittest.TestCase):
         self.assertEqual(packages, ["App"])
         self.assertEqual(paths, ["system_ext/priv-app/App/App.apk"])
 
+    def test_product_modules_false_reads_no_blueprint(self):
+        """frameworks/base is a platform project carried as patches: the contract
+        declares product_modules false, no Android.bp of it is read and its modules
+        never reach the product fragment. Without the flag the scan of a platform
+        source would parse hundreds of unrelated blueprints (SystemUI and the other
+        platform apps of frameworks/base) and fail the system_ext app rule."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tree = Path(tmp.name)
+        src = tree / "platform/base"
+        src.mkdir(parents=True)
+        (src / "Android.bp").write_text(
+            'android_app {\n    name: "NotInstalled",\n}\n', encoding="utf-8"
+        )
+        contract = {"Base": {"path": "platform/base", "product_modules": False}}
+        found = integrate.source_modules(tree, contract, ["Base"])
+        self.assertEqual(found["Base"], [])
+
     def test_an_app_of_the_source_itself_keeps_the_partition_rule(self):
         """The fixture rule never covers the apps of the source at its root: the
         partition properties of a real app are still verified, with or without a
