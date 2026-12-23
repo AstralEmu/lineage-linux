@@ -503,7 +503,9 @@ class PatchsetTest(unittest.TestCase):
         notrepo = self.tmp / "notrepo"
         notrepo.mkdir()
         with self.assertRaises(patchset.projects.ProjectError) as caught:
-            patchset.require_clean(notrepo, "apply")
+            patchset.require_clean(
+                notrepo, "apply", [self.patches / "Demo" / "0001-change.patch"]
+            )
         self.assertIn("cannot read the working tree status", str(caught.exception))
 
     def test_a_rollback_failure_is_reported(self):
@@ -556,14 +558,38 @@ class PatchsetTest(unittest.TestCase):
             patchset.restore_set(self.tmp, [patch, patch])
         self.assertIn("git apply -R failed", str(caught.exception))
 
-    def test_restore_refuses_changes_left_after_it(self):
+    def test_restore_refuses_a_change_left_in_a_patched_file(self):
+        patch = self.patches / "Demo" / "0001-change.patch"
+        answers = [(0, "", ""), (0, "", ""), (0, " M change.txt\n", "")]
+        with (
+            mock.patch.object(patchset, "git", side_effect=answers),
+            self.assertRaises(patchset.CheckError) as caught,
+        ):
+            patchset.restore_set(self.tmp, [patch])
+        self.assertIn("changes remain after the restore", str(caught.exception))
+
+    # A repository can be patched by two tools (the Astraloid branding patches and
+    # the Linux launcher patch share frameworks/base): a change in a file this set
+    # does not patch belongs to the other tool and is neither refused nor touched.
+    def test_restore_leaves_a_change_outside_the_patched_files(self):
         self.run_tool("apply", "--cache", self.cache())
-        (self.tmp / "cache" / "Demo" / "other.txt").write_text(
-            "changed\n", encoding="utf-8"
-        )
-        code, _, err = self.run_tool("restore", "--cache", self.cache())
-        self.assertEqual(code, 1)
-        self.assertIn("changes remain after the restore", err)
+        other = self.tmp / "cache" / "Demo" / "other.txt"
+        other.write_text("changed\n", encoding="utf-8")
+        code, out, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("1 restored, 0 already off", out)
+        self.assertEqual(other.read_text(encoding="utf-8"), "changed\n")
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
+
+    def test_apply_tolerates_a_change_outside_the_patched_files(self):
+        other = self.tmp / "cache" / "Demo" / "other.txt"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        self.run_tool("restore", "--cache", self.cache())
+        other.write_text("changed\n", encoding="utf-8")
+        code, _, err = self.run_tool("apply", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "two\n")
+        self.assertEqual(other.read_text(encoding="utf-8"), "changed\n")
 
     def test_status_reports_a_patch_that_matches_neither_side(self):
         self.run_tool("apply", "--cache", self.cache())
