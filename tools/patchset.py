@@ -23,7 +23,9 @@ leaves the patches applied there and restore takes them back off. --tree is a
 synced tree: each project is patched at the path the contract gives it, and its
 HEAD must be the pin unless --any-revision says otherwise, so a patch is never
 silently applied to sources it was not written against. restore is safe to run
-on a tree that carries no patch (the build calls it before every sync).
+on a tree that carries no patch (the build calls it before every sync). Status
+checks see the files the set patches only: another tool may patch the same
+repository, and its changes to other files are neither refused nor undone.
 
 Exit status: 0 success, 1 a check failed, 2 the contract or the layout is unusable.
 """
@@ -186,11 +188,34 @@ def tree_checkout(dest, name, source, any_revision):
     return dest
 
 
-def require_clean(dest, action):
-    code, out, _ = git("status", "--porcelain", cwd=str(dest))
+def patched_paths(files):
+    """The repository paths the patches of a set touch, from their diff headers.
+
+    A repository can be patched by more than one tool (frameworks/base takes the
+    branding patches of the ROM and the launcher patch of the Linux modules): what
+    a set answers for is the files it patches, not the whole working tree.
+    """
+    paths = set()
+    for patch in files:
+        text = patch.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            if line.startswith("diff --git "):
+                paths.update(re.findall(r" [ab]/(\S+)", line))
+    return sorted(paths)
+
+
+def changes_in(dest, files):
+    """The git status lines of the files the set patches (empty when clean)."""
+    code, out, _ = git(
+        "status", "--porcelain", "--", *patched_paths(files), cwd=str(dest)
+    )
     if code != 0:
         raise projects.ProjectError(f"{dest}: cannot read the working tree status")
-    lines = out.strip().splitlines()
+    return out.strip().splitlines()
+
+
+def require_clean(dest, action, files):
+    lines = changes_in(dest, files)
     if lines:
         more = f" (and {len(lines) - 1} more)" if len(lines) > 1 else ""
         raise CheckError(f"{dest}: modified before {action}: {lines[0]}{more}")
@@ -218,7 +243,7 @@ def apply_set(dest, files):
             rollback(dest, applied)
             raise CheckError(f"{patch.name}: git apply failed in {dest}: {err.strip()}")
         applied.append(patch)
-    if not git("status", "--porcelain", cwd=str(dest))[1].strip():
+    if not changes_in(dest, files):
         raise CheckError(f"{dest}: the patches changed nothing")
     return len(applied)
 
@@ -315,7 +340,7 @@ def restore_set(dest, files):
                 "the checkout moved or something else changed it"
             )
         already = len(files) - restored
-    lines = git("status", "--porcelain", cwd=str(dest))[1].strip().splitlines()
+    lines = changes_in(dest, files)
     if lines:
         more = f" (and {len(lines) - 1} more)" if len(lines) > 1 else ""
         raise CheckError(f"{dest}: changes remain after the restore: {lines[0]}{more}")
@@ -436,7 +461,7 @@ def main(argv=None):
                     getattr(args, "any_revision", False),
                 )
             if args.command == "apply":
-                require_clean(dest, "apply")
+                require_clean(dest, "apply", sets[name])
                 counts[name] = apply_set(dest, sets[name])
                 print(
                     f"apply: {name}: {counts[name]} patch(es) at {source['commit'][:12]} in {dest}"
