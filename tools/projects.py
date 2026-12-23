@@ -125,7 +125,9 @@ def load(path):
         # product apps (frameworks/base), so no product fragment of its own.
         product_modules = source.get("product_modules", True)
         if not isinstance(product_modules, bool):
-            raise ProjectError(f"{path}: source {name}: product_modules is not a boolean")
+            raise ProjectError(
+                f"{path}: source {name}: product_modules is not a boolean"
+            )
         projects[name] = {
             "url": url,
             "commit": commit,
