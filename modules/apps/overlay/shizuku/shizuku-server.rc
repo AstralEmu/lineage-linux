@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MPL-2.0
+# The Shizuku server runs as the shell user: it uses the adb, shell and
+# package privileges Android grants that uid, and serves them to apps
+# through binder. It starts once the boot is complete, so the framework and
+# the package manager are up before the server looks for its manager app.
+# `disabled` keeps it from starting with its class: the trigger starts it
+# exactly once.
+service shizuku-server /system/bin/sh /system/bin/shizuku-server
+    class late_start
+    user shell
+    group shell
+    seclabel u:r:shell:s0
+    disabled
+
+on property:sys.boot_completed=1
+    start shizuku-server
+
