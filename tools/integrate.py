@@ -518,7 +518,9 @@ def select(contract_path, module_name, sources, patches_arg):
             list(module["sources"]),
             patches,
             modules.kernel_fragment(module),
-            module["patches"].parent if "patches" in module else None,
+            module["patches"].parent
+            if "patches" in module
+            else (module["files"][0].parent if module.get("files") else None),
             module,
         )
     if not declared:

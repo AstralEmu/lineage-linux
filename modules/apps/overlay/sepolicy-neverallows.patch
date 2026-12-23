@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: MPL-2.0
+# Build-time patch of system/sepolicy, applied by tools/apps_module.py during
+# apply and restored by tools/apps_module.py before a repo sync. It lets the
+# Obtainium prefs helper create the app's preferences file in its private
+# data: the helper runs at the app's UID and takes the data directory's own
+# context, but the platform neverallows reserve app_data_file to app domains.
+#
+# The domain is platform private policy: private is outside the frozen public
+# API, so the type is declared here and the neverallows name it. Two routes
+# are proven wrong against the platform: a type of the system_ext policy
+# cannot be named by the platform policy (checkpolicy: "unknown type <name>"),
+# and a new public attribute fails the public-API freeze test. Only this one
+# domain is exempt and the relabel neverallow stays in force;
+# modules/apps/README.md records the compromise.
+diff --git a/private/obtainium_prefs.te b/private/obtainium_prefs.te
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/private/obtainium_prefs.te
+@@ -0,0 +1,23 @@
++# SPDX-License-Identifier: MPL-2.0
++# Obtainium's private preferences: the type is declared by
++# vendor/extra/apps/sepolicy-neverallows.patch (platform private policy,
++# which the frozen public API does not cover, so the app-data neverallows can
++# name it). The helper runs at Obtainium's UID, takes the data directory's
++# own context with getfilecon and sets it as the creation context, so the
++# file carries the app's own MLS categories. fscreate is creation only, not
++# a relabel of an existing file.
++type obtainium_prefs, domain, coredomain;
++typeattribute obtainium_prefs mlstrustedsubject;
++allow obtainium_prefs self:process setfscreate;
++allow obtainium_prefs self:capability { setuid setgid };
++allow obtainium_prefs app_data_file:dir create_dir_perms;
++allow obtainium_prefs app_data_file:dir getattr;
++allow obtainium_prefs app_data_file:file {
++    create open read write getattr setattr rename unlink
++};
++# The template it merges, under /product/etc.
++allow obtainium_prefs system_file:dir r_dir_perms;
++allow obtainium_prefs system_file:file r_file_perms;
++# Obtainium's UID and data directory, from packages.list.
++allow obtainium_prefs system_data_file:dir search;
++allow obtainium_prefs packages_list_file:file r_file_perms;
+diff --git a/private/domain.te b/private/domain.te
+index 7d5869e..817230e 100644
+--- a/private/domain.te
++++ b/private/domain.te
+@@ -1768,6 +1768,7 @@ neverallow {
+   -appdomain
+   -artd # compile secondary dex files
+   -installd # creation of sandbox
++  -obtainium_prefs
+ } {
+   privapp_data_file
+   app_data_file
+@@ -1799,6 +1800,7 @@ neverallow {
+   -system_server
+   -zygote
+   -zygote_next
++  -obtainium_prefs
+ } {
+   privapp_data_file
+   app_data_file
+@@ -1841,6 +1843,7 @@ neverallow {
+   -artd # compile secondary dex files
+   -installd
+   -rs # spawned by appdomain, so carryover the exception above
++  -obtainium_prefs
+ } {
+   privapp_data_file
+   app_data_file
+@@ -1865,6 +1868,7 @@ neverallow {
+   -artd # compile secondary dex files
+   -installd
+   -rs # spawned by appdomain, so carryover the exception above
++  -obtainium_prefs
+ } {
+   privapp_data_file
+   app_data_file
+@@ -1876,6 +1880,7 @@ neverallow {
+   -appdomain
+   -artd # compile secondary dex files
+   -installd # creation of sandbox
++  -obtainium_prefs
+ } {
+   privapp_data_file
+   app_data_file
+diff --git a/private/mlstrustedsubject.te b/private/mlstrustedsubject.te
+index 0a40afd..86a8ba0 100644
+--- a/private/mlstrustedsubject.te
++++ b/private/mlstrustedsubject.te
+@@ -6,6 +6,7 @@
+ 
+ neverallow {
+   mlstrustedsubject
++  -obtainium_prefs
+   -artd # compile secondary dex files
+   -installd
+   -mediaprovider_app
+@@ -17,5 +18,6 @@
+ neverallow {
+   mlstrustedsubject
++  -obtainium_prefs
+   -artd # compile secondary dex files
+   -installd
+   -mediaprovider_app
+@@ -38,6 +40,7 @@ is_flag_enabled(RELEASE_UNLOCKED_STORAGE_API, `
+ 
+ neverallow {
+   mlstrustedsubject
++  -obtainium_prefs
+   -artd # compile secondary dex files
+   -installd
+   -mediaprovider_app
+

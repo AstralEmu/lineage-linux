@@ -316,6 +316,18 @@ def run(
                 str(tree / f".repo/local_manifests/{name}.xml"),
             ]
         )
+    # The neverallow patch of the apps module rides on the tree's
+    # system/sepolicy checkout: take it off before a sync, the way the patch
+    # sets above are taken off. A module without it answers nothing to do.
+    runner.run(
+        [
+            py,
+            str(stack / "tools/apps_module.py"),
+            "sepolicy-restore",
+            "--tree",
+            str(tree),
+        ]
+    )
     if manifest_only:
         # The manifest prep of the shared action: the caller syncs and applies.
         out(

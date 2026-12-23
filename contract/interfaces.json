@@ -118,7 +118,7 @@
     },
     {
       "name": "apps",
-      "description": "Preinstall the apps the caller declares (sources, hashes, licenses, default permissions), none built in",
+      "description": "A preconfigured Obtainium store: the store app, the export URLs it follows, the additional apps it lists, the optional Shizuku integration; nothing of Shizuku when the flag is off",
       "sources": [],
       "generator": "apps",
       "options": {
@@ -128,7 +128,24 @@
         }
       },
       "files": [
-        "modules/apps/README.md"
+        "modules/apps/README.md",
+        "modules/apps/overlay/obtainium/store.sh",
+        "modules/apps/overlay/obtainium/store.rc",
+        "modules/apps/overlay/obtainium/Android.bp",
+        "modules/apps/overlay/obtainium/parse.c",
+        "modules/apps/overlay/obtainium/prefs/obtainium-prefs.c",
+        "modules/apps/overlay/obtainium/prefs/prefs-merge.c",
+        "modules/apps/overlay/obtainium/prefs/prefs-merge.h",
+        "modules/apps/overlay/obtainium/prefs/obtainium-prefs.xml",
+        "modules/apps/overlay/obtainium/prefs/obtainium-prefs.rc",
+        "modules/apps/overlay/obtainium/prefs/Android.bp",
+        "modules/apps/overlay/shizuku/shizuku.sh",
+        "modules/apps/overlay/shizuku/shizuku-server.rc",
+        "modules/apps/overlay/shizuku/Android.bp",
+        "modules/apps/overlay/shizuku/Shizuku-API-LICENSE.txt",
+        "modules/apps/overlay/shizuku/Shizuku-NOTICE",
+        "modules/apps/overlay/sepolicy/obtainium_applist.te",
+        "modules/apps/overlay/sepolicy-neverallows.patch"
       ]
     },
     {

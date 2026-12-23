@@ -375,10 +375,13 @@ class IntegrateTest(Fixture):
                 out=lambda _l: None,
             )
         lines = log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(lines), 2, lines)
+        self.assertEqual(len(lines), 3, lines)
         self.assertIn("/stack/tools/local_manifest.py", lines[0])
         self.assertIn(
-            "/stack/tools/integrate.py apply /tree --source NoPatch", lines[1]
+            "/stack/tools/apps_module.py sepolicy-restore --tree /tree", lines[1]
+        )
+        self.assertIn(
+            "/stack/tools/integrate.py apply /tree --source NoPatch", lines[2]
         )
 
     def test_unknown_sources_and_bad_engine_are_refused(self):
@@ -425,7 +428,7 @@ class IntegrateTest(Fixture):
             self.assertIn("exit 4", str(raised.exception))
             calls = log.read_text(encoding="utf-8").splitlines()
             joined = "\n".join(calls)
-            self.assertEqual(len(calls), 4, joined)
+            self.assertEqual(len(calls), 5, joined)
             self.assertIn("myimage", calls[0])
             self.assertIn(f"{self.tree.resolve()}:/tree", calls[0])
             self.assertIn(
@@ -434,12 +437,15 @@ class IntegrateTest(Fixture):
             )
             self.assertIn("/stack/tools/local_manifest.py", calls[1])
             self.assertIn(
+                "/stack/tools/apps_module.py sepolicy-restore --tree /tree", calls[2]
+            )
+            self.assertIn(
                 "/stack/tools/integrate.py apply /tree --source App --source Daemon",
-                calls[2],
+                calls[3],
             )
             self.assertIn(
                 "/stack/tools/integrate.py verify /tree --source App --source Daemon",
-                calls[3],
+                calls[4],
             )
             log.write_text("", encoding="utf-8")
             use_linux_android.run(
