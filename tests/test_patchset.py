@@ -294,6 +294,26 @@ class PatchsetTest(unittest.TestCase):
         self.assertIn("1 restored, 1 already off", out)
         self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
 
+    def test_restore_takes_off_the_applied_prefix_before_a_dependent_patch(self):
+        # A runner tree keeps the patches of the previous pin (0001); the new set adds
+        # 0002 and 0003, and 0003 edits the line 0002 wrote. While 0002 is absent, 0003
+        # applies neither forward nor reversed, so it was reported as a moved checkout.
+        self.add_patch("0002-change-again.patch", "change.txt", "two", "three")
+        self.add_patch("0003-change-last.patch", "change.txt", "three", "four")
+        self.run_tool("restore", "--cache", self.cache())
+        self.git(
+            f"{self.cache()}/Demo",
+            "apply",
+            str(self.patches / "Demo" / "0001-change.patch"),
+        )
+        code, out, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("1 restored, 2 already off", out)
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
+        self.assertEqual(
+            self.git(self.tmp / "cache" / "Demo", "status", "--porcelain"), ""
+        )
+
     def test_restore_reports_a_checkout_that_moved(self):
         self.run_tool("apply", "--cache", self.cache())
         self.cached_file().write_text("other\n", encoding="utf-8")
@@ -533,7 +553,7 @@ class PatchsetTest(unittest.TestCase):
             mock.patch.object(patchset, "git", side_effect=answers),
             self.assertRaises(patchset.CheckError) as caught,
         ):
-            patchset.restore_set(self.tmp, [patch])
+            patchset.restore_set(self.tmp, [patch, patch])
         self.assertIn("git apply -R failed", str(caught.exception))
 
     def test_restore_refuses_changes_left_after_it(self):
