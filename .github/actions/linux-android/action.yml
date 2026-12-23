@@ -41,8 +41,10 @@ inputs:
     default: ''
   apps:
     description: >-
-      JSON array of the apps the apps module preinstalls (modules/apps/README.md);
-      empty keeps the apps the tree already carries
+      JSON object of the apps module: sources (the Obtainium export URLs the
+      store follows), apps (additional apps for the store) and shizuku
+      (modules/apps/README.md); empty keeps the declaration the tree already
+      carries
     required: false
     default: ''
   repository:

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MPL-2.0
+# The domain of the obtainium-store service (modules/apps/overlay/obtainium):
+# system_ext private policy, installed into the tree as
+# vendor/extra/apps/sepolicy and exported to the build, so the type exists
+# without touching any upstream file. The service starts with the seclabel of
+# the init service, so no transition or exec type is needed.
+#
+# The prefs helper (obtainium_prefs) is a platform-private type declared by
+# modules/apps/overlay/sepolicy-neverallows.patch instead: the platform
+# neverallows name it, and a type of this directory cannot be named by the
+# platform policy ("unknown type <name>").
+
+type obtainium_applist, domain, coredomain;
+# The daily HTTPS fetches of the export lists.
+typeattribute obtainium_applist netdomain;
+
+# The interpreter and the toybox commands (stat, mkdir, chmod, chown, cmp,
+# cp, mv, grep, sha256sum, head, awk, sleep) and the fetch tool and the
+# obtainium-parse helper, all under /system or /system_ext.
+allow obtainium_applist shell_exec:file rx_file_perms;
+allow obtainium_applist toolbox_exec:file rx_file_perms;
+allow obtainium_applist system_file:dir r_dir_perms;
+allow obtainium_applist system_file:file rx_file_perms;
+
+# Obtainium's UID, from /data/system/packages.list.
+allow obtainium_applist system_data_file:dir search;
+allow obtainium_applist packages_list_file:file r_file_perms;
+
+# Internal storage: Android/data/<package>/files/app_data.
+allow obtainium_applist media_rw_data_file:dir create_dir_perms;
+allow obtainium_applist media_rw_data_file:file create_file_perms;
+allow obtainium_applist self:capability chown;
+
