@@ -1,0 +1,412 @@
+diff --git a/core/java/android/content/pm/LauncherActivityInfo.java b/core/java/android/content/pm/LauncherActivityInfo.java
+index 3f18b0a..dae6f80 100644
+--- a/core/java/android/content/pm/LauncherActivityInfo.java
++++ b/core/java/android/content/pm/LauncherActivityInfo.java
+@@ -24,6 +24,7 @@ import android.content.pm.PackageManager.NameNotFoundException;
+ import android.content.res.Resources;
+ import android.graphics.Paint;
+ import android.graphics.drawable.Drawable;
++import android.graphics.drawable.Icon;
+ import android.icu.text.UnicodeSet;
+ import android.os.UserHandle;
+ import android.os.UserManager;
+@@ -42,6 +43,8 @@ import java.util.Objects;
+ public class LauncherActivityInfo {
+     private final PackageManager mPm;
+     private final LauncherActivityInfoInternal mInternal;
++    /** Kept for the icon of a PcWayland Linux app entry (L48): no resources hold it. */
++    private final Context mContext;
+ 
+     private static final UnicodeSet INVISIBLE_CHARACTERS =
+             new UnicodeSet("[[:White_Space:][:Default_Ignorable_Code_Point:][:gc=Cc:]]",
+@@ -58,6 +61,7 @@ public class LauncherActivityInfo {
+     LauncherActivityInfo(Context context, LauncherActivityInfoInternal internal) {
+         mPm = context.getPackageManager();
+         mInternal = internal;
++        mContext = context;
+     }
+ 
+     /**
+@@ -131,6 +135,12 @@ public class LauncherActivityInfo {
+      * @return The drawable associated with the activity.
+      */
+     public Drawable getIcon(int density) {
++        // A PcWayland Linux app entry (L48) shows the icon the shortcut that publishes
++        // the app carries: the publisher has no resource for it.
++        final Icon shortcutIcon = mInternal.getShortcutIcon();
++        if (shortcutIcon != null) {
++            return shortcutIcon.loadDrawable(mContext);
++        }
+         // TODO: Go through LauncherAppsService
+         final int iconRes = getActivityInfo().getIconResource();
+         Drawable icon = null;
+diff --git a/core/java/android/content/pm/LauncherActivityInfoInternal.java b/core/java/android/content/pm/LauncherActivityInfoInternal.java
+index 3bb3879..66c48d0 100644
+--- a/core/java/android/content/pm/LauncherActivityInfoInternal.java
++++ b/core/java/android/content/pm/LauncherActivityInfoInternal.java
+@@ -17,8 +17,10 @@
+ package android.content.pm;
+ 
+ import android.annotation.NonNull;
++import android.annotation.Nullable;
+ import android.compat.annotation.UnsupportedAppUsage;
+ import android.content.ComponentName;
++import android.graphics.drawable.Icon;
+ import android.os.Parcel;
+ import android.os.Parcelable;
+ import android.os.UserHandle;
+@@ -34,6 +36,12 @@ public class LauncherActivityInfoInternal implements Parcelable {
+     @NonNull private UserHandle mUser;
+     private boolean mSupportsMultiInstance;
+ 
++    /**
++     * The icon a PcWayland Linux app entry (L48) carries from the shortcut that
++     * publishes the app; null for an entry the manifest describes or without icon.
++     */
++    @Nullable private Icon mShortcutIcon;
++
+     /**
+      * @param info ActivityInfo from which to create the LauncherActivityInfo.
+      * @param incrementalStatesInfo The package's states.
+@@ -45,11 +53,29 @@ public class LauncherActivityInfoInternal implements Parcelable {
+             @NonNull IncrementalStatesInfo incrementalStatesInfo,
+             @NonNull UserHandle user,
+             boolean supportsMultiInstance) {
++        this(info, incrementalStatesInfo, user, supportsMultiInstance, null);
++    }
++
++    /**
++     * @param info ActivityInfo from which to create the LauncherActivityInfo.
++     * @param incrementalStatesInfo The package's states.
++     * @param user The user the activity info belongs to.
++     * @param supportsMultiInstance Whether the activity supports multi-instance as declared
++     *                              in its app manifest.
++     * @param shortcutIcon The icon of a PcWayland Linux app entry (L48), read from the
++     *                     shortcut that publishes the app.
++     */
++    public LauncherActivityInfoInternal(@NonNull ActivityInfo info,
++            @NonNull IncrementalStatesInfo incrementalStatesInfo,
++            @NonNull UserHandle user,
++            boolean supportsMultiInstance,
++            @Nullable Icon shortcutIcon) {
+         mActivityInfo = info;
+         mComponentName = new ComponentName(info.packageName, info.name);
+         mIncrementalStatesInfo = incrementalStatesInfo;
+         mUser = user;
+         mSupportsMultiInstance = supportsMultiInstance;
++        mShortcutIcon = shortcutIcon;
+     }
+ 
+     public LauncherActivityInfoInternal(Parcel source) {
+@@ -58,6 +84,7 @@ public class LauncherActivityInfoInternal implements Parcelable {
+         mIncrementalStatesInfo = source.readTypedObject(IncrementalStatesInfo.CREATOR);
+         mUser = source.readTypedObject(UserHandle.CREATOR);
+         mSupportsMultiInstance = source.readBoolean();
++        mShortcutIcon = source.readTypedObject(Icon.CREATOR);
+     }
+ 
+     public ComponentName getComponentName() {
+@@ -80,6 +107,14 @@ public class LauncherActivityInfoInternal implements Parcelable {
+         return mSupportsMultiInstance;
+     }
+ 
++    /**
++     * The icon a PcWayland Linux app entry (L48) carries from the shortcut that
++     * publishes the app; null when none was published.
++     */
++    public @Nullable Icon getShortcutIcon() {
++        return mShortcutIcon;
++    }
++
+     @Override
+     public int describeContents() {
+         return 0;
+@@ -91,6 +126,7 @@ public class LauncherActivityInfoInternal implements Parcelable {
+         dest.writeTypedObject(mIncrementalStatesInfo, flags);
+         dest.writeTypedObject(mUser, flags);
+         dest.writeBoolean(mSupportsMultiInstance);
++        dest.writeTypedObject(mShortcutIcon, flags);
+     }
+ 
+     public static final @android.annotation.NonNull Creator<LauncherActivityInfoInternal> CREATOR =
+diff --git a/services/core/java/com/android/server/pm/LauncherAppsService.java b/services/core/java/com/android/server/pm/LauncherAppsService.java
+index 7f023d9..3bbec6f 100644
+--- a/services/core/java/com/android/server/pm/LauncherAppsService.java
++++ b/services/core/java/com/android/server/pm/LauncherAppsService.java
+@@ -91,7 +91,10 @@ import android.content.pm.ShortcutServiceInternal.ShortcutChangeListener;
+ import android.content.pm.UserInfo;
+ import android.content.pm.UserProperties;
+ import android.database.ContentObserver;
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
+ import android.graphics.Rect;
++import android.graphics.drawable.Icon;
+ import android.multiuser.Flags;
+ import android.net.Uri;
+ import android.os.Binder;
+@@ -663,6 +666,200 @@ public class LauncherAppsService extends SystemService {
+             return (flags & PackageManager.RESTRICTION_HIDE_FROM_SUGGESTIONS) != 0;
+         }
+ 
++        // The Linux apps of PcWayland: every .desktop entry the publisher sends as a
++        // dynamic shortcut of the LINUX_APP category is a launcher entry of its own,
++        // with the app's label and icon, for any launcher, without a launcher fork and
++        // without per-launcher code (L48, modules/linux/patches/frameworks, contract
++        // interface linux-apps-launcher-entries).
++
++        /** The publisher of the Linux apps (contract PcWayland, pinned at ed9ac80). */
++        private static final String LINUX_APPS_PACKAGE = "org.lineageos.pcwayland";
++
++        /** The category the publisher puts on every Linux app shortcut. */
++        private static final String LINUX_APPS_CATEGORY =
++                "org.lineageos.pcwayland.category.LINUX_APP";
++
++        /** The activity a Linux app entry opens: the publisher's launch handler. */
++        private static final String LINUX_APPS_LAUNCH_ACTIVITY =
++                "org.lineageos.pcwayland.LaunchActivity";
++
++        /** The holder of the shortcuts and of the list of them. */
++        private static final String LINUX_APPS_HOLDER_ACTIVITY =
++                "org.lineageos.pcwayland.AppsActivity";
++
++        /** The prefix of the manifest aliases (LinuxApps1..40) the shortcuts sit on. */
++        private static final String LINUX_APPS_HOLDER_PREFIX =
++                "org.lineageos.pcwayland.LinuxApps";
++
++        /** The separator between the launch handler and the shortcut id in an entry class. */
++        private static final char LINUX_APPS_ID_MARKER = '!';
++
++        /** True when the activity is one the Linux app entries were synthesized under. */
++        private static boolean isLinuxAppActivity(ActivityInfo info) {
++            return LINUX_APPS_PACKAGE.equals(info.packageName) && info.name != null
++                    && info.name.startsWith(LINUX_APPS_LAUNCH_ACTIVITY)
++                    && info.name.indexOf(LINUX_APPS_ID_MARKER)
++                            == LINUX_APPS_LAUNCH_ACTIVITY.length();
++        }
++
++        /** The shortcut id of a synthesized Linux app entry, null for anything else. */
++        private static String linuxAppShortcutId(ActivityInfo info) {
++            return isLinuxAppActivity(info)
++                    ? info.name.substring(LINUX_APPS_LAUNCH_ACTIVITY.length() + 1) : null;
++        }
++
++        /** The class name the shortcut [id] is synthesized under. */
++        private static String linuxAppClassName(String shortcutId) {
++            return LINUX_APPS_LAUNCH_ACTIVITY + LINUX_APPS_ID_MARKER + shortcutId;
++        }
++
++        /** True when the activity is a holder the manifest declares for the shortcuts. */
++        private static boolean isPcWaylandHolder(ActivityInfo info) {
++            if (!LINUX_APPS_PACKAGE.equals(info.packageName) || info.name == null) {
++                return false;
++            }
++            return LINUX_APPS_HOLDER_ACTIVITY.equals(info.name)
++                    || (info.name.startsWith(LINUX_APPS_HOLDER_PREFIX)
++                        && info.name.length() > LINUX_APPS_HOLDER_PREFIX.length()
++                        && Character.isDigit(
++                                info.name.charAt(LINUX_APPS_HOLDER_PREFIX.length())));
++        }
++
++        private @Nullable Intent[] linuxAppLaunchIntents(ComponentName component,
++                String callingPackage, UserHandle user) {
++            if (!LINUX_APPS_PACKAGE.equals(component.getPackageName())) {
++                return null;
++            }
++            final ActivityInfo probe = new ActivityInfo();
++            probe.packageName = component.getPackageName();
++            probe.name = component.getClassName();
++            final String shortcutId = linuxAppShortcutId(probe);
++            if (shortcutId == null) {
++                return null;
++            }
++            final long token = injectClearCallingIdentity();
++            try {
++                return mShortcutServiceInternal.createShortcutIntents(user.getIdentifier(),
++                        callingPackage, LINUX_APPS_PACKAGE, shortcutId, user.getIdentifier(),
++                        injectBinderCallingPid(), injectBinderCallingUid());
++            } catch (RuntimeException exception) {
++                Slog.w(TAG, "The Linux app entry " + component + " cannot launch: " + exception);
++                return null;
++            } finally {
++                injectRestoreCallingIdentity(token);
++            }
++        }
++
++        /** The icon a Linux app entry shows: the PNG the shortcut publisher stored. */
++        private Icon linuxAppIcon(ShortcutInfo shortcut, UserHandle user,
++                String callingPackage) {
++            final int userId = user.getIdentifier();
++            final ParcelFileDescriptor pfd;
++            try {
++                pfd = mShortcutServiceInternal.getShortcutIconFd(userId, callingPackage,
++                        LINUX_APPS_PACKAGE, shortcut.getId(), userId);
++            } catch (RuntimeException exception) {
++                Slog.w(TAG, "The icon of shortcut " + shortcut.getId()
++                        + " cannot read: " + exception);
++                return null;
++            }
++            if (pfd == null) {
++                return null;
++            }
++            try (pfd) {
++                final Bitmap bitmap = BitmapFactory.decodeFileDescriptor(
++                        pfd.getFileDescriptor());
++                return bitmap == null ? null : Icon.createWithBitmap(bitmap);
++            } catch (IOException | RuntimeException exception) {
++                Slog.w(TAG, "The icon of shortcut " + shortcut.getId()
++                        + " cannot decode: " + exception);
++                return null;
++            }
++        }
++
++        /**
++         * Every Linux app PcWayland publishes (a dynamic shortcut of the LINUX_APP
++         * category) becomes a launcher entry of its own, with the app's label and icon;
++         * the holder activities the manifest declares are not entries. Nothing runs
++         * without the publisher's shortcuts: before the first publication the manifest
++         * entries stay, as is.
++         */
++        private ParceledListSlice<LauncherActivityInfoInternal> withPcWaylandLaunchers(
++                String callingPackage, @Nullable String packageName, UserHandle user,
++                ParceledListSlice<LauncherActivityInfoInternal> launcherActivities) {
++            if (packageName != null && !LINUX_APPS_PACKAGE.equals(packageName)) {
++                return launcherActivities;
++            }
++            if (launcherActivities == null) {
++                // Cannot access the profile: the manifest query already returned null.
++                return null;
++            }
++            final int userId = user.getIdentifier();
++            final List<ShortcutInfo> shortcuts;
++            final long token = injectClearCallingIdentity();
++            try {
++                shortcuts = mShortcutServiceInternal.getShortcuts(userId, callingPackage,
++                        0L /* changedSince */, LINUX_APPS_PACKAGE, null /* shortcutIds */,
++                        null /* locusIds */, null /* componentName */,
++                        LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC, userId,
++                        injectBinderCallingPid(), injectBinderCallingUid());
++            } catch (RuntimeException exception) {
++                // A locked user or a stopping shortcut service: the manifest stands.
++                Slog.d(TAG, "The Linux apps of " + user + " cannot list: " + exception);
++                return launcherActivities;
++            } finally {
++                injectRestoreCallingIdentity(token);
++            }
++            final ApplicationInfo appInfo = mPackageManagerInternal.getApplicationInfo(
++                    LINUX_APPS_PACKAGE,
++                    PackageManager.MATCH_DIRECT_BOOT_AWARE
++                            | PackageManager.MATCH_DIRECT_BOOT_UNAWARE,
++                    injectBinderCallingUid(), userId);
++            if (appInfo == null) {
++                return launcherActivities;
++            }
++            final IncrementalStatesInfo incremental =
++                    mPackageManagerInternal.getIncrementalStatesInfo(LINUX_APPS_PACKAGE,
++                            injectBinderCallingUid(), userId);
++            final List<LauncherActivityInfoInternal> entries = new ArrayList<>();
++            boolean hasEntry = false;
++            for (int i = 0; i < shortcuts.size(); i++) {
++                final ShortcutInfo shortcut = shortcuts.get(i);
++                if (shortcut.getShortLabel() == null || shortcut.getCategories() == null
++                        || !shortcut.getCategories().contains(LINUX_APPS_CATEGORY)) {
++                    continue;
++                }
++                if (!hasEntry) {
++                    hasEntry = true;
++                    final List<LauncherActivityInfoInternal> previous =
++                            launcherActivities.getList();
++                    for (int j = 0; j < previous.size(); j++) {
++                        if (!isPcWaylandHolder(previous.get(j).getActivityInfo())) {
++                            entries.add(previous.get(j));
++                        }
++                    }
++                }
++                final ActivityInfo info = new ActivityInfo();
++                info.packageName = LINUX_APPS_PACKAGE;
++                info.name = linuxAppClassName(shortcut.getId());
++                info.exported = true;
++                info.enabled = true;
++                info.nonLocalizedLabel = shortcut.getShortLabel().toString();
++                info.applicationInfo = appInfo;
++                final ComponentName component = new ComponentName(info.packageName, info.name);
++                entries.add(new LauncherActivityInfoInternal(info,
++                        incremental != null ? incremental
++                                : new IncrementalStatesInfo(false /* isLoading */,
++                                        0 /* progress */, 0 /* loadingCompletedTime */),
++                        user, supportsMultiInstance(mIPM, component, userId),
++                        linuxAppIcon(shortcut, user, callingPackage)));
++            }
++            if (!hasEntry) {
++                return launcherActivities;
++            }
++            return new ParceledListSlice<>(entries);
++        }
++
+         @Override
+         public ParceledListSlice<LauncherActivityInfoInternal> getLauncherActivities(
+                 String callingPackage, @Nullable String packageName, UserHandle user)
+@@ -678,6 +875,9 @@ public class LauncherAppsService extends SystemService {
+                 launcherActivities =
+                         getActivitiesForArchivedApp(packageName, user, launcherActivities);
+             }
++            // The Linux apps are entries of the framework (L48).
++            launcherActivities = withPcWaylandLaunchers(callingPackage, packageName, user,
++                    launcherActivities);
+             if (Settings.Global.getInt(
+                             mContext.getContentResolver(),
+                             Settings.Global.SHOW_HIDDEN_LAUNCHER_ICON_APPS_ENABLED,
+@@ -733,7 +933,9 @@ public class LauncherAppsService extends SystemService {
+                                 callingUid);
+                 for (ApplicationInfo applicationInfo : installedPackages) {
+                     if (!visiblePackages.contains(applicationInfo.packageName)) {
+-                        if (!shouldShowSyntheticActivity(user, applicationInfo)) {
++                        // PcWayland lists through its shortcuts (L48); no App details entry.
++                        if (LINUX_APPS_PACKAGE.equals(applicationInfo.packageName)
++                                || !shouldShowSyntheticActivity(user, applicationInfo)) {
+                             continue;
+                         }
+                         LauncherActivityInfoInternal info =
+@@ -1684,6 +1886,24 @@ public class LauncherAppsService extends SystemService {
+                 throw new ActivityNotFoundException("Activity could not be found");
+             }
+ 
++            // A Linux app entry gets the launch PendingIntent of its publisher shortcut
++            // (L48), created for the publisher's uid.
++            final Intent[] shortcutIntents = linuxAppLaunchIntents(component, callingPackage,
++                    user);
++            if (shortcutIntents != null && shortcutIntents.length > 0) {
++                final long ident = Binder.clearCallingIdentity();
++                try {
++                    return injectCreatePendingIntent(0 /* requestCode */, shortcutIntents,
++                            FLAG_IMMUTABLE | FLAG_UPDATE_CURRENT, /* options */ null,
++                            LINUX_APPS_PACKAGE,
++                            mPackageManagerInternal.getPackageUid(LINUX_APPS_PACKAGE,
++                                    PackageManager.MATCH_DIRECT_BOOT_AUTO,
++                                    user.getIdentifier()));
++                } finally {
++                    Binder.restoreCallingIdentity(ident);
++                }
++            }
++
+             final Intent launchIntent = getMainActivityLaunchIntent(component, user,
+                     false /* includeArchivedApps */);
+             if (launchIntent == null) {
+@@ -1932,6 +2152,18 @@ public class LauncherAppsService extends SystemService {
+                 return;
+             }
+ 
++            // A Linux app entry launches through its publisher shortcut, as the publisher
++            // starts a shortcut, the activity not being exported (L48).
++            final Intent[] shortcutIntents = linuxAppLaunchIntents(component, callingPackage,
++                    user);
++            if (shortcutIntents != null && shortcutIntents.length > 0) {
++                shortcutIntents[0].addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++                shortcutIntents[0].setSourceBounds(sourceBounds);
++                startShortcutIntentsAsPublisher(callingActivityToken, shortcutIntents,
++                        LINUX_APPS_PACKAGE, LINUX_APPS_PACKAGE, opts, user.getIdentifier());
++                return;
++            }
++
+             Intent launchIntent = getMainActivityLaunchIntent(component, user,
+                     true /* includeArchivedApps */);
+             if (launchIntent == null) {

@@ -120,11 +120,18 @@ def load(path):
             raise ProjectError(
                 f"{path}: source {name}: exclude_modules is not a list of unique module names"
             )
+        # "product_modules": false keeps tools/integrate.py from reading the
+        # Android.bp of the source: a platform project whose modules are never
+        # product apps (frameworks/base), so no product fragment of its own.
+        product_modules = source.get("product_modules", True)
+        if not isinstance(product_modules, bool):
+            raise ProjectError(f"{path}: source {name}: product_modules is not a boolean")
         projects[name] = {
             "url": url,
             "commit": commit,
             "path": tree_path,
             "replaces": replaces,
             "exclude_modules": excluded,
+            "product_modules": product_modules,
         }
     return projects

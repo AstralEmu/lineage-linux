@@ -39,7 +39,7 @@ jobs:
   pins:
     name: patch sets and local manifest against the pins
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
@@ -62,6 +62,8 @@ jobs:
         run: bash modules/linux/tests/l14/test.sh
       - name: the Linux app launcher slots (L35)
         run: L35_CACHE="$RUNNER_TEMP/l35-pins" bash modules/linux/tests/l35/test.sh
+      - name: the Linux app launcher entries of the framework (L48)
+        run: L48_CACHE="$RUNNER_TEMP/l48-pins" bash modules/linux/tests/l48/test.sh
       - name: the launcher wiring of the Linux apps (L35)
         run: L35_CACHE="$RUNNER_TEMP/l35-pins" bash modules/linux/tests/l35/wiring.sh
       - name: the launcher quickstep compiles against lineage-24 SystemUI (L44)
