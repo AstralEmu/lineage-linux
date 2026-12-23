@@ -227,7 +227,9 @@ if [ "${1:-}" = once ]; then
     exit $?
 fi
 while :; do
-    cycle || true
+    if ! cycle; then
+        printf 'obtainium-store: cycle failed, retrying in %s\n' "$interval" >&2
+    fi
     sleep "$interval"
 done
 
