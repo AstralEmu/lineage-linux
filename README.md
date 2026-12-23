@@ -70,7 +70,7 @@ product/board/sepolicy wiring, and verifies the tree. Inputs:
 | `tree` | (required) | Path of your synced LineageOS tree (it must hold `.repo`) |
 | `modules` | every declared module | Space-separated extension modules to install; empty installs every module declared in `contract/interfaces.json` |
 | `manifest_only` | `false` | Only write the local manifests of the modules and export `LINUX_ANDROID_STACK` and `LINUX_ANDROID_MODULES`; no sync, apply or verify runs |
-| `apps` | | JSON array of the apps of the `apps` module ([modules/apps/README.md](modules/apps/README.md)) |
+| `apps` | | JSON object of the store: `sources` (Obtainium export URLs), `apps` (additional apps) and `shizuku` ([modules/apps/README.md](modules/apps/README.md)) |
 | `sources` | (the module's sources) | Contract sources to integrate; only with a single module named by `modules` |
 | `engine` | `host` | `host` runs on the runner; `podman` or `docker` runs inside a container from `image` (for a build done in a container) |
 | `image` | `python:3.12` | Container image for `engine` `podman` or `docker` |
@@ -185,7 +185,7 @@ With `modules` left out, every declared module is installed.
   interfaces checked between them.
 - `modules/`: one directory per extension module; `modules/linux/` is the
   Linux application stack, [`modules/apps/`](modules/apps/README.md) preinstalls
-  the apps a caller declares, `modules/defaults/` sets the first-boot defaults
+  a preconfigured Obtainium store (export URLs, additional apps, Shizuku optional), `modules/defaults/` sets the first-boot defaults
   over standard Android settings keys, values chosen by the caller,
   `modules/pixel-shift/` shifts the content of OLED panels against burn-in, and
   `modules/dock/` is the tile choosing desktop windowing or the plain console

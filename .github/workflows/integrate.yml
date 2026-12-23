@@ -50,7 +50,7 @@ on:
         type: string
         default: ''
       apps:
-        description: JSON array of the apps the apps module preinstalls (modules/apps/README.md)
+        description: JSON object of the apps module: sources, apps and shizuku (modules/apps/README.md)
         required: false
         type: string
         default: ''
