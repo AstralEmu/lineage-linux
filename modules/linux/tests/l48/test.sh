@@ -8,7 +8,7 @@
 #
 # Fetches the pinned frameworks/base and PcWayland (contract/interfaces.json),
 # applies the module patch set in file-name order and checks the three
-# framework files: modules/linux/tests/l48/check.py holds the checks; this
+# framework files: modules/linux/tests/l48/entries_check.py holds the checks; this
 # script proves the check bites by taking one anchor off a copied checkout, and
 # proves a stale patch no longer applies, as the build would refuse it.
 #
@@ -58,17 +58,17 @@ grep -Fq 'CATEGORY_LINUX_APP = "org.lineageos.pcwayland.category.LINUX_APP"' \
     || die "the pinned PcWayland publishes another category than the patch consumes"
 
 setdir=${root}/modules/linux/patches/frameworks
-patches=$(find "${setdir}" -maxdepth 1 -name '*.patch' | sort)
-[ -n "${patches}" ] || die "the frameworks patch set is empty"
+set -- "${setdir}"/*.patch
+[ -f "$1" ] || die "the frameworks patch set is empty"
 
 prepare() { # <dest>: a pristine copy of the pin with the patch set applied
     cp -a "${base}" "$1"
-    git -C "$1" apply --check ${patches}
-    git -C "$1" apply ${patches}
+    git -C "$1" apply --check "${setdir}"/*.patch
+    git -C "$1" apply "${setdir}"/*.patch
 }
 patched=${work}/patched
 prepare "${patched}"
-python3 "${here}/check.py" "${patched}" || die "the patched frameworks/base fails the L48 checks"
+python3 "${here}/entries_check.py" "${patched}" || die "the patched frameworks/base fails the L48 checks"
 
 # Each anchor bites: taking one off a copied checkout fails the check.
 python3 "${here}/marks.py" > "${work}/marks.txt"
@@ -94,7 +94,7 @@ for relative in (
 else:
     sys.exit("the anchor is in no patched file: " + mark)
 PY
-    if python3 "${here}/check.py" "${probe}" >/dev/null 2>&1; then
+    if python3 "${here}/entries_check.py" "${probe}" >/dev/null 2>&1; then
         die "the check passes without: ${mark}"
     fi
 done < "${work}/marks.txt"
