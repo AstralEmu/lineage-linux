@@ -683,6 +683,10 @@ class RealLinuxModuleTest(unittest.TestCase):
                 "packages/apps/Launcher3/Android.bp",
                 APP_BP.replace('name: "App"', 'name: "Launcher3QuickStep"'),
             ),
+            "frameworks": (
+                "frameworks/base/README.txt",
+                "frameworks/base is a patch-only source: no product module.\n",
+            ),
         }
         for name, (rel, text) in blueprints.items():
             dest = self.tree / contract["sources"][name]["path"]
@@ -734,6 +738,7 @@ class RealLinuxModuleTest(unittest.TestCase):
             "packages/apps/PcWayland",
             "packages/apps/PcTerminal",
             "external/zstd",
+            "frameworks/base",
         ):
             self.assertIn(f'path="{path}"', manifest)
         product = (self.tree / "vendor/extra/linux/product.mk").read_text(
@@ -812,7 +817,7 @@ class RealLinuxModuleTest(unittest.TestCase):
         )
         self.assertEqual(
             declared["linux"]["sources"],
-            ["PcWayland", "PcTerminal", "zstd", "Launcher3"],
+            ["PcWayland", "PcTerminal", "zstd", "Launcher3", "frameworks"],
         )
         self.assertEqual(declared["filesystems"]["sources"], ["vold"])
         code, out, err = run_tool(local_manifest, ["--module", "linux", "--check"])
