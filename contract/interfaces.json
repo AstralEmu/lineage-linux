@@ -30,6 +30,12 @@
       "url": "https://github.com/LineageOS/android_system_vold",
       "commit": "98ced3cebfbd68ac216f0ed2a13e450fe237363c",
       "path": "system/vold"
+    },
+    "frameworks": {
+      "url": "https://github.com/LineageOS/android_frameworks_base",
+      "commit": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
+      "path": "frameworks/base",
+      "product_modules": false
     }
   },
   "modules": [
@@ -40,7 +46,8 @@
         "PcWayland",
         "PcTerminal",
         "zstd",
-        "Launcher3"
+        "Launcher3",
+        "frameworks"
       ],
       "patches": "modules/linux/patches",
       "files": [
@@ -623,6 +630,19 @@
           "pattern": "^-include {extra}/BoardConfigExtra\\.mk"
         }
       ]
+    },
+    {
+      "id": "linux-apps-launcher-entries",
+      "values": {
+        "category": "org.lineageos.pcwayland.category.LINUX_APP"
+      },
+      "evidence": [
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
+          "pattern": "const val CATEGORY_LINUX_APP = \"{category}\""
+        }
+      ]
     }
   ],
   "porting": [
@@ -778,6 +798,21 @@
       "id": "launcher3-model",
       "file": "packages/apps/Launcher3/src/com/android/launcher3/model/LinuxApps.kt",
       "present": true
+    },
+    {
+      "id": "frameworks-launcher-entries",
+      "file": "frameworks/base/services/core/java/com/android/server/pm/LauncherAppsService.java",
+      "pattern": "withPcWaylandLaunchers"
+    },
+    {
+      "id": "frameworks-launcher-category",
+      "file": "frameworks/base/services/core/java/com/android/server/pm/LauncherAppsService.java",
+      "pattern": "pcwayland\\.category\\.LINUX_APP"
+    },
+    {
+      "id": "frameworks-internal-shortcut-icon",
+      "file": "frameworks/base/core/java/android/content/pm/LauncherActivityInfoInternal.java",
+      "pattern": "getShortcutIcon"
     }
   ]
 }
