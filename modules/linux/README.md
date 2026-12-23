@@ -8,18 +8,11 @@ unchanged.
 ## What it adds to a tree
 
 - `manifest.xml`: the local manifest of the pinned projects (PcWayland,
-  PcTerminal, zstd, frameworks/base and the PC Launcher3 at
-  `packages/apps/Launcher3`, which replaces the tree's launcher the contract
-  names in `replaces`), copied to `.repo/local_manifests/linux.xml`.
+  PcTerminal, zstd and frameworks/base), copied to
+  `.repo/local_manifests/linux.xml`. The tree keeps its own LineageOS Launcher3:
+  the module no longer replaces it (L49).
 - `patches/PcWayland`, `patches/PcTerminal`, `patches/zstd`: the patch sets
   applied to those projects at their pins.
-- `patches/Launcher3`: the patch set binding the fork's quickstep to lineage-24.0's
-  SystemUI: the CapivaConnect phone panel and the new-desk taskbar actions do
-  nothing (`ISystemUiProxy`/`IDesktopMode` of the tree declare no such methods),
-  moving a task to a chosen desk moves it to its display's desk
-  (`moveToDesktop`), the taskbar dialog stash falls back to the
-  `SYSUI_STATE_DIALOG_SHOWING` flag and SystemUI cannot close floating views
-  through the launcher any more.
 - `patches/frameworks`: every Linux app PcWayland publishes is a launcher entry
   of its own, label and icon included, for any launcher (L48): the entries come
   from the dynamic shortcuts the publisher sends in the
