@@ -23,7 +23,9 @@ leaves the patches applied there and restore takes them back off. --tree is a
 synced tree: each project is patched at the path the contract gives it, and its
 HEAD must be the pin unless --any-revision says otherwise, so a patch is never
 silently applied to sources it was not written against. restore is safe to run
-on a tree that carries no patch (the build calls it before every sync).
+on a tree that carries no patch (the build calls it before every sync). Status
+checks see the files the set patches only: another tool may patch the same
+repository, and its changes to other files are neither refused nor undone.
 
 Exit status: 0 success, 1 a check failed, 2 the contract or the layout is unusable.
 """
