@@ -135,19 +135,21 @@ class TkWorkflowTest(unittest.TestCase):
         self.assertIn("TK_FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}", self.auto)
 
     def test_auto_merge_merges_the_tested_commit_pinned(self):
-        self.assertIn(r"\"sha\":\"$SHA\"", self.auto)
-        self.assertIn("merge_method", self.auto)
-        self.assertIn('"$api/pulls/$number/merge"', self.auto)
-        self.assertIn('.get("merged")', self.auto)
-        self.assertIn("curl -fsSL -X DELETE", self.auto)
-        self.assertIn('"$api/git/refs/heads/$REF"', self.auto)
-        self.assertIn('[ "$code" = 409 ]', self.auto)
-        self.assertIn('if [ "$code" != 200 ]', self.auto)
+        # owner 2026-12-24 (tk-50528d): no pull request any more; the vendored tk
+        # merges the tested sha straight into flow through the merges API, cites the
+        # branch and the ticket in the merge commit, and deletes the branch.
+        tk = (ROOT / ".tk/bin/tk").read_text(encoding="utf-8")
+        self.assertIn('"/merges"', tk)
+        self.assertIn('"commit_message": "Merge %s into %s (Ticket: %s)"', tk)
+        self.assertIn("git/refs/heads/", tk)
+        self.assertIn("HTTP 409", tk)
+        self.assertIn("APP_SETUP.md", tk)
+
 
     def test_the_job_token_stays_read_only_outside_auto_merge(self):
         self.assertIn("permissions:\n  contents: read\n", self.text)
         self.assertIn("contents: write", self.auto)
-        self.assertIn("pull-requests: write", self.auto)
+        self.assertNotIn("pull-requests: write", self.auto)
 
 
 class AlignedRepositoryTest(unittest.TestCase):
