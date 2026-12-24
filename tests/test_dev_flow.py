@@ -141,9 +141,12 @@ class TkWorkflowTest(unittest.TestCase):
         tk = (ROOT / ".tk/bin/tk").read_text(encoding="utf-8")
         self.assertIn('"/merges"', tk)
         self.assertIn('"commit_message": "Merge %s into %s (Ticket: %s)"', tk)
+        self.assertIn('"base": WORK_BRANCH', tk)
         self.assertIn("git/refs/heads/", tk)
         self.assertIn("HTTP 409", tk)
         self.assertIn("APP_SETUP.md", tk)
+        self.assertIn("delete_merged_branch", tk)
+        self.assertIn("already contained in %s: nothing to merge", tk)
 
 
     def test_the_job_token_stays_read_only_outside_auto_merge(self):
