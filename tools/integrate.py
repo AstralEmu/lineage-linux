@@ -23,6 +23,13 @@ check-output reads a finished build: every module of the sources is at the path
 its Android.bp gives it, and the kernel carries the fragment's options. flash
 sideloads a ROM zip onto one device and stops; rebooting it is the owner's step.
 
+A module without sources declares [] once: nothing is pinned and no patch set
+is applied. Its tree files under modules/<name>/overlay/ are copied to
+vendor/extra/<name>/, and its declared options are rendered into
+vendor/extra/<module>/options.conf, every value from --option KEY=VALUE, the
+value the conf already carries winning over the declared default until the
+caller changes it.
+
 Exit status: 0 success, 1 a check failed, 2 the contract, a source or an argument
 is unusable.
 """
@@ -36,6 +43,7 @@ import sys
 import zipfile
 from pathlib import Path
 
+import apps_module
 import kernel_config
 import local_manifest
 import module_registry as modules
@@ -60,6 +68,7 @@ FRAGMENT = (
 )
 EXTRA = Path("vendor/extra")
 BOARD = EXTRA / "BoardConfigExtra.mk"
+EMPTY_ASSETS = {"bootanimation": None, "recovery_images": None, "recovery_colors": None}
 # The colours of a recovery are constants of its C++ code (SetColor) and one
 # picture sits in one prebuilt_res module per density, so no overlay can
 # change either of them: an asset module rewrites the two in the synced tree,
@@ -72,6 +81,8 @@ GR_COLOR = re.compile(r"gr_color\(([^()]*)\)")
 SET_COLOR = re.compile(r"::SetColor\(UIElement\s+\w+\)")
 CASE_LABEL = re.compile(r"case UIElement::([A-Za-z0-9_]+):")
 HEX_COLOR = re.compile(r"^([A-Z][A-Za-z0-9_]*)=(#?[0-9A-Fa-f]{6})$")
+CONF_NAME = "options.conf"
+OPTION_KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 def paths_of(module):
@@ -148,15 +159,27 @@ def soong_modules(text):
 
 def source_modules(tree, contract, names):
     """{source: [module]} for the sources named, read from every Android.bp of
-    the source: a daemon sits next to its own Blueprint file, in a subdirectory."""
+    the source: a daemon sits next to its own Blueprint file, in a subdirectory.
+    Android.bp files below a tests/ directory of the source are test fixtures of
+    the upstream project (test apps, the dummy app of a fork): they never take
+    part in the build, so they are not read."""
     found = {}
     for name in names:
         path = contract[name]["path"]
         if not path:
             raise IntegrationError(f"{name}: the contract gives it no path in the tree")
-        blueprints = sorted((Path(tree) / path).rglob("Android.bp"))
+        if not contract[name].get("product_modules", True):
+            # The product installs nothing from the source: no blueprint is read.
+            found[name] = []
+            continue
+        source_dir = Path(tree) / path
+        blueprints = sorted(
+            blueprint
+            for blueprint in source_dir.rglob("Android.bp")
+            if "tests" not in blueprint.parent.relative_to(source_dir).parts
+        )
         if not blueprints:
-            raise IntegrationError(f"{Path(tree) / path}: no Android.bp")
+            raise IntegrationError(f"{source_dir}: no Android.bp")
         modules = []
         for bp in blueprints:
             try:
@@ -164,6 +187,11 @@ def source_modules(tree, contract, names):
             except OSError as error:
                 raise IntegrationError(f"{name}: {error}") from error
             for module in soong_modules(text):
+                # The contract names the modules a source declares but the product does
+                # not install (the Go variants of the Launcher3 fork override the regular
+                # launcher: run 51101720757).
+                if module["name"] in contract[name].get("exclude_modules", ()):
+                    continue
                 module["file"] = bp
                 modules.append(module)
         if not modules:
@@ -175,14 +203,20 @@ def source_modules(tree, contract, names):
 def installed(modules):
     """The PRODUCT_PACKAGES entry and the installed paths of every app and daemon:
     an android_app, or a cc_binary that declares an init service (init_rc). A binary
-    without one, such as a tool of a dependency source, is not part of the product."""
-    packages, paths = [], []
+    without one, such as a tool of a dependency source, is not part of the product.
+    A cc_binary with an init service that is not system_ext is an upstream platform
+    daemon (vold, snapuserd): the ROM already builds it from the same source the
+    patches change, so a source with only platform daemons needs no product
+    fragment, and the module carries its change as patches."""
+    packages, paths, candidates = [], [], False
     for module in modules:
         kind, name, props = module["kind"], module["name"], module["props"]
         if kind != "android_app" and not (kind == "cc_binary" and "init_rc" in props):
             continue
-        packages.append(name)
+        candidates = True
         if props.get("system_ext_specific") != "true":
+            if kind == "cc_binary":
+                continue
             raise IntegrationError(
                 f"{name}: a {kind} of the Linux stack installs into system_ext: "
                 "system_ext_specific: true is missing"
@@ -195,10 +229,11 @@ def installed(modules):
             paths.append(f"system_ext/priv-app/{name}/{name}.apk")
         else:
             paths.append(f"system_ext/bin/{name}")
+        packages.append(name)
         init_rc = props.get("init_rc", "")
         for rc in re.findall(r'"?([A-Za-z0-9_.-]+\.rc)"?', init_rc):
             paths.append(f"system_ext/etc/init/{rc}")
-    if not packages:
+    if not candidates:
         raise IntegrationError("the sources declare no app or daemon to install")
     return sorted(set(packages)), paths
 
@@ -401,6 +436,30 @@ def product_inherit_text(current, module=modules.DEFAULT):
     if not current:
         return block
     return current + ("" if current.endswith("\n") else "\n") + "\n" + block
+
+
+def overlay_files(tree, selection):
+    """The module's sepolicy: every file under modules/<name>/overlay/sepolicy/ is
+    installed as vendor/extra/<name>/sepolicy/... and the directory is exported to
+    the build with one SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS line. The kernel fragment
+    and the board file are placed by the other wiring; a module without its own
+    sepolicy writes nothing."""
+    directory = selection.directory
+    if directory is None or not (directory / "overlay" / "sepolicy").is_dir():
+        return []
+    module = directory / "overlay" / "sepolicy"
+    target = tree / EXTRA / selection.module / "sepolicy"
+    for path in sorted(module.iterdir()):
+        if path.is_dir():
+            raise IntegrationError(
+                f"{path}: a sepolicy subdirectory is not installed: put the policy "
+                "files in overlay/sepolicy/"
+            )
+        ensure(
+            target / path.relative_to(module),
+            path.read_text(encoding="utf-8"),
+        )
+    return [f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"]
 
 
 def ensure(path, text):
@@ -755,13 +814,30 @@ def patch_files(patch):
 
 
 class Selection:
-    """One command's sources, patch directories, module and kernel fragment."""
+    """One command's sources, patch directories, module and kernel fragment,
+    the module's own directory (None for a module without patch sets), the
+    declared module (None for a contract without modules) and the caller's
+    --option values."""
 
-    def __init__(self, module, names, patches, fragment):
+    apps = ""
+
+    def __init__(
+        self,
+        module,
+        names,
+        patches,
+        fragment,
+        directory=None,
+        declared=None,
+        options=None,
+    ):
         self.module = module
         self.names = names
         self.patches = patches
         self.fragment = fragment
+        self.directory = directory
+        self.declared = declared
+        self.options = options if options is not None else {}
 
 
 def select(contract_path, module_name, sources, patches_arg):
@@ -778,13 +854,19 @@ def select(contract_path, module_name, sources, patches_arg):
         patches = (
             [Path(patches_arg)]
             if patches_arg
-            else ([module["patches"]] if "patches" in module else [])
+            else [module["patches"]]
+            if "patches" in module
+            else []
         )
         return Selection(
             module_name,
             list(module["sources"]),
             patches,
             modules.kernel_fragment(module),
+            module["patches"].parent
+            if "patches" in module
+            else (module["files"][0].parent if module.get("files") else None),
+            module,
         )
     if not declared:
         patches = [Path(patches_arg)] if patches_arg else [PATCHES]
@@ -829,40 +911,165 @@ def apply_patches(tree, contract, patch_dirs, names):
             raise IntegrationError(
                 f"{name}: {applied} of {len(files)} patches applied in {dest}: restore first"
             )
-        patchset.require_clean(dest, "apply")
+        patchset.require_clean(dest, "apply", files)
         patchset.apply_set(dest, files)
 
 
-def install(tree, contract, selection, device=None, options=None):
+def parse_option_arguments(pairs):
+    """{key: value} of the --option arguments: KEY=VALUE, keys unique."""
+    options = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not OPTION_KEY.match(key) or not value or value != value.strip():
+            raise IntegrationError(f"--option {pair!r}: use KEY=VALUE")
+        if key in options:
+            raise IntegrationError(f"--option {pair!r}: {key} is given twice")
+        options[key] = value
+    return options
+
+
+def options_text(module, values):
+    """The options.conf content: every declared option, its description as a
+    comment and its value."""
+    lines = [
+        (
+            "# Generated by tools/integrate.py from the options of module"
+            f" {module['name']}; re-run apply, never edit this file."
+        ),
+    ]
+    for key, option in module["options"].items():
+        lines.append(f"# {key}: {option['description']}")
+        lines.append(f"{key}={values[key]}")
+    return "\n".join(lines) + "\n"
+
+
+def conf_values(module, conf):
+    """{key: value} of an options.conf, refused when a key is unknown to the
+    module or carries no '='; an empty value is legal: the caller sets no
+    value, the module applies nothing for it."""
+    values = {}
+    for line in conf.read_text(encoding="utf-8").splitlines():
+        if line.startswith("#") or not line.strip():
+            continue
+        key, sep, value = line.partition("=")
+        if not sep:
+            raise IntegrationError(f"{conf}: {line}: the option carries no value")
+        if key not in module["options"]:
+            raise IntegrationError(
+                f"{conf}: no option named {key}"
+                f" (options: {', '.join(module['options'])})"
+            )
+        values[key] = value
+    return values
+
+
+def options_values(tree, module, overrides):
+    """{key: value} for options.conf: the caller's --option value, the value
+    the tree conf already carries (it wins: a re-run keeps it), else the
+    declared default."""
+    conf = tree / EXTRA / module["name"] / CONF_NAME
+    existing = conf_values(module, conf) if conf.is_file() else {}
+    values = {}
+    for key, option in module["options"].items():
+        if key in overrides:
+            values[key] = overrides[key]
+        elif key in existing:
+            values[key] = existing[key]
+        else:
+            values[key] = option["default"]
+    return values
+
+
+def generator(selection):
+    """The generator of the selected module, or None."""
+    return (selection.declared or {}).get("generator")
+
+
+def target_abi(tree, option):
+    """The ABI of the {abi} asset placeholder: the caller's option, else the one
+    TARGET_CPU_ABI of the device board files ("" when they do not say)."""
+    if option != "auto":
+        return option
+    boards = sorted(Path(tree).glob("device/*/*/BoardConfig*.mk"))
+    found = set(board_value(boards, "TARGET_CPU_ABI"))
+    return found.pop() if len(found) == 1 else ""
+
+
+def asset_wired(module):
+    """True when the module's own overlay copy, options or generator make its files."""
+    return bool(module) and bool(
+        module.get("overlay") or module.get("options") or module.get("generator")
+    )
+
+
+def is_asset_module(module):
+    """True for a module with nothing of its own: the caller's asset options
+    (boot animation, recovery pictures, recovery colours) make its files."""
+    return bool(module) and module["sources"] == [] and not asset_wired(module)
+
+
+def asset_arguments(args, selection):
+    """{name: Path or dict or None} of the caller's asset options, refused on a
+    module whose files its own wiring or sources make."""
+    assets = {
+        "bootanimation": Path(args.bootanimation) if args.bootanimation else None,
+        "recovery_images": (
+            Path(args.recovery_images) if args.recovery_images else None
+        ),
+        "recovery_colors": (
+            parse_colors(args.recovery_colors) if args.recovery_colors else None
+        ),
+    }
+    if any(value is not None for value in assets.values()) and not is_asset_module(
+        selection.declared
+    ):
+        raise IntegrationError(
+            f"module {selection.module} takes no caller asset options"
+        )
+    return assets
+
+
+def install(tree, contract, selection, device=None):
     tree = Path(tree)
     names = selection.names
     if not (tree / ".repo").is_dir():
         raise IntegrationError(f"{tree}: not a synced tree (no .repo)")
-    if not names:
-        return asset_install(tree, selection, options or {})
-    found = source_modules(tree, contract, names)
-    packages, _ = installed([m for name in names for m in found[name]])
-    apply_patches(tree, contract, selection.patches, names)
-    paths = paths_of(selection.module)
-    ensure(tree / paths["manifest"], manifest_text(contract, names))
-    ensure(tree / paths["product"], product_text(packages))
-    inherit = tree / EXTRA / "product.mk"
-    current = inherit.read_text(encoding="utf-8") if inherit.exists() else ""
-    if paths["inherit"] not in current:
-        ensure(
-            inherit,
-            current
-            + ("" if not current or current.endswith("\n") else "\n")
-            + paths["inherit"]
-            + "\n",
+    packages = []
+    found = None
+    if not names and not asset_wired(selection.declared):
+        return asset_install(
+            tree, selection, getattr(selection, "assets", None) or EMPTY_ASSETS
         )
-    included, product_makefiles = product_inherit_state(tree, device)
+    paths = paths_of(selection.module)
+    if names:
+        found = source_modules(tree, contract, names)
+        packages, _ = installed([m for name in names for m in found[name]])
+        apply_patches(tree, contract, selection.patches, names)
+        ensure(tree / paths["manifest"], manifest_text(contract, names))
     wired = []
-    if not included:
-        for path in product_makefiles:
-            text = path.read_text(encoding="utf-8")
-            ensure(path, product_inherit_text(text, selection.module))
-            wired.append(path.relative_to(tree).as_posix())
+    if packages:
+        ensure(tree / paths["product"], product_text(packages))
+    if packages or not names:
+        inherit = tree / EXTRA / "product.mk"
+        current = inherit.read_text(encoding="utf-8") if inherit.exists() else ""
+        if paths["inherit"] not in current:
+            ensure(
+                inherit,
+                current
+                + ("" if not current or current.endswith("\n") else "\n")
+                + paths["inherit"]
+                + "\n",
+            )
+        included, product_makefiles = product_inherit_state(tree, device)
+        if not included:
+            for path in product_makefiles:
+                ensure(
+                    path,
+                    product_inherit_text(
+                        path.read_text(encoding="utf-8"), selection.module
+                    ),
+                )
+                wired.append(path.relative_to(tree).as_posix())
     lines = []
     if selection.fragment is not None and selection.fragment.exists():
         _, configs = kernel_configs(tree, contract)
@@ -871,9 +1078,19 @@ def install(tree, contract, selection, device=None, options=None):
         ensure(tree / directory / name, selection.fragment.read_text(encoding="utf-8"))
         lines.append(f"TARGET_KERNEL_CONFIG += {name}")
         lines.append(f"# {name} is copied to {directory} before the build.")
-    lines.append(
-        f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {daemon_sepolicy(tree, contract, names, found)}"
-    )
+    daemons = [
+        m
+        for name in names
+        for m in found[name]
+        if m["kind"] == "cc_binary"
+        and "init_rc" in m["props"]
+        and m["props"].get("system_ext_specific") == "true"
+    ]
+    if daemons:
+        lines.append(
+            f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {daemon_sepolicy(tree, contract, names, found)}"
+        )
+    lines.extend(overlay_files(tree, selection))
     board = tree / BOARD
     ensure(
         board,
@@ -883,6 +1100,25 @@ def install(tree, contract, selection, device=None, options=None):
             selection.module,
         ),
     )
+    module = selection.declared
+    if module is not None:
+        for source, relative in module.get("overlay", []):
+            ensure(
+                tree / EXTRA / selection.module / relative,
+                source.read_text(encoding="utf-8"),
+            )
+        values = {}
+        if module.get("options"):
+            values = options_values(tree, module, selection.options)
+            ensure(
+                tree / EXTRA / module["name"] / CONF_NAME, options_text(module, values)
+            )
+        if generator(selection):
+            packages = apps_module.apply(
+                tree / EXTRA / module["name"],
+                selection.apps,
+                target_abi(tree, values["abi"]),
+            )
     return packages, wired
 
 
@@ -890,56 +1126,95 @@ def verify(tree, contract, selection, device=None, options=None):
     """Every difference between the tree and what apply writes, in reading order."""
     tree = Path(tree)
     names = selection.names
-    if not names:
-        return asset_verify(tree, selection, options or {})
+    if not names and not asset_wired(selection.declared):
+        return asset_verify(
+            tree, selection, getattr(selection, "assets", None) or EMPTY_ASSETS
+        )
     paths = paths_of(selection.module)
+    module = selection.declared
     problems = []
-    try:
-        found = source_modules(tree, contract, names)
-        packages, _ = installed([m for name in names for m in found[name]])
-    except IntegrationError as error:
-        return [str(error)]
-    try:
-        wanted = manifest_text(contract, names)
-        if (tree / paths["manifest"]).read_text(encoding="utf-8") != wanted:
-            problems.append(
-                f"{paths['manifest']}: does not match the contract, re-run apply"
-            )
-    except OSError:
-        problems.append(f"{paths['manifest']}: missing")
-    try:
-        if (tree / paths["product"]).read_text(encoding="utf-8") != product_text(
-            packages
-        ):
-            problems.append(
-                f"{paths['product']}: does not match the modules of the Android.bp files "
-                f"({', '.join(packages)}), re-run apply"
-            )
-    except OSError:
-        problems.append(f"{paths['product']}: missing")
-    try:
-        if paths["inherit"] not in (tree / EXTRA / "product.mk").read_text(
-            encoding="utf-8"
-        ):
-            problems.append(
-                f"{EXTRA / 'product.mk'}: does not inherit {paths['product']}"
-            )
-    except OSError:
-        problems.append(f"{EXTRA / 'product.mk'}: missing")
-    try:
-        included, product_makefiles = product_inherit_state(tree, device)
-    except IntegrationError as error:
-        problems.append(str(error))
-    else:
-        if not included:
-            names_of = ", ".join(
-                path.relative_to(tree).as_posix() for path in product_makefiles
-            )
-            problems.append(
-                f"no makefile the product build reads includes {PRODUCT_INCLUDE} "
-                f"(vendor/*/config or {names_of}): re-run apply to add "
-                f"'{INHERIT_PRODUCT}' to the device product makefile"
-            )
+    found = None
+    packages = []
+    if names:
+        try:
+            found = source_modules(tree, contract, names)
+            packages, _ = installed([m for name in names for m in found[name]])
+        except IntegrationError as error:
+            return [str(error)]
+        try:
+            wanted = manifest_text(contract, names)
+            if (tree / paths["manifest"]).read_text(encoding="utf-8") != wanted:
+                problems.append(
+                    f"{paths['manifest']}: does not match the contract, re-run apply"
+                )
+        except OSError:
+            problems.append(f"{paths['manifest']}: missing")
+    if packages:
+        try:
+            if (tree / paths["product"]).read_text(encoding="utf-8") != product_text(
+                packages
+            ):
+                problems.append(
+                    f"{paths['product']}: does not match the modules of the "
+                    f"Android.bp files ({', '.join(packages)}), re-run apply"
+                )
+        except OSError:
+            problems.append(f"{paths['product']}: missing")
+    if module is not None:
+        dest = tree / EXTRA / selection.module
+        for source, relative in module.get("overlay", []):
+            copy = dest / relative
+            try:
+                text = copy.read_text(encoding="utf-8")
+            except OSError:
+                problems.append(f"{copy.relative_to(tree)}: missing")
+                continue
+            if text != source.read_text(encoding="utf-8"):
+                problems.append(
+                    f"{copy.relative_to(tree)}: not this repository's file, re-run apply"
+                )
+        if module.get("options"):
+            conf = dest / CONF_NAME
+            try:
+                values = conf_values(module, conf)
+            except IntegrationError as error:
+                problems.append(str(error))
+                values = None
+            if values is not None:
+                for key in module["options"]:
+                    if key not in values:
+                        problems.append(
+                            f"{conf.relative_to(tree)}: no {key}: re-run apply"
+                        )
+        if generator(selection):
+            try:
+                problems.extend(apps_module.verify(dest, selection.apps))
+            except apps_module.AppsError as error:
+                problems.append(str(error))
+    if packages or not names:
+        try:
+            if paths["inherit"] not in (tree / EXTRA / "product.mk").read_text(
+                encoding="utf-8"
+            ):
+                problems.append(
+                    f"{EXTRA / 'product.mk'}: does not inherit {paths['product']}"
+                )
+        except OSError:
+            problems.append(f"{EXTRA / 'product.mk'}: missing")
+        try:
+            included, product_makefiles = product_inherit_state(tree, device)
+        except IntegrationError as error:
+            problems.append(str(error))
+        else:
+            if not included:
+                names_of = ", ".join(
+                    path.relative_to(tree).as_posix() for path in product_makefiles
+                )
+                problems.append(
+                    f"no makefile the product build reads includes {PRODUCT_INCLUDE} "
+                    f"(vendor/*/config or {names_of}): re-run apply to add "
+                    f"'{INHERIT_PRODUCT}' to the device product makefile"
+                )
     try:
         board = (tree / BOARD).read_text(encoding="utf-8")
     except OSError:
@@ -962,43 +1237,80 @@ def verify(tree, contract, selection, device=None, options=None):
             problems.append(
                 f"{BOARD}: does not append {fragment.name} to TARGET_KERNEL_CONFIG"
             )
-    try:
-        policy = daemon_sepolicy(tree, contract, names, found)
-        if f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {policy}" not in board:
-            problems.append(f"{BOARD}: does not export {policy}")
-    except IntegrationError as error:
-        problems.append(str(error))
-    sets, _ = patchset.load_dirs(contract, selection.patches)
-    for name in names:
-        dest = tree / contract[name]["path"]
+    daemons = [
+        m
+        for name in names
+        for m in found[name]
+        if m["kind"] == "cc_binary"
+        and "init_rc" in m["props"]
+        and m["props"].get("system_ext_specific") == "true"
+    ]
+    if daemons:
         try:
-            head = patchset.git_ok("rev-parse", "HEAD", cwd=str(dest)).strip()
-        except projects.ProjectError as error:
+            policy = daemon_sepolicy(tree, contract, names, found)
+            if f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {policy}" not in board:
+                problems.append(f"{BOARD}: does not export {policy}")
+        except IntegrationError as error:
             problems.append(str(error))
-            continue
-        if head != contract[name]["commit"]:
-            problems.append(
-                f"{name}: {dest} is at {head}, not at the pin {contract[name]['commit']}"
-            )
-        files = sets.get(name, [])
-        if files:
-            state, applied = patchset.set_state(dest, files)
-            if state == "off":
-                for patch in files:
-                    problems.append(f"{name}: {patch.name} is not applied")
-            elif state != "applied":
+    if selection.directory is not None:
+        module_sep = selection.directory / "overlay" / "sepolicy"
+        if module_sep.is_dir():
+            copy_dir = tree / EXTRA / selection.module / "sepolicy"
+            for path in sorted(module_sep.iterdir()):
+                if path.is_dir():
+                    problems.append(
+                        f"{path.name}: a sepolicy subdirectory of module "
+                        f"{selection.module} is not installed"
+                    )
+                    continue
+                copy = copy_dir / path.name
+                try:
+                    if copy.read_text(encoding="utf-8") != path.read_text(
+                        encoding="utf-8"
+                    ):
+                        problems.append(
+                            f"{copy.relative_to(tree)}: not the sepolicy file of this module"
+                        )
+                except OSError:
+                    problems.append(f"{copy.relative_to(tree)}: missing")
+            line = f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"
+            if line not in board:
                 problems.append(
-                    f"{name}: {applied} of {len(files)} patches applied: restore and apply"
+                    f"{BOARD}: does not export {EXTRA}/{selection.module}/sepolicy"
                 )
-        touched = set()
-        for patch in sets.get(name, []):
-            touched.update(patch_files(patch))
-        _, out, _ = patchset.git("diff", "--name-only", cwd=str(dest))
-        for changed in out.splitlines():
-            if changed and changed not in touched:
+    if names:
+        sets, _ = patchset.load_dirs(contract, selection.patches)
+        for name in names:
+            dest = tree / contract[name]["path"]
+            try:
+                head = patchset.git_ok("rev-parse", "HEAD", cwd=str(dest)).strip()
+            except projects.ProjectError as error:
+                problems.append(str(error))
+                continue
+            if head != contract[name]["commit"]:
                 problems.append(
-                    f"{name}: {dest}/{changed} carries a change that no patch of this repository makes"
+                    f"{name}: {dest} is at {head}, not at the pin {contract[name]['commit']}"
                 )
+            files = sets.get(name, [])
+            if files:
+                state, applied = patchset.set_state(dest, files)
+                if state == "off":
+                    for patch in files:
+                        problems.append(f"{name}: {patch.name} is not applied")
+                elif state != "applied":
+                    problems.append(
+                        f"{name}: {applied} of {len(files)} patches applied: restore and apply"
+                    )
+            touched = set()
+            for patch in sets.get(name, []):
+                touched.update(patch_files(patch))
+            _, out, _ = patchset.git("diff", "--name-only", cwd=str(dest))
+            for changed in out.splitlines():
+                if changed and changed not in touched:
+                    problems.append(
+                        f"{name}: {dest}/{changed} carries a change that no patch "
+                        "of this repository makes"
+                    )
     return problems
 
 
@@ -1006,14 +1318,18 @@ def check_output(tree, product_out, contract, selection):
     """The installed paths of the sources' modules and the kernel's fragment options."""
     tree, out = Path(tree), Path(product_out)
     names = selection.names
-    if not names:
-        return []
     problems = []
-    try:
-        found = source_modules(tree, contract, names)
-        _, paths = installed([m for name in names for m in found[name]])
-    except IntegrationError as error:
-        return [str(error)]
+    paths = []
+    if names:
+        try:
+            found = source_modules(tree, contract, names)
+            _, paths = installed([m for name in names for m in found[name]])
+        except IntegrationError as error:
+            return [str(error)]
+    if generator(selection):
+        paths = apps_module.installed_paths(tree / EXTRA / selection.module)
+        if not paths:
+            problems.append(f"{EXTRA / selection.module}: no app applied")
     if not out.is_dir():
         raise IntegrationError(f"{out}: no such product output directory")
     for path in paths:
@@ -1025,7 +1341,9 @@ def check_output(tree, product_out, contract, selection):
             text = merged.read_text(encoding="utf-8")
         except OSError:
             return problems + [f"{merged}: no kernel configuration in the build"]
-        for option in kernel_config.REQUIRED:
+        for option in kernel_config.settings(
+            selection.fragment.read_text(encoding="utf-8")
+        ):
             if f"{option}=y" not in text:
                 problems.append(f"{merged}: {option} is not built in")
     return problems
@@ -1076,10 +1394,16 @@ def main(argv=None):
             help=f"module of the contract (default: {modules.DEFAULT})",
         )
         sub.add_argument("--source", action="append", default=[])
+        sub.add_argument("--option", action="append", default=[], metavar="KEY=VALUE")
+        sub.add_argument(
+            "--apps",
+            default="",
+            help="JSON array of the apps of the apps module (see its README)",
+        )
         sub.add_argument(
             "--device",
             default="",
-            help="device codename (default: ASTRALOID_DEVICE or DEVICE env, "
+            help="device codename (default: the DEVICE env, "
             "else the one device/*/*/AndroidProducts.mk of the tree)",
         )
         sub.add_argument("--bootanimation", default="")
@@ -1090,9 +1414,7 @@ def main(argv=None):
     out.add_argument("--tree", required=True)
     out.add_argument("--module", default="")
     out.add_argument("--source", action="append", default=[])
-    out.add_argument("--bootanimation", default="")
-    out.add_argument("--recovery-images", default="", dest="recovery_images")
-    out.add_argument("--recovery-colors", default="", dest="recovery_colors")
+    out.add_argument("--option", action="append", default=[], metavar="KEY=VALUE")
     flash_cmd = commands.add_parser("flash")
     flash_cmd.add_argument("zip")
     flash_cmd.add_argument("--serial", required=True)
@@ -1108,42 +1430,47 @@ def main(argv=None):
                 f"no source named {', '.join(missing)} in {args.contract}"
             )
         selection = select(args.contract, args.module, args.source, args.patches)
-        options = {
-            "bootanimation": Path(args.bootanimation) if args.bootanimation else None,
-            "recovery_images": (
-                Path(args.recovery_images) if args.recovery_images else None
-            ),
-            "recovery_colors": (
-                parse_colors(args.recovery_colors) if args.recovery_colors else None
-            ),
-        }
+        options = parse_option_arguments(args.option)
+        declared_module = selection.declared
+        if options and (declared_module is None or not declared_module.get("options")):
+            raise IntegrationError(f"module {selection.module} declares no options")
+        if options:
+            unknown = sorted(
+                key for key in options if key not in declared_module["options"]
+            )
+            if unknown:
+                raise IntegrationError(
+                    f"module {selection.module}: no option named {', '.join(unknown)}"
+                )
+        selection.options = options
+        selection.apps = getattr(args, "apps", "")
+        if selection.apps and not generator(selection):
+            raise IntegrationError(f"module {selection.module} takes no apps")
+        if args.command in ("apply", "verify"):
+            selection.assets = asset_arguments(args, selection)
         if args.command == "apply":
-            device = (
-                args.device
-                or os.environ.get("ASTRALOID_DEVICE")
-                or os.environ.get("DEVICE")
+            device = args.device or os.environ.get("DEVICE")
+            packages, wired = install(args.tree, contract, selection, device or None)
+            tail = ", ".join(packages) or (
+                f"{selection.module} (assets)"
+                if is_asset_module(selection.declared)
+                else "no source"
             )
-            packages, wired = install(
-                args.tree, contract, selection, device or None, options
-            )
-            print(
-                f"apply: {args.tree}: {', '.join(packages)}"
-                if packages
-                else f"apply: {args.tree}: {selection.module} (assets)"
-            )
+            print(f"apply: {args.tree}: {tail}")
             for relative in wired:
                 print(f"apply: product inherit added to {relative}")
             return 0
         if args.command == "verify":
-            device = (
-                args.device
-                or os.environ.get("ASTRALOID_DEVICE")
-                or os.environ.get("DEVICE")
-            )
-            problems = verify(args.tree, contract, selection, device or None, options)
+            device = args.device or os.environ.get("DEVICE")
+            problems = verify(args.tree, contract, selection, device or None)
         else:
             problems = check_output(args.tree, args.product_out, contract, selection)
-    except (IntegrationError, modules.ModuleError, projects.ProjectError) as error:
+    except (
+        IntegrationError,
+        apps_module.AppsError,
+        modules.ModuleError,
+        projects.ProjectError,
+    ) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     for problem in problems:

@@ -314,3 +314,120 @@ class ProjectsTest(unittest.TestCase):
             json.dumps({"sources": {"Ok": {"url": "https://h/o/r", "commit": "XYZ"}}}),
             "commit is not a 40-digit lowercase sha1",
         )
+
+
+class ReplacesTest(unittest.TestCase):
+    """A source may name the base project it replaces on its tree path: the local
+    manifest must remove that one first, or repo refuses the shared path."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.base = "LineageOS/android_packages_apps_Launcher3"
+        self.fork = "mateusseiboth/android_packages_apps_Launcher3"
+        self.commit = "a" * 40
+        self.contract = {
+            "Launcher3": {
+                "url": f"https://github.com/{self.fork}",
+                "commit": self.commit,
+                "path": "packages/apps/Launcher3",
+                "replaces": self.base,
+            }
+        }
+
+    def write(self, sources):
+        path = self.tmp / "contract.json"
+        path.write_text(json.dumps({"sources": sources}), encoding="utf-8")
+        return path
+
+    def load(self):
+        return local_manifest.projects.load(self.write(self.contract))
+
+    def test_the_replaced_base_is_removed_before_the_fork_takes_the_path(self):
+        root = ElementTree.fromstring(local_manifest.render(self.contract))
+        body = [(e.tag, e.get("name")) for e in root]
+        self.assertEqual(
+            body,
+            [
+                ("remote", "github-com"),
+                ("remove-project", self.fork),
+                ("remove-project", self.base),
+                ("project", self.fork),
+            ],
+        )
+
+    def test_replaces_is_carried_by_projects(self):
+        self.assertEqual(self.load()["Launcher3"]["replaces"], self.base)
+
+    def test_product_modules_is_carried_by_projects(self):
+        self.contract["frameworks"] = {
+            "url": "https://github.com/LineageOS/android_frameworks_base",
+            "commit": COMMIT,
+            "path": "frameworks/base",
+            "product_modules": False,
+        }
+        self.assertFalse(self.load()["frameworks"]["product_modules"])
+
+    def test_product_modules_must_be_a_boolean(self):
+        self.contract["frameworks"] = {
+            "url": "https://github.com/LineageOS/android_frameworks_base",
+            "commit": COMMIT,
+            "path": "frameworks/base",
+            "product_modules": "false",
+        }
+        with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+            self.load()
+        self.assertIn("product_modules is not a boolean", str(caught.exception))
+
+    def test_exclude_modules_is_carried_by_projects(self):
+        self.contract["Launcher3"]["exclude_modules"] = ["Launcher3Go"]
+        self.assertEqual(
+            self.load()["Launcher3"].get("exclude_modules"), ["Launcher3Go"]
+        )
+
+    def test_exclude_modules_is_a_list_of_unique_module_names(self):
+        for bad in ("Launcher3Go", ["1bad"], [3], ["A", "A"]):
+            self.contract["Launcher3"]["exclude_modules"] = bad
+            with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+                self.load()
+            self.assertIn("exclude_modules", str(caught.exception))
+
+    def test_replaces_needs_a_tree_path(self):
+        del self.contract["Launcher3"]["path"]
+        with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+            self.load()
+        self.assertIn("replaces needs a path", str(caught.exception))
+
+    def test_replaces_is_a_project_name(self):
+        self.contract["Launcher3"]["replaces"] = "1bad/"
+        with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+            self.load()
+        self.assertIn("is not a project name", str(caught.exception))
+
+    def test_replacing_itself_is_refused(self):
+        self.contract["Launcher3"]["replaces"] = self.fork
+        with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+            self.load()
+        self.assertIn("replaces itself", str(caught.exception))
+
+    def test_two_sources_cannot_replace_the_same_base(self):
+        other = dict(self.contract["Launcher3"], path="vendor/launcher2")
+        with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+            self.load.__self__  # noqa: B018 - keeps the loader out of the locals
+            local_manifest.projects.load(
+                self.write({"Launcher3": self.contract["Launcher3"], "Twin": other})
+            )
+        self.assertIn("replace the same project", str(caught.exception))
+
+    def test_render_leaves_a_source_without_replaces_unchanged(self):
+        del self.contract["Launcher3"]["replaces"]
+        root = ElementTree.fromstring(local_manifest.render(self.contract))
+        self.assertEqual(
+            [(e.tag, e.get("name")) for e in root],
+            [
+                ("remote", "github-com"),
+                ("remove-project", self.fork),
+                ("project", self.fork),
+            ],
+        )

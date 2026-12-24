@@ -60,7 +60,7 @@ FRAGMENT = "".join(
     for option in (
         "CONFIG_USER_NS",
         "CONFIG_PID_NS",
-        "CONFIG_SYSVIPC",
+        "CONFIG_POSIX_MQUEUE",
         "CONFIG_IPC_NS",
         "CONFIG_CGROUP_PIDS",
         "CONFIG_SECURITY_LANDLOCK",
@@ -236,11 +236,11 @@ class DeclarationTest(FakeRepo):
             (lambda c: c["modules"][0]["sources"].append("Nope"), "unknown source"),
             (
                 lambda c: c["modules"][0].__setitem__("sources", "App"),
-                "must declare a sources list",
+                "sources must be a list of source names",
             ),
             (
                 lambda c: c["modules"][0].__setitem__("sources", []),
-                "declares no patch set",
+                "without sources declares no patches",
             ),
             (
                 lambda c: c["modules"][0].__setitem__("patches", "patches"),
@@ -249,7 +249,7 @@ class DeclarationTest(FakeRepo):
             (lambda c: c["modules"][0].__setitem__("patches", "../x"), "relative path"),
             (
                 lambda c: c["modules"][1].pop("patches"),
-                "a module with sources declares no patch set",
+                "must declare exactly",
             ),
             (
                 lambda c: c["modules"][0].__setitem__("files", "x"),
@@ -653,10 +653,14 @@ class RealLinuxModuleTest(unittest.TestCase):
         contract = json.loads(
             (ROOT / "contract/interfaces.json").read_text(encoding="utf-8")
         )
-        shutil.copytree(ROOT / "modules/linux", self.stack / "modules/linux")
+        shutil.copytree(ROOT / "modules", self.stack / "modules")
         shutil.rmtree(self.stack / "modules/linux/patches")
         (self.stack / "modules/linux/patches").mkdir()
-        shutil.copytree(ROOT / "modules/branding", self.stack / "modules/branding")
+        shutil.copytree(
+            ROOT / "modules/branding",
+            self.stack / "modules/branding",
+            dirs_exist_ok=True,
+        )
         self.tree = self.tmp / "tree"
         (self.tree / ".repo").mkdir(parents=True)
         device = self.tree / "device/vendor/board"
@@ -687,6 +691,10 @@ class RealLinuxModuleTest(unittest.TestCase):
             "zstd": (
                 "external/zstd/Android.bp",
                 'cc_library {\n    name: "libzstd",\n}\n',
+            ),
+            "frameworks": (
+                "frameworks/base/README.txt",
+                "frameworks/base is a patch-only source: no product module.\n",
             ),
         }
         for name, (rel, text) in blueprints.items():
@@ -739,6 +747,7 @@ class RealLinuxModuleTest(unittest.TestCase):
             "packages/apps/PcWayland",
             "packages/apps/PcTerminal",
             "external/zstd",
+            "frameworks/base",
         ):
             self.assertIn(f'path="{path}"', manifest)
         product = (self.tree / "vendor/extra/linux/product.mk").read_text(
@@ -779,17 +788,253 @@ class RealLinuxModuleTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""), err)
         self.assertEqual(before, self.tree_bytes())
 
+    def test_pixel_shift_module_installs_its_files_and_verifies(self):
+        args = (str(self.tree), "--module", "pixel-shift")
+        code, _, err = self.call_integrate("apply", *args)
+        self.assertEqual((code, err), (0, ""), err)
+        overlay = ROOT / "modules/pixel-shift/overlay"
+        dest = self.tree / "vendor/extra/pixel-shift"
+        for source in overlay.rglob("*"):
+            if source.is_file():
+                copy = dest / source.relative_to(overlay)
+                self.assertEqual(copy.read_bytes(), source.read_bytes(), str(copy))
+        inherit = (self.tree / "vendor/extra/product.mk").read_text(encoding="utf-8")
+        self.assertIn("vendor/extra/pixel-shift/product.mk", inherit)
+        self.assertFalse((self.tree / ".repo/local_manifests").exists())
+        code, out, err = self.call_integrate("verify", *args)
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("matches this repository", out)
+        (dest / "Android.bp").unlink()
+        code, _, err = self.call_integrate("verify", *args)
+        self.assertEqual(code, 1)
+        self.assertIn("vendor/extra/pixel-shift/Android.bp: missing", err)
+
     def test_unknown_module_is_refused(self):
         code, _, err = self.call_integrate("apply", str(self.tree), "--module", "nope")
         self.assertEqual(code, 2)
-        self.assertIn("no module named nope in the contract", err)
+        self.assertIn(
+            "no module named nope in the contract "
+            "(declared: apps, branding, defaults, dock, filesystems, linux, pixel-shift)",
+            err,
+        )
 
     def test_real_contract_declares_linux_and_its_manifest_matches(self):
         declared = modules.load(ROOT / "contract/interfaces.json")
-        self.assertEqual(sorted(declared), ["branding", "linux"])
         self.assertEqual(
-            declared["linux"]["sources"], ["PcWayland", "PcTerminal", "zstd"]
+            sorted(declared),
+            [
+                "apps",
+                "branding",
+                "defaults",
+                "dock",
+                "filesystems",
+                "linux",
+                "pixel-shift",
+            ],
         )
+        self.assertEqual(
+            declared["linux"]["sources"],
+            ["PcWayland", "PcTerminal", "zstd", "frameworks"],
+        )
+        self.assertEqual(declared["filesystems"]["sources"], ["vold"])
         code, out, err = run_tool(local_manifest, ["--module", "linux", "--check"])
         self.assertEqual((code, err), (0, ""), err)
         self.assertIn("matches the contract", out)
+        code, out, err = run_tool(
+            local_manifest, ["--module", "filesystems", "--check"]
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("matches the contract", out)
+
+
+VOLD_BP = """cc_binary {
+    name: "vold",
+    init_rc: ["vold.rc"],
+}
+"""
+
+
+class RealFilesystemsModuleTest(unittest.TestCase):
+    """The real filesystems module installed alone into a fake tree with vold."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.stack = self.tmp / "stack"
+        (self.stack / "contract").mkdir(parents=True)
+        contract = json.loads(
+            (ROOT / "contract/interfaces.json").read_text(encoding="utf-8")
+        )
+        shutil.copytree(
+            ROOT / "modules/filesystems", self.stack / "modules/filesystems"
+        )
+        shutil.rmtree(self.stack / "modules/filesystems/patches")
+        (self.stack / "modules/filesystems/patches").mkdir()
+        self.tree = self.tmp / "tree"
+        (self.tree / ".repo").mkdir(parents=True)
+        device = self.tree / "device/vendor/board"
+        device.mkdir(parents=True)
+        (device / "BoardConfigCommon.mk").write_text(
+            "TARGET_KERNEL_SOURCE := kernel/k\n", encoding="utf-8"
+        )
+        (self.tree / "kernel/k/arch/arm64/configs").mkdir(parents=True)
+        extra = self.tree / "vendor/extra"
+        extra.mkdir(parents=True)
+        (extra / "product.mk").write_text("# another overlay\n", encoding="utf-8")
+        (extra / "BoardConfigExtra.mk").write_text(
+            "TARGET_BOOTANIMATION := x\n", encoding="utf-8"
+        )
+        dest = self.tree / "system/vold"
+        dest.mkdir(parents=True)
+        (dest / "Android.bp").write_text(VOLD_BP, encoding="utf-8")
+        git("init", "-q", ".", cwd=dest)
+        git("add", "-A", cwd=dest)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "vold",
+            cwd=dest,
+        )
+        contract["sources"] = {
+            "vold": contract["sources"]["vold"]
+            | {"commit": git("rev-parse", "HEAD", cwd=dest)},
+        }
+        contract["modules"] = [
+            entry for entry in contract["modules"] if entry["name"] == "filesystems"
+        ]
+        self.contract_path = self.stack / "contract/interfaces.json"
+        self.contract_path.write_text(json.dumps(contract), encoding="utf-8")
+        self.out = self.tmp / "out"
+        config = self.out / "obj/KERNEL_OBJ/.config"
+        config.parent.mkdir(parents=True)
+        fragment = ROOT / "modules/filesystems/overlay/kernel/filesystems.config"
+        config.write_text(
+            "".join(
+                f"{option}=y\n"
+                for option in integrate.kernel_config.settings(
+                    fragment.read_text(encoding="utf-8")
+                )
+            ),
+            encoding="utf-8",
+        )
+
+    def call_integrate(self, *args):
+        return run_tool(integrate, [*args, "--contract", str(self.contract_path)])
+
+    def tree_bytes(self):
+        return {
+            p: p.read_bytes()
+            for p in self.tree.rglob("*")
+            if p.is_file() and ".git" not in p.parts
+        }
+
+    def test_apply_installs_fragment_manifest_and_sepolicy_and_verifies(self):
+        code, out, err = self.call_integrate(
+            "apply", str(self.tree), "--module", "filesystems"
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertNotIn("no app or daemon", err)
+        manifest = (self.tree / ".repo/local_manifests/filesystems.xml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('path="system/vold"', manifest)
+        copy = self.tree / "kernel/k/arch/arm64/configs/filesystems.config"
+        self.assertEqual(
+            copy.read_text(encoding="utf-8"),
+            (ROOT / "modules/filesystems/overlay/kernel/filesystems.config").read_text(
+                encoding="utf-8"
+            ),
+        )
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("# >>> filesystems", board)
+        self.assertIn("TARGET_KERNEL_CONFIG += filesystems.config", board)
+        self.assertIn(
+            "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/extra/filesystems/sepolicy",
+            board,
+        )
+        sep = self.tree / "vendor/extra/filesystems/sepolicy"
+        self.assertEqual(
+            (sep / "filesystems_ntfs3.te").read_text(encoding="utf-8"),
+            (
+                ROOT / "modules/filesystems/overlay/sepolicy/filesystems_ntfs3.te"
+            ).read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            "genfscon ntfs3 / u:object_r:filesystems_ntfs3:s0",
+            (sep / "genfs_contexts").read_text(encoding="utf-8"),
+        )
+        self.assertFalse((self.tree / "vendor/extra/filesystems/product.mk").exists())
+        self.assertEqual(
+            (self.tree / "vendor/extra/product.mk").read_text(encoding="utf-8"),
+            "# another overlay\n",
+        )
+        code, out, err = self.call_integrate(
+            "verify", str(self.tree), "--module", "filesystems"
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("matches this repository", out)
+
+    def test_rerun_is_idempotent(self):
+        self.assertEqual(
+            self.call_integrate("apply", str(self.tree), "--module", "filesystems")[0],
+            0,
+        )
+        before = self.tree_bytes()
+        code, _, err = self.call_integrate(
+            "apply", str(self.tree), "--module", "filesystems"
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertEqual(before, self.tree_bytes())
+
+    def test_a_sepolicy_subdirectory_is_refused(self):
+        self.stack_mkdir = self.stack / "modules/filesystems/overlay/sepolicy/vendor"
+        self.stack_mkdir.mkdir(parents=True)
+        (self.stack_mkdir / "stray.te").write_text("x\n", encoding="utf-8")
+        code, _, err = self.call_integrate(
+            "apply", str(self.tree), "--module", "filesystems"
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("a sepolicy subdirectory is not installed", err)
+        code, _, err = self.call_integrate(
+            "verify", str(self.tree), "--module", "filesystems"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("a sepolicy subdirectory of module filesystems", err)
+
+    def test_verify_reports_a_changed_sepolicy_file(self):
+        self.call_integrate("apply", str(self.tree), "--module", "filesystems")
+        changed = self.tree / "vendor/extra/filesystems/sepolicy/filesystems_ntfs3.te"
+        changed.write_text("# changed\n", encoding="utf-8")
+        code, _, err = self.call_integrate(
+            "verify", str(self.tree), "--module", "filesystems"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("not the sepolicy file of this module", err)
+
+    def test_verify_reports_a_missing_sepolicy_file(self):
+        self.call_integrate("apply", str(self.tree), "--module", "filesystems")
+        (self.tree / "vendor/extra/filesystems/sepolicy/genfs_contexts").unlink()
+        code, _, err = self.call_integrate(
+            "verify", str(self.tree), "--module", "filesystems"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("vendor/extra/filesystems/sepolicy/genfs_contexts: missing", err)
+
+    def test_check_output_passes_with_the_fragment_options(self):
+        code, out, err = self.call_integrate(
+            "check-output",
+            str(self.out),
+            "--tree",
+            str(self.tree),
+            "--module",
+            "filesystems",
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("matches this repository", out)

@@ -163,7 +163,9 @@ def make_apk(fields, signed=True, depend=()):
     data = tar_bytes({"./usr/bin/tool": b"payload"})
     control_member = gzip_member(control)
     data_member = gzip_member(data)
-    signature = gzip_member(tar_bytes({".SIGN.RSA.astraloid.rsa.pub": b"signature"}))
+    signature = gzip_member(
+        tar_bytes({".SIGN.RSA.linux-android.rsa.pub": b"signature"})
+    )
     body = control_member + data_member
     if signed:
         body = signature + body
@@ -414,9 +416,9 @@ class IndexTest(unittest.TestCase):
             path = Path(tmp) / "alpha-1.0-r0.apk"
             path.write_bytes(body)
             record = apkrepo.parse_apk(path)
-        expected_c = "Q1" + base64.b64encode(hashlib.sha1(control).digest()).decode(
-            "ascii"
-        )
+        expected_c = "Q1" + base64.b64encode(
+            hashlib.sha1(control, usedforsecurity=False).digest()
+        ).decode("ascii")
         self.assertEqual(record["C"], expected_c)
         self.assertEqual(record["P"], "alpha")
         self.assertEqual(record["V"], "1.0-r0")
@@ -467,8 +469,8 @@ class IndexTest(unittest.TestCase):
             zeta, _ = make_apk(zeta_fields)
             (apk_dir / "alpha-1.0-r0.apk").write_bytes(alpha)
             (apk_dir / "zeta-2.0-r0.apk").write_bytes(zeta)
-            privkey = Path(tmp) / "astraloid.rsa"
-            pubkey = Path(tmp) / "astraloid.rsa.pub"
+            privkey = Path(tmp) / "linux-android.rsa"
+            pubkey = Path(tmp) / "linux-android.rsa.pub"
             privkey.write_text("private fixture\n")
             pubkey.write_text("public fixture\n")
             signer = Path(tmp) / "abuild-sign"
@@ -743,6 +745,34 @@ class RecipeTest(unittest.TestCase):
             for name in ("null", "zero", "urandom"):
                 self.assertIn(f"{root}/dev/{name}", args)
 
+    def test_fex_depot_ships_the_compat_tool_entry_point(self):
+        text = (REPO_DIR / "fex-emu" / "APKBUILD").read_text()
+        self.assertIn('install -m755 "$startdir/fex-compat-tool"', text)
+        entry = REPO_DIR / "fex-emu" / "fex-compat-tool"
+        content = entry.read_text()
+        self.assertIn("SPDX-License-Identifier: Apache-2.0", content, entry.name)
+        self.assertTrue(all(ord(char) < 128 for char in content), entry.name)
+        # The toolmanifest commandline of the upstream depot names this entry
+        # point; it must run the FEXCompatTool the emulator.json names and
+        # carry Steam's verb and program through untouched.
+        self.assertIn("FEXCompatTool", content)
+        self.assertIn('exec "$here/FEXCompatTool" "$@"', content)
+        result = subprocess.run(
+            ["/bin/sh", "-n", str(entry)], check=False, capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, f"{entry.name}: {result.stderr}")
+
+    def test_steam_wrapper_sets_only_the_fex_environment(self):
+        wrapper = (REPO_DIR / "steam" / "steam.sh").read_text()
+        # The official client launcher (bin_steam.sh 1.0.0.87) sets neither
+        # variable: the client selects its own runtime and platform.
+        for banned in ("STEAMOS=", "STEAM_RUNTIME="):
+            self.assertNotIn(banned, wrapper)
+        # The FEX environment names the FEXCore config options (CONFIG_ROOTFS,
+        # CONFIG_THUNKHOSTLIBS, CONFIG_THUNKGUESTLIBS) that FEX reads.
+        for wanted in ("FEX_ROOTFS=", "FEX_THUNKHOSTLIBS=", "FEX_THUNKGUESTLIBS="):
+            self.assertIn(wanted, wrapper)
+
     def test_steam_recipe_matches_hashes_and_does_not_ship_the_client(self):
         text = (REPO_DIR / "steam" / "APKBUILD").read_text()
         listed = text.split('sha512sums="', 1)[1].split('"', 1)[0].splitlines()
@@ -771,7 +801,6 @@ class RecipeTest(unittest.TestCase):
             "FEX_ROOTFS=",
             "FEX_THUNKHOSTLIBS=",
             "FEX_THUNKGUESTLIBS=",
-            "STEAMOS=1",
             "/usr/lib/steam/valve/bin_steam.sh",
             "Steam Subscriber Agreement",
             self.REPO_URL,
@@ -795,6 +824,7 @@ class RecipeTest(unittest.TestCase):
             REPO_DIR / "steam" / "steam.post-install",
             REPO_DIR / "steam-runtime-arm64" / "steam-runtime-arm64.post-install",
             REPO_DIR / "steam-runtime-arm64" / "steam-runtime-arm64.pre-deinstall",
+            REPO_DIR / "fex-emu" / "fex-compat-tool",
         ]
         for script in scripts:
             data = script.read_text()
@@ -815,7 +845,7 @@ class RecipeTest(unittest.TestCase):
             "apkrepo.py index",
             "apk verify",
             "APKINDEX.tar.gz",
-            "astraloid.rsa.pub",
+            "linux-android.rsa.pub",
             "site/apk/aarch64",
             "refusing to build an unsigned repository",
         ):
@@ -899,7 +929,7 @@ class WorkflowTest(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(result.returncode, status, result.stderr)
-                key = Path(tmp) / "apk-keys" / "astraloid.rsa"
+                key = Path(tmp) / "apk-keys" / "linux-android.rsa"
                 self.assertEqual(key.is_file(), publish == "false")
 
     def test_pages_deployment_uses_the_apk_url(self):
@@ -1045,7 +1075,7 @@ PKGINFO = "".join(f"{key} = {value}\n" for key, value in ALPHA_FIELDS.items())
 
 
 def signed_apk(control):
-    signature = gzip_member(tar_bytes({".SIGN.RSA.astraloid.rsa.pub": b"s"}))
+    signature = gzip_member(tar_bytes({".SIGN.RSA.linux-android.rsa.pub": b"s"}))
     return signature + gzip_member(control) + gzip_member(tar_bytes({"./x": b"x"}))
 
 

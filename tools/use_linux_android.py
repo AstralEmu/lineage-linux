@@ -1,29 +1,36 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Add a module of the contract to a LineageOS tree a caller already synced.
+"""Add modules of the contract to a LineageOS tree a caller already synced.
 
 Run by the composite action .github/actions/linux-android and by the reusable
 workflow .github/workflows/integrate.yml. The tree keeps the caller's own
-device manifest: this only adds .repo/local_manifests/<module>.xml to
-.repo/local_manifests.
+device manifest: this only adds .repo/local_manifests/<module>.xml of each
+module to .repo/local_manifests.
 
   1. Restore earlier patches of the chosen sources when every source path is
      already checked out (patchset.py restore), so the sync never meets a
      modified worktree.
-  2. Write the local manifest of the chosen sources (local_manifest.py).
-  3. repo sync the projects of that manifest (--no-sync skips it).
-  4. integrate.py apply --module, then verify --module (--no-verify skips the
-     check), so only that module's files, patches and manifest are installed.
+  2. Write the local manifest of every module (local_manifest.py).
+  3. repo sync the projects of those manifests (--no-sync skips it).
+  4. integrate.py apply --module, then verify --module, per module
+     (--no-verify skips the check), so only the modules' files, patches and
+     manifests are installed.
 
-The module comes from the contract (default: linux); --sources restricts the
-module, or names the sources of a contract without modules. The tools run
-directly on the runner (--engine host, the default: the runner or the caller's
-job container), or inside a container of the caller's engine (podman or docker)
-built from --image; the tree and the stack are mounted at /tree and /stack, and
-the host's repo script is mounted into the container for the sync.
+The modules come from the contract: --modules holds a space list and empty
+picks every declared module; --manifest-only stops after the manifests, the
+shape the shared action exposes; --module keeps the one-module form, with
+--sources restricting it, or naming the sources of a contract without
+modules. The tools run directly on the runner (--engine host, the default:
+the runner or the caller's job container), or inside a container of the
+caller's engine (podman or docker) built from --image; the tree and the
+stack are mounted at /tree and /stack, and the host's repo script is mounted
+into the container for the sync.
 
-  use_linux_android.py --tree DIR --stack DIR [--module NAME] [--sources "A B C"]
-      [--engine host|podman|docker] [--image IMAGE] [--no-sync] [--no-verify]
+  use_linux_android.py --tree DIR --stack DIR [--modules "M1 M2"]
+      [--manifest-only] [--module NAME] [--sources "A B C"] [--option KEY=VALUE]
+      [--bootanimation FILE] [--recovery-images DIR] [--recovery-colors COLOURS]
+      [--apps JSON] [--engine host|podman|docker] [--image IMAGE]
+      [--no-sync] [--no-verify]
 """
 
 import argparse
@@ -88,7 +95,8 @@ def contract_paths(stack, names):
 
 
 def selection(stack, module, sources):
-    """(source names, module patches directory or None) for a run."""
+    """(source names, module patches directory or None, module named) for a
+    run; a module without sources carries no patch directory."""
     if not NAME.match(module):
         raise StackError(f"bad module name: {module}")
     contract_file = Path(stack) / "contract/interfaces.json"
@@ -101,16 +109,55 @@ def selection(stack, module, sources):
             raise StackError(
                 f"{contract_file}: the contract declares no modules; pass --sources"
             )
-        return source_names(sources), None
+        return source_names(sources), None, False
     try:
         chosen = modules.get(declared, module)
     except modules.ModuleError as error:
         raise StackError(str(error)) from error
     if sources and sources.strip():
         if not chosen["sources"]:
-            raise StackError(f"module {module} declares no sources: drop --sources")
-        return source_names(sources), chosen.get("patches")
-    return list(chosen["sources"]), chosen.get("patches")
+            raise StackError(f"module {module} has no sources: drop --sources")
+        return source_names(sources), chosen.get("patches"), True
+    return list(chosen["sources"]), chosen.get("patches"), True
+
+
+def plan_modules(stack, module, sources, modules_text=None):
+    """The integration plan: one entry per module, each
+    (module name, patches directory or None, source names, module named).
+
+    A --modules run holds one entry per module, and empty picks every
+    declared module; a --module run (the default) holds one entry, named
+    when the contract declares modules, carrying the --sources list when the
+    contract has none. Raises StackError when --sources meets --modules or
+    a module list the contract does not declare.
+    """
+    if modules_text is None:
+        names, patches, named = selection(stack, module, sources)
+        return [(module, patches, names, named)]
+    if sources and sources.strip():
+        raise StackError("--sources restricts one module: drop it for --modules")
+    contract_file = Path(stack) / "contract/interfaces.json"
+    try:
+        declared = modules.load(contract_file)
+    except modules.ModuleError as error:
+        raise StackError(str(error)) from error
+    if not declared:
+        raise StackError(f"{contract_file}: the contract declares no module")
+    names = modules_text.split()
+    for name in names:
+        try:
+            modules.get(declared, name)
+        except modules.ModuleError as error:
+            raise StackError(str(error)) from error
+    return [
+        (
+            name,
+            declared[name].get("patches"),
+            list(declared[name]["sources"]),
+            True,
+        )
+        for name in (names or sorted(declared))
+    ]
 
 
 class Runner:
@@ -142,6 +189,9 @@ class Runner:
             user = ["--userns=keep-id"]
         else:
             user = ["--user", f"{os.getuid()}:{os.getgid()}"]
+        # Forwarded by name only: the value never appears on a command line.
+        if os.environ.get("GITHUB_TOKEN"):
+            user += ["-e", "GITHUB_TOKEN"]
         mounts = [
             "-v",
             f"{self.tree}:/tree",
@@ -223,10 +273,14 @@ def run(
     sync=True,
     verify=True,
     python=None,
+    options=None,
+    apps="",
     out=print,
     bootanimation="",
     recovery_images="",
     recovery_colors="",
+    modules_text=None,
+    manifest_only=False,
 ):
     tree = Path(tree).resolve()
     stack = stack_dir(stack)
@@ -235,78 +289,139 @@ def run(
         raise StackError(f"engine must be one of {', '.join(ENGINES)}: {engine}")
     if not (tree / ".repo").is_dir():
         raise StackError(f"{tree}: not a synced LineageOS tree (no .repo)")
-    names, patches = selection(stack, module, sources or "")
-    paths = contract_paths(stack, names)
+    plan = plan_modules(stack, module, sources or "", modules_text)
+    all_names = [name for _, _, names, _ in plan for name in names]
+    paths = contract_paths(stack, all_names)
     py = python or sys.executable
     bootanimation = asset_path(bootanimation) if bootanimation else ""
     recovery_images = asset_path(recovery_images) if recovery_images else ""
     assets = [path for path in (bootanimation, recovery_images) if path]
+    if assets and len(plan) != 1:
+        raise StackError(
+            "the caller's assets apply to one module: pass one module name"
+        )
     runner = Runner(engine, image, tree, stack, assets)
-    if patches is not None or not names:
-        # A module of the contract is named to the tools; an asset module has
-        # no source either, so the module name is the only selection.
-        choose = ["--module", module]
-        source_args = []
-    else:
-        source_args = []
-        for name in names:
-            source_args += ["--source", name]
-        choose = source_args
-    options = []
-    if bootanimation:
-        options += ["--bootanimation", bootanimation]
-    if recovery_images:
-        options += ["--recovery-images", recovery_images]
-    if recovery_colors:
-        options += ["--recovery-colors", recovery_colors]
-
+    picked = ", ".join(name for name, _, _, _ in plan)
     present = all(
         (tree / path).exists() and (tree / path / ".git").exists() for path in paths
     )
-    patch_dirs = [patches] if patches is not None else [stack / "patches"]
-    with_patches = [
-        name for name in names if any((d / name).is_dir() for d in patch_dirs)
-    ]
-    if present and with_patches:
-        restore_args = [
-            py,
-            str(stack / "tools/patchset.py"),
-            "restore",
-            "--tree",
-            str(tree),
+    for name, patches, names, named in plan:
+        patch_dirs = [patches] if patches is not None else [stack / "patches"]
+        with_patches = [
+            source
+            for source in names
+            if any(
+                patch.is_file()
+                for d in patch_dirs
+                for patch in sorted((d / source).glob("*.patch"))
+            )
         ]
-        for name in with_patches:
-            restore_args += ["--source", name]
-        runner.run(restore_args)
-
-    if names:
+        if present and with_patches:
+            restore_args = [
+                py,
+                str(stack / "tools/patchset.py"),
+                "restore",
+                "--tree",
+                str(tree),
+                "--any-revision",
+            ]
+            for source in with_patches:
+                restore_args += ["--source", source]
+            runner.run(restore_args)
+        choose = ["--module", name] if named else []
+        if not named:
+            for source in names:
+                choose += ["--source", source]
         runner.run(
             [
                 py,
                 str(stack / "tools/local_manifest.py"),
                 *choose,
                 "--output",
-                str(tree / f".repo/local_manifests/{module}.xml"),
+                str(tree / f".repo/local_manifests/{name}.xml"),
             ]
         )
-        if sync:
-            runner.run(["repo", *SYNC_ARGS, *paths], cwd=tree, needs_repo=True)
+    # The neverallow patch of the apps module rides on the tree's
+    # system/sepolicy checkout: take it off before a sync, the way the patch
+    # sets above are taken off. A module without it answers nothing to do.
     runner.run(
-        [py, str(stack / "tools/integrate.py"), "apply", str(tree), *choose, *options]
+        [
+            py,
+            str(stack / "tools/apps_module.py"),
+            "sepolicy-restore",
+            "--tree",
+            str(tree),
+        ]
     )
-    if verify:
+    if manifest_only:
+        # The manifest prep of the shared action: the caller syncs and applies.
+        out(
+            f"use_linux_android: {tree}: {picked}: "
+            f"{', '.join(all_names) or 'no source'}"
+        )
+        return
+    if sync and paths:
+        runner.run(["repo", *SYNC_ARGS, *paths], cwd=tree, needs_repo=True)
+    asset_args = []
+    if bootanimation:
+        asset_args += ["--bootanimation", bootanimation]
+    if recovery_images:
+        asset_args += ["--recovery-images", recovery_images]
+    if recovery_colors:
+        asset_args += ["--recovery-colors", recovery_colors]
+    option_args = [
+        argument
+        for key, value in (options or {}).items()
+        for argument in ("--option", f"{key}={value}")
+    ]
+    for name, _, sources_of, named in plan:
+        choose = ["--module", name] if named else []
+        if not named:
+            for source in sources_of:
+                choose += ["--source", source]
         runner.run(
             [
                 py,
                 str(stack / "tools/integrate.py"),
-                "verify",
+                "apply",
                 str(tree),
                 *choose,
-                *options,
+                *option_args,
+                *asset_args,
+                *(["--apps", apps] if apps else []),
             ]
         )
-    listed = f": {', '.join(names)}" if names else ""
-    out(f"use_linux_android: {tree}: {module}{listed}")
+    if verify:
+        for name, _, sources_of, named in plan:
+            choose = ["--module", name] if named else []
+            if not named:
+                for source in sources_of:
+                    choose += ["--source", source]
+            runner.run(
+                [
+                    py,
+                    str(stack / "tools/integrate.py"),
+                    "verify",
+                    str(tree),
+                    *choose,
+                    *option_args,
+                    *asset_args,
+                ]
+            )
+    out(f"use_linux_android: {tree}: {picked}: {', '.join(all_names) or 'no source'}")
+
+
+def option_values(pairs):
+    """{key: value} of the --option arguments: KEY=VALUE, keys unique."""
+    options = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not key or not value or value != value.strip():
+            raise StackError(f"--option {pair!r}: use KEY=VALUE")
+        if key in options:
+            raise StackError(f"--option {pair!r}: {key} is given twice")
+        options[key] = value
+    return options
 
 
 def main(argv=None):
@@ -317,7 +432,27 @@ def main(argv=None):
         "--module", default=os.environ.get("LINUX_ANDROID_MODULE", modules.DEFAULT)
     )
     parser.add_argument(
+        "--modules",
+        default=os.environ.get("LINUX_ANDROID_MODULES"),
+        help="space list of modules (empty: every declared module)",
+    )
+    parser.add_argument(
+        "--manifest-only",
+        action="store_true",
+        help="write the local manifests of the modules only, then stop",
+    )
+    parser.add_argument(
         "--sources", default=os.environ.get("LINUX_ANDROID_SOURCES", "")
+    )
+    parser.add_argument(
+        "--option",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="value for one option of the module (repeatable)",
+    )
+    parser.add_argument(
+        "--apps", default=os.environ.get("LINUX_ANDROID_APPS", "").strip()
     )
     parser.add_argument(
         "--engine", default=os.environ.get("LINUX_ANDROID_ENGINE", "host")
@@ -345,11 +480,16 @@ def main(argv=None):
         print("error: --tree and --stack are required", file=sys.stderr)
         return 2
     try:
+        pairs = args.option
+        if not pairs and os.environ.get("LINUX_ANDROID_OPTIONS", "").strip():
+            pairs = re.split(r"[,\s]+", os.environ["LINUX_ANDROID_OPTIONS"].strip())
         run(
             args.tree,
             args.stack,
             args.sources,
             module=args.module,
+            modules_text=args.modules,
+            manifest_only=args.manifest_only,
             engine=args.engine,
             image=args.image,
             sync=not args.no_sync,
@@ -357,6 +497,8 @@ def main(argv=None):
             bootanimation=args.bootanimation,
             recovery_images=args.recovery_images,
             recovery_colors=args.recovery_colors,
+            options=option_values(pairs),
+            apps=args.apps,
         )
     except StackError as error:
         print(f"error: {error}", file=sys.stderr)

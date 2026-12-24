@@ -22,7 +22,7 @@ name: apk-repo
 #
 # Where the repository is meant to be used: a distro image adds
 # https://astralemu.github.io/lineage-linux/apk/$arch as an apk repository
-# (with the published astraloid.rsa.pub in /etc/apk/keys), so Discover and
+# (with the published linux-android.rsa.pub in /etc/apk/keys), so Discover and
 # PackageKit list fex-emu, steam-runtime-arm64 and steam and installing Steam
 # stays the user choice. That image wiring is not in this repository yet.
 # The Steam client is not redistributed: the steam package downloads it from
@@ -64,15 +64,15 @@ jobs:
               echo "error: APK_SIGNING_KEY and APK_SIGNING_PUB repository secrets are required; refusing to build an unsigned repository" >&2
               exit 1
             fi
-            (umask 077 && printf "%s\n" "$APK_SIGNING_KEY" > "$keys/astraloid.rsa")
-            printf "%s\n" "$APK_SIGNING_PUB" > "$keys/astraloid.rsa.pub"
+            (umask 077 && printf "%s\n" "$APK_SIGNING_KEY" > "$keys/linux-android.rsa")
+            printf "%s\n" "$APK_SIGNING_PUB" > "$keys/linux-android.rsa.pub"
           else
             echo "::notice::not the default branch: signing with a throwaway key, nothing is published"
-            (umask 077 && openssl genrsa -out "$keys/astraloid.rsa" 4096)
-            openssl rsa -in "$keys/astraloid.rsa" -pubout -out "$keys/astraloid.rsa.pub"
+            (umask 077 && openssl genrsa -out "$keys/linux-android.rsa" 4096)
+            openssl rsa -in "$keys/linux-android.rsa" -pubout -out "$keys/linux-android.rsa.pub"
           fi
-          chmod 600 "$keys/astraloid.rsa"
-          chmod 644 "$keys/astraloid.rsa.pub"
+          chmod 600 "$keys/linux-android.rsa"
+          chmod 644 "$keys/linux-android.rsa.pub"
       - name: restore the source cache
         uses: actions/cache/restore@v4
         with:

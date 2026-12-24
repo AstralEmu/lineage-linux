@@ -1,25 +1,50 @@
 # SPDX-License-Identifier: Apache-2.0
 name: Linux Android
 description: >-
-  Add one extension module of this repository (default: linux, the PcWayland
-  compositor, the PcTerminal container daemon and the zstd it needs) to a
-  LineageOS tree the caller already synced. Only the module's files and its
-  manifest .repo/local_manifests/<module>.xml are added: the caller's own device
-  manifest stays as it is. Run it after repo sync and before the build.
+  Add the extension modules of this repository (input modules, empty: every
+  module declared in contract/interfaces.json; the linux module is the
+  PcWayland compositor, the PcTerminal container daemon and the zstd it
+  needs) to a LineageOS tree the caller already synced. Only the modules'
+  files and their manifests .repo/local_manifests/<module>.xml are added:
+  the caller's own device manifest stays as it is. Run it after repo sync
+  and before the build.
 inputs:
   tree:
     description: Path of the LineageOS tree the caller synced (it must hold .repo)
     required: true
-  module:
+  modules:
     description: >-
-      Extension module to install, as declared under modules in
-      contract/interfaces.json (see README, Extension modules)
+      Space-separated extension modules to install, as declared under modules
+      in contract/interfaces.json; empty installs every declared module (see
+      README, Extension modules)
     required: false
-    default: linux
+    default: ''
+  manifest_only:
+    description: >-
+      Only write the local manifests of the modules and put the stack path
+      and the module list in GITHUB_ENV as LINUX_ANDROID_STACK and
+      LINUX_ANDROID_MODULES; the sync, the apply and the verify are skipped
+    required: false
+    default: 'false'
   sources:
     description: >-
       Space-separated names of the contract sources to integrate; empty
       installs every source of the module
+    required: false
+    default: ''
+  module_options:
+    description: >-
+      Space-separated KEY=VALUE values for the options of the selected module,
+      rendered into its options.conf; empty uses the module defaults and the
+      values the tree already carries
+    required: false
+    default: ''
+  apps:
+    description: >-
+      JSON object of the apps module: sources (the Obtainium export URLs the
+      store follows), apps (additional apps for the store) and shizuku
+      (modules/apps/README.md); empty keeps the declaration the tree already
+      carries
     required: false
     default: ''
   repository:
@@ -87,7 +112,7 @@ runs:
       if: inputs.local_path == '' && (inputs.repository != '' || inputs.ref != '')
       uses: actions/checkout@v7
       with:
-        repository: ${{ inputs.repository || github.action_repository || 'AstralEmu/lineage-linux' }}
+        repository: ${{ inputs.repository || github.action_repository }}
         ref: ${{ inputs.ref || github.action_ref || 'flow' }}
         path: .linux-android-stack
         persist-credentials: false
@@ -99,8 +124,12 @@ runs:
       shell: bash
       env:
         LINUX_ANDROID_TREE: ${{ inputs.tree }}
-        LINUX_ANDROID_MODULE: ${{ inputs.module }}
+        LINUX_ANDROID_MODULES: ${{ inputs.modules }}
+        LINUX_ANDROID_MANIFEST_ONLY: ${{ inputs.manifest_only }}
         LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
+        LINUX_ANDROID_OPTIONS: ${{ inputs.module_options }}
+        LINUX_ANDROID_APPS: ${{ inputs.apps }}
+        GITHUB_TOKEN: ${{ github.token }}
         LINUX_ANDROID_LOCAL_PATH: ${{ inputs.local_path }}
         LINUX_ANDROID_REPOSITORY: ${{ inputs.repository }}
         LINUX_ANDROID_REF: ${{ inputs.ref }}
@@ -133,6 +162,14 @@ runs:
             true|True|TRUE|1|yes) ;;
             *) args+=(--no-verify) ;;
         esac
+        case "$LINUX_ANDROID_MANIFEST_ONLY" in
+            true|True|TRUE|1|yes) args+=(--manifest-only) ;;
+        esac
+        args+=(--modules "$LINUX_ANDROID_MODULES")
+        if [ -n "${GITHUB_ENV:-}" ]; then
+            echo "LINUX_ANDROID_STACK=$stack" >> "$GITHUB_ENV"
+            echo "LINUX_ANDROID_MODULES=$LINUX_ANDROID_MODULES" >> "$GITHUB_ENV"
+        fi
         python3 "$stack/tools/use_linux_android.py" "${args[@]}"
     - name: Remove the tools checked out from another repository or ref
       if: always() && inputs.local_path == '' && (inputs.repository != '' || inputs.ref != '')

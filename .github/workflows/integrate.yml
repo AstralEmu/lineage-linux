@@ -34,13 +34,23 @@ on:
         required: false
         type: string
         default: userdebug
-      module:
-        description: Extension module to install, as declared under modules in contract/interfaces.json
+      modules:
+        description: Space-separated extension modules to install; empty installs every module declared in contract/interfaces.json
         required: false
         type: string
-        default: linux
+        default: ''
       sources:
         description: Space-separated names of the contract sources to integrate; empty installs every source of the module
+        required: false
+        type: string
+        default: ''
+      module_options:
+        description: Space-separated KEY=VALUE values for the options of the selected module, rendered into its options.conf
+        required: false
+        type: string
+        default: ''
+      apps:
+        description: 'JSON object of the apps module: sources, apps and shizuku (modules/apps/README.md)'
         required: false
         type: string
         default: ''
@@ -98,8 +108,10 @@ jobs:
     timeout-minutes: 1440
     env:
       LINUX_ANDROID_TREE: ${{ inputs.tree }}
-      LINUX_ANDROID_MODULE: ${{ inputs.module }}
+      LINUX_ANDROID_MODULES: ${{ inputs.modules }}
       LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
+      LINUX_ANDROID_OPTIONS: ${{ inputs.module_options }}
+      LINUX_ANDROID_APPS: ${{ inputs.apps }}
       LINUX_ANDROID_DEVICE: ${{ inputs.device }}
       LINUX_ANDROID_BRANCH: ${{ inputs.branch }}
       LINUX_ANDROID_VARIANT: ${{ inputs.variant }}
@@ -158,10 +170,12 @@ jobs:
               exit 1
           fi
       - name: Add the Linux Android stack to the tree
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           args=(--tree "$LINUX_ANDROID_TREE" --stack .linux-android-stack
-              --module "$LINUX_ANDROID_MODULE" --sources "$LINUX_ANDROID_SOURCES")
+              --modules "$LINUX_ANDROID_MODULES" --sources "$LINUX_ANDROID_SOURCES")
           opts=()
           # Relative asset paths name files of the caller's repository.
           for name in LINUX_ANDROID_BOOTANIMATION LINUX_ANDROID_RECOVERY_IMAGES; do

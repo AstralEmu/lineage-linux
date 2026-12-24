@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
+# The in-kernel NTFS driver vold mounts (tk-dd0d7d). ntfs3 has no SELinux xattr
+# handler, so every inode of the volume takes one label, as vfat and exfat do;
+# genfs_contexts holds the genfscon entry. sdcard_type is the platform attribute
+# that lets vold mount and unmount the volume and the MediaProvider FUSE daemon
+# read it, and mlstrustedobject lets that access cross the per-user MLS
+# categories of removable storage. A private type is outside the frozen public
+# API; no public type or attribute is added.
+type filesystems_ntfs3, sdcard_type, fs_type, mlstrustedobject;
