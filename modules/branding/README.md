@@ -19,6 +19,7 @@ Each case of the upstream switch (`lineage-24.0`): `BATTERY_LOW`, `INFO`,
 revision the caller synced: the rewrite reads its `SetColor` and refuses an
 unknown case, so a moved recovery stops loudly instead of silently doing nothing.
 
+| `diagnostics` | a directory | An optional directory of the caller's patches, one subdirectory per tree-relative repository path each holding `.patch` files (the setup wizard's diagnostics and telemetry steps are the usual target). apply first restores the files a previous run recorded in `vendor/extra/<module>/diagnostics.state`, then applies every patch with git apply; a patch that no longer applies stops the apply. A later apply without the option checks those files out again. |
 ## One step
 
 ```yaml
