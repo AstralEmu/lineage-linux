@@ -11,15 +11,21 @@
       "commit": "9c69fe94cb76698167b580dd24d7a0bc4f7ccd4d",
       "path": "packages/apps/PcTerminal"
     },
-    "Launcher3": {
-      "url": "https://github.com/mateusseiboth/android_packages_apps_Launcher3",
-      "commit": "0d4b98ed5b7e2119c4b4d27f319302d39945be09",
-      "path": "packages/apps/Launcher3"
-    },
     "zstd": {
       "url": "https://github.com/LineageOS/android_external_zstd",
       "commit": "1bfdf8aef6bdec0e817c1f75aeaf382db22de668",
       "path": "external/zstd"
+    },
+    "vold": {
+      "url": "https://github.com/LineageOS/android_system_vold",
+      "commit": "98ced3cebfbd68ac216f0ed2a13e450fe237363c",
+      "path": "system/vold"
+    },
+    "frameworks": {
+      "url": "https://github.com/LineageOS/android_frameworks_base",
+      "commit": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
+      "path": "frameworks/base",
+      "product_modules": false
     }
   },
   "modules": [
@@ -29,7 +35,8 @@
       "sources": [
         "PcWayland",
         "PcTerminal",
-        "zstd"
+        "zstd",
+        "frameworks"
       ],
       "patches": "modules/linux/patches",
       "files": [
@@ -46,6 +53,129 @@
       "files": [
         "modules/branding/README.md"
       ]
+    },
+    {
+      "name": "filesystems",
+      "description": "Removable-volume filesystems: the btrfs and NTFS3 kernel fragment and the vold mounts with the ntfs3 sepolicy type",
+      "sources": [
+        "vold"
+      ],
+      "patches": "modules/filesystems/patches",
+      "files": [
+        "modules/filesystems/README.md",
+        "modules/filesystems/manifest.xml",
+        "modules/filesystems/overlay/kernel/filesystems.config",
+        "modules/filesystems/overlay/sepolicy/filesystems_ntfs3.te",
+        "modules/filesystems/overlay/sepolicy/genfs_contexts"
+      ]
+    },
+    {
+      "name": "defaults",
+      "description": "First-boot defaults through standard Android settings keys: screen timeout, refresh-rate range, lockscreen, night mode, Wi-Fi scan throttling and vm.swappiness, values set by the caller",
+      "sources": [],
+      "options": {
+        "screen_off_timeout": {
+          "description": "screen-off timeout in milliseconds (Settings.System screen_off_timeout)",
+          "default": "300000"
+        },
+        "peak_refresh_rate": {
+          "description": "highest refresh rate in Hz (Settings.System peak_refresh_rate), unset by default: the caller sets it",
+          "default": ""
+        },
+        "min_refresh_rate": {
+          "description": "lowest refresh rate in Hz (Settings.System min_refresh_rate), unset by default: the caller sets it",
+          "default": ""
+        },
+        "lockscreen_disabled": {
+          "description": "true or false: locksettings set-disabled (the lockscreen state)",
+          "default": "true"
+        },
+        "ui_night_mode": {
+          "description": "yes, no or auto: cmd uimode night (Settings.Secure ui_night_mode)",
+          "default": "yes"
+        },
+        "wifi_scan_throttle_enabled": {
+          "description": "0 or 1: cmd wifi set-scan-throttling-enabled (Wi-Fi config store, run as root)",
+          "default": "0"
+        },
+        "vm_swappiness": {
+          "description": "vm.swappiness value written at every boot",
+          "default": "0"
+        }
+      },
+      "files": [
+        "modules/defaults/README.md",
+        "modules/defaults/overlay/Android.bp",
+        "modules/defaults/overlay/product.mk",
+        "modules/defaults/overlay/defaults-settings.sh",
+        "modules/defaults/overlay/defaults-settings.rc",
+        "modules/defaults/overlay/init/defaults-swappiness.sh",
+        "modules/defaults/overlay/init/defaults-swappiness.rc"
+      ]
+    },
+    {
+      "name": "apps",
+      "description": "A preconfigured Obtainium store: the store app, the export URLs it follows, the additional apps it lists, the optional Shizuku integration; nothing of Shizuku when the flag is off",
+      "sources": [],
+      "generator": "apps",
+      "options": {
+        "abi": {
+          "description": "ABI for the {abi} asset placeholder; auto reads TARGET_CPU_ABI from the device board files",
+          "default": "auto"
+        }
+      },
+      "files": [
+        "modules/apps/README.md",
+        "modules/apps/overlay/obtainium/store.sh",
+        "modules/apps/overlay/obtainium/store.rc",
+        "modules/apps/overlay/obtainium/Android.bp",
+        "modules/apps/overlay/obtainium/parse.c",
+        "modules/apps/overlay/obtainium/prefs/obtainium-prefs.c",
+        "modules/apps/overlay/obtainium/prefs/prefs-merge.c",
+        "modules/apps/overlay/obtainium/prefs/prefs-merge.h",
+        "modules/apps/overlay/obtainium/prefs/obtainium-prefs.xml",
+        "modules/apps/overlay/obtainium/prefs/obtainium-prefs.rc",
+        "modules/apps/overlay/obtainium/prefs/Android.bp",
+        "modules/apps/overlay/shizuku/shizuku.sh",
+        "modules/apps/overlay/shizuku/shizuku-server.rc",
+        "modules/apps/overlay/shizuku/Android.bp",
+        "modules/apps/overlay/shizuku/Shizuku-API-LICENSE.txt",
+        "modules/apps/overlay/shizuku/Shizuku-NOTICE",
+        "modules/apps/overlay/sepolicy/obtainium_applist.te",
+        "modules/apps/overlay/sepolicy-neverallows.patch"
+      ]
+    },
+    {
+      "name": "dock",
+      "description": "Dock profiles: a Quick Settings tile choosing desktop windowing or the plain console behaviour, through the desktop mode developer option setting forced by a platform-signed app and a static resource overlay on the two support booleans",
+      "sources": [],
+      "files": [
+        "modules/dock/README.md",
+        "modules/dock/overlay/product.mk",
+        "modules/dock/overlay/tile/Android.bp",
+        "modules/dock/overlay/tile/AndroidManifest.xml",
+        "modules/dock/overlay/tile/res/values/strings.xml",
+        "modules/dock/overlay/tile/res/drawable/ic_dock.xml",
+        "modules/dock/overlay/tile/src/org/lineageos/dock/DockProfiles.java",
+        "modules/dock/overlay/tile/src/org/lineageos/dock/DockTileService.java",
+        "modules/dock/overlay/desktop/Android.bp",
+        "modules/dock/overlay/desktop/AndroidManifest.xml",
+        "modules/dock/overlay/desktop/res/values/config.xml"
+      ]
+    },
+    {
+      "name": "pixel-shift",
+      "description": "OLED burn-in mitigation: a system_server service and a static resource overlay that shift the content of every panel by a few pixels over time",
+      "sources": [],
+      "files": [
+        "modules/pixel-shift/README.md",
+        "modules/pixel-shift/overlay/Android.bp",
+        "modules/pixel-shift/overlay/AndroidManifest.xml",
+        "modules/pixel-shift/overlay/product.mk",
+        "modules/pixel-shift/overlay/res/values/config.xml",
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftPath.java",
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftSchedule.java",
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"      ]
     }
   ],
   "interfaces": [
@@ -218,7 +348,8 @@
         "stereo": "2",
         "mono": "1"
       },
-      "evidence": [        {
+      "evidence": [
+        {
           "source": "PcTerminal",
           "file": "containerd/src/audio.h",
           "pattern": "^#define AUDIO_DIR \"{dir}\"$"
@@ -393,23 +524,8 @@
           "pattern": "package=\"{package}\""
         },
         {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "PACKAGE = \"{package}\""
-        },
-        {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "CATEGORY = \"{category}\""
-        },
-        {
           "source": "PcWayland",
           "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
-          "pattern": "EXTRA_KEYWORDS = \"{keywords}\""
-        },
-        {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
           "pattern": "EXTRA_KEYWORDS = \"{keywords}\""
         },
         {
@@ -418,18 +534,8 @@
           "pattern": "EXTRA_CATEGORIES = \"{categories}\""
         },
         {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "EXTRA_CATEGORIES = \"{categories}\""
-        },
-        {
           "source": "PcWayland",
           "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
-          "pattern": "EXTRA_ACTION_IDS = \"{action_ids}\""
-        },
-        {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
           "pattern": "EXTRA_ACTION_IDS = \"{action_ids}\""
         },
         {
@@ -438,37 +544,9 @@
           "pattern": "EXTRA_ACTION_NAMES = \"{action_names}\""
         },
         {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "EXTRA_ACTION_NAMES = \"{action_names}\""
-        },
-        {
           "source": "PcWayland",
           "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
           "pattern": "EXTRA_CAN_UNINSTALL = \"{uninstall}\""
-        },
-        {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "EXTRA_CAN_UNINSTALL = \"{uninstall}\""
-        }
-      ]
-    },
-    {
-      "id": "launcher-task-identity",
-      "values": {
-        "prefix": "org.lineageos.pcwayland.app:"
-      },
-      "evidence": [
-        {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "TASK_PREFIX = \"{prefix}\""
-        },
-        {
-          "source": "PcWayland",
-          "file": "README.md",
-          "pattern": "{prefix}"
         }
       ]
     },
@@ -511,6 +589,19 @@
           "source": "tree",
           "file": "build/make/core/board_config.mk",
           "pattern": "^-include {extra}/BoardConfigExtra\\.mk"
+        }
+      ]
+    },
+    {
+      "id": "linux-apps-launcher-entries",
+      "values": {
+        "category": "org.lineageos.pcwayland.category.LINUX_APP"
+      },
+      "evidence": [
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
+          "pattern": "const val CATEGORY_LINUX_APP = \"{category}\""
         }
       ]
     }
@@ -665,9 +756,19 @@
       "pattern": "android.permission.UNLIMITED_SHORTCUTS_API_CALLS"
     },
     {
-      "id": "launcher3-needs-patch",
-      "file": "packages/apps/Launcher3/src/com/android/launcher3/model/LinuxApps.kt",
-      "present": false
+      "id": "frameworks-launcher-entries",
+      "file": "frameworks/base/services/core/java/com/android/server/pm/LauncherAppsService.java",
+      "pattern": "withPcWaylandLaunchers"
+    },
+    {
+      "id": "frameworks-launcher-category",
+      "file": "frameworks/base/services/core/java/com/android/server/pm/LauncherAppsService.java",
+      "pattern": "pcwayland\\.category\\.LINUX_APP"
+    },
+    {
+      "id": "frameworks-internal-shortcut-icon",
+      "file": "frameworks/base/core/java/android/content/pm/LauncherActivityInfoInternal.java",
+      "pattern": "getShortcutIcon"
     }
   ]
 }

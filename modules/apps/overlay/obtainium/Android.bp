@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: MPL-2.0
+// The Obtainium store of the apps module: the list service, its JSON reader
+// and its init service. See modules/apps/README.md.
+
+sh_binary {
+    name: "obtainium-store",
+    src: "store.sh",
+    filename: "obtainium-store",
+    init_rc: ["store.rc"],
+    system_ext_specific: true,
+}
+
+// Validates a fetched export JSON and slices it into one <id>.json per
+// entry, the layout of Obtainium's app_data, without touching the list:
+// the shell orchestration owns the merge.
+cc_binary {
+    name: "obtainium-parse",
+    srcs: ["parse.c"],
+    cflags: ["-Wall", "-Wextra", "-Werror"],
+    system_ext_specific: true,
+}
+

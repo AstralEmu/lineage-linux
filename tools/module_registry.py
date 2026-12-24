@@ -8,6 +8,12 @@ its overlay files (overlay/...), its tests and its README. The contract declares
 every module with its name, description, sources, patches directory and files,
 so the integration tools never hard-code a module.
 
+A module without sources (nothing pinned, no patch set) declares [] once: the
+contract gives it no "patches" key, its tree files sit under
+modules/<name>/overlay/ (installed to vendor/extra/<name>/), and it may carry
+"options": {key: {description, default}} that a caller fills with
+tools/integrate.py --option; tools/integrate.py renders them into the tree.
+
   modules.py check [--contract FILE]
 
 Paths of a declaration are relative to the repository root: the parent of the
@@ -27,11 +33,8 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = ROOT / "contract/interfaces.json"
 DEFAULT = "linux"
 REQUIRED = ("name", "description", "sources", "patches", "files")
-# A module with no sources (an asset module: nothing pinned, nothing
-# device-specific, the caller's options make its files) declares the entry
-# with no patch set at all.
-ASSET = ("name", "description", "sources", "files")
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
+OPTION = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 class ModuleError(Exception):
@@ -56,20 +59,17 @@ def safe(value, where):
 
 
 def source_list(entry, where, sources):
-    """The module's sources: known contract sources, each named once, possibly none.
-
-    A module may carry no source at all: an asset module installs the files its
-    caller gives it and nothing of the contract, so it declares no pinned
-    project and no patch set.
-    """
+    """The module's sources: known contract sources, each named once. A module
+    without sources (tree files and options only: no pin, no patch set)
+    declares []; validate() refuses a patches directory for it."""
     names = entry.get("sources")
-    if not isinstance(names, list):
-        raise ModuleError(
-            f"{where}: no sources: the module must declare a sources list"
-        )
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ModuleError(f"{where}: sources must be a list of source names")
+    if not names:
+        return []
     seen = set()
     for name in names:
-        if not isinstance(name, str) or name not in sources:
+        if name not in sources:
             raise ModuleError(f"{where}: unknown source {name!r}")
         if name in seen:
             raise ModuleError(f"{where}: source {name} is listed twice")
@@ -88,11 +88,16 @@ def validate(contract, root, where):
     for entry in declared:
         if not isinstance(entry, dict):
             raise ModuleError(f"{where}: a module is not an object")
-        keys = set(entry)
-        if keys != set(REQUIRED) and keys != set(ASSET):
+        sources = entry.get("sources")
+        plain = isinstance(sources, list) and sources == []
+        if plain and "patches" in entry:
+            raise ModuleError(f"{where}: a module without sources declares no patches")
+        required = set(REQUIRED) - ({"patches"} if plain else set())
+        tolerated = {"options", "generator"} if plain else set()
+        if set(entry) - required - tolerated or required - set(entry):
             raise ModuleError(
-                f"{where}: a module must declare exactly {', '.join(REQUIRED)}"
-                f" and, with no sources, {', '.join(ASSET)}"
+                f"{where}: a module must declare exactly {', '.join(sorted(required))}"
+                + (" (and at most options, generator)" if plain else "")
             )
         name = entry["name"]
         if not isinstance(name, str) or not NAME.match(name):
@@ -110,17 +115,7 @@ def validate(contract, root, where):
         module_dir = f"modules/{name}"
         sources = source_list(entry, here, contract["sources"])
         patches_path = None
-        if not sources:
-            if "patches" in entry:
-                raise ModuleError(
-                    f"{here}: a module with no sources declares no patch set"
-                )
-        else:
-            if "patches" not in entry:
-                raise ModuleError(
-                    f"{here}: a module with sources declares no patch set: "
-                    f"patches must be {module_dir}/patches"
-                )
+        if sources:
             patches = safe(entry["patches"], here)
             if patches != f"{module_dir}/patches":
                 raise ModuleError(f"{here}: patches must be {module_dir}/patches")
@@ -153,15 +148,70 @@ def validate(contract, root, where):
             raise ModuleError(
                 f"{here}: {len(fragments)} kernel fragments, at most one expected"
             )
-        declared = {
+        fragment = fragments[0] if fragments else None
+        if sources:
+            modules[name] = {
+                "name": name,
+                "description": entry["description"],
+                "sources": sources,
+                "patches": patches_path,
+                "files": paths,
+                "kernel": fragment,
+            }
+            continue
+        options = entry.get("options")
+        if options is not None:
+            if not isinstance(options, dict) or not options:
+                raise ModuleError(f"{here}: options must be a non-empty object")
+            for key, option in options.items():
+                if not OPTION.match(key):
+                    raise ModuleError(f"{here}: option {key!r} is not [a-z][a-z0-9_]*")
+                if not isinstance(option, dict) or set(option) != {
+                    "description",
+                    "default",
+                }:
+                    raise ModuleError(
+                        f"{here}: option {key} must declare exactly "
+                        "description, default"
+                    )
+                if (
+                    not isinstance(option["description"], str)
+                    or not option["description"].strip()
+                ):
+                    raise ModuleError(
+                        f"{here}: option {key}: description must be a non-empty string"
+                    )
+                value = option["default"]
+                if (
+                    not isinstance(value, str)
+                    or value != value.strip()
+                    or "\n" in value
+                ):
+                    raise ModuleError(
+                        f"{here}: option {key}: default must be a single-line "
+                        "string (empty: the caller sets the value)"
+                    )
+        base = root / module_dir / "overlay"
+        modules[name] = {
             "name": name,
             "description": entry["description"],
-            "sources": sources,
+            "sources": [],
             "files": paths,
+            "kernel": fragment,
+            "overlay": [
+                (path, path.relative_to(base).as_posix())
+                for path in paths
+                if base in path.parents and path.relative_to(base).parts[0] != "kernel"
+            ],
         }
-        if patches_path is not None:
-            declared["patches"] = patches_path
-        modules[name] = declared
+        if options is not None:
+            modules[name]["options"] = options
+        if "generator" in entry:
+            if entry["generator"] != "apps" or "abi" not in (options or {}):
+                raise ModuleError(
+                    f"{here}: the only generator is apps, with an abi option"
+                )
+            modules[name]["generator"] = entry["generator"]
     return modules
 
 
@@ -187,10 +237,7 @@ def get(declared, name):
 
 def kernel_fragment(module):
     """The kernel configuration fragment of the module, or None."""
-    for path in module["files"]:
-        if path.parent.name == "kernel" and path.parent.parent.name == "overlay":
-            return path
-    return None
+    return module["kernel"]
 
 
 def main(argv=None):

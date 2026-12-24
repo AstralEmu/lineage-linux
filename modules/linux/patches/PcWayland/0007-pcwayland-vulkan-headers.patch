@@ -1,0 +1,20 @@
+diff --git a/Android.bp b/Android.bp
+--- a/Android.bp
++++ b/Android.bp
+@@ -39,7 +39,7 @@
+     local_include_dirs: ["native"],
+     // minigbm's handle layout (checked against native/core/gralloc_handle.h at compile time).
+     include_dirs: ["external/minigbm/cros_gralloc"],
+-    header_libs: ["jni_headers"],
++    header_libs: ["jni_headers", "vulkan_headers"],
+     static_libs: [
+         // libwayland_server calls into libffi and does not export the dependency.
+         "libffi",
+@@ -49,6 +49,7 @@
+     shared_libs: [
+         "libandroid",
+         "libnativewindow",
++        "libvulkan",
+         "libEGL",
+         "libcutils",
+         "liblog",

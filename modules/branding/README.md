@@ -25,7 +25,7 @@ unknown case, so a moved recovery stops loudly instead of silently doing nothing
       - name: Add the branding
         uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
         with:
-          module: branding
+          modules: branding
           tree: ${{ github.workspace }}/lineage
           bootanimation: ${{ github.workspace }}/branding/bootanimation.zip
           recovery-images: ${{ github.workspace }}/branding/recovery

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+# The ntfs3 superblock of removable volumes. ntfs3 has no fs_use entry and no
+# xattr handler, so every inode of the volume takes one label, as vfat and
+# exfat do; btrfs instead mounts with context=u:object_r:sdcard_posix:s0 and
+# needs nothing here.
+genfscon ntfs3 / u:object_r:filesystems_ntfs3:s0

@@ -144,5 +144,11 @@ package() {
 	[ -x "$builddir/depot/usr/bin/FEX" ] || die "the FEX depot has no usr/bin/FEX"
 	install -d "$tool" "$pkgdir/usr/share/licenses/fex-emu"
 	cp -a "$builddir/depot/." "$tool/"
+	# The toolmanifest commandline names this entry point and upstream FEX
+	# builds no such file (the Valve-side fex-depot pipeline adds it on
+	# SteamOS): the package carries one next to the depot, upstream wins if it
+	# ever ships its own.
+	[ -e "$tool/fex-compat-tool" ] || \
+		install -m755 "$startdir/fex-compat-tool" "$tool/fex-compat-tool"
 	install -m644 "$builddir/LICENSE" "$pkgdir/usr/share/licenses/fex-emu/LICENSE"
 }

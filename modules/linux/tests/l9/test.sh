@@ -20,7 +20,7 @@
 # Each check of ours is proven to bite: a mutated copy of the code under test must fail exactly it.
 #
 # Tools: cc, c++ and the wayland/xkbcommon development files on the host, and the tree's kotlinc
-# with JUnit (ANDROID_BUILD_TOP, default ~/.cache/astraloid/tree). A leg whose tools the host
+# with JUnit (ANDROID_BUILD_TOP, default ~/.cache/linux-android/tree). A leg whose tools the host
 # lacks runs in modules/linux/tests/Containerfile.l9 through podman; without podman the run stops and says
 # which tool is missing (nothing is skipped).
 set -euo pipefail
@@ -70,7 +70,7 @@ container() { # <command...>: the same command in modules/linux/tests/Containerf
     podman run --rm --network none --userns=keep-id -v "$root:/repo:ro,z" -v "${work}:/work:z" -w /work \
         "${image}" sh -c "$*"
 }
-TOP=${ANDROID_BUILD_TOP:-${XDG_CACHE_HOME:-$HOME/.cache}/astraloid/tree}
+TOP=${ANDROID_BUILD_TOP:-${XDG_CACHE_HOME:-$HOME/.cache}/linux-android/tree}
 tree_kotlin() {
     [ -x "${TOP}/external/kotlinc/bin/kotlinc" ] \
         && [ -f "${TOP}/prebuilts/devtools/tools/lib/junit-4.12.jar" ] \

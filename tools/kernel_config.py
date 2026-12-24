@@ -12,7 +12,9 @@ In the kernel checkout it stays an untracked file, which repo sync leaves alone.
   kernel_config.py install  <tree> <kernel source> <arch> [--fragment FILE]
 
 check reads the fragment offline: every line is a CONFIG_...=y, the required
-options are all present, and no option is a module. install writes the fragment
+options are all present, the options the kernel requirement forbids (System V
+IPC, value n in the framework compatibility matrices) are absent, and no
+option is a module. install writes the fragment
 to <tree>/<kernel source>/arch/<arch>/configs/container.config and refuses a tree
 that has no such directory or a fragment that does not pass check.
 """
@@ -29,10 +31,23 @@ NAME = "container.config"
 REQUIRED = (
     "CONFIG_USER_NS",
     "CONFIG_PID_NS",
-    "CONFIG_SYSVIPC",
+    "CONFIG_POSIX_MQUEUE",
     "CONFIG_IPC_NS",
     "CONFIG_CGROUP_PIDS",
     "CONFIG_SECURITY_LANDLOCK",
+)
+# The Android build pins System V IPC out of the device kernel: every framework
+# compatibility matrix of the tree (system/etc/vintf/compatibility_matrix.*.xml)
+# requires CONFIG_SYSVIPC=n, and the vintf check of the ROM build fails while
+# the kernel has it set (run 50670390021: "No compatible kernel requirement
+# found (kernel FCM version = 7) ... CONFIG_SYSVIPC, value = y but required n").
+# The container's CLONE_NEWIPC does not need it: IPC_NS depends on
+# SYSVIPC || POSIX_MQUEUE (init/Kconfig), so the message queues alone keep it.
+FORBIDDEN = (
+    (
+        "CONFIG_SYSVIPC",
+        "the kernel requirement (framework compatibility matrix level 7) is CONFIG_SYSVIPC=n; IPC namespaces keep working through CONFIG_POSIX_MQUEUE",
+    ),
 )
 SETTING = re.compile(r"^(CONFIG_[A-Z0-9_]+)=(.*)$")
 
@@ -70,6 +85,10 @@ def problems(text):
     for option in REQUIRED:
         if option not in values:
             found.append(f"{option} is missing")
+    for option, reason in FORBIDDEN:
+        value = values.get(option)
+        if value is not None:
+            found.append(f"{option}={value}: {reason}")
     for option, value in values.items():
         if value != "y":
             found.append(
