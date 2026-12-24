@@ -98,7 +98,12 @@ class BrandingOptionsTest(unittest.TestCase):
         action = self.reads(".github/actions/linux-android/action.yml")
         integrate = self.reads(".github/workflows/integrate.yml")
         readme = self.reads("README.md")
-        for name in ("bootanimation", "recovery-images", "recovery-colors"):
+        for name in (
+            "bootanimation",
+            "recovery-images",
+            "recovery-colors",
+            "diagnostics",
+        ):
             self.assertIn("\n  " + name + ":\n", action)
             self.assertIn("\n      " + name + ":\n", integrate)
             self.assertIn("`" + name + "`", readme)
@@ -109,6 +114,7 @@ class BrandingOptionsTest(unittest.TestCase):
             ("--bootanimation", "BOOTANIMATION"),
             ("--recovery-images", "RECOVERY_IMAGES"),
             ("--recovery-colors", "RECOVERY_COLORS"),
+            ("--diagnostics", "DIAGNOSTICS"),
         ):
             self.assertIn(option + ' "$LINUX_ANDROID_' + env + '"', integrate)
         self.assertIn("An asset module (empty `sources`)", readme)

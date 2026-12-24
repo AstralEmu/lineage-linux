@@ -279,6 +279,7 @@ def run(
     bootanimation="",
     recovery_images="",
     recovery_colors="",
+    diagnostics="",
     modules_text=None,
     manifest_only=False,
 ):
@@ -295,7 +296,8 @@ def run(
     py = python or sys.executable
     bootanimation = asset_path(bootanimation) if bootanimation else ""
     recovery_images = asset_path(recovery_images) if recovery_images else ""
-    assets = [path for path in (bootanimation, recovery_images) if path]
+    diagnostics = asset_path(diagnostics) if diagnostics else ""
+    assets = [path for path in (bootanimation, recovery_images, diagnostics) if path]
     if assets and len(plan) != 1:
         raise StackError(
             "the caller's assets apply to one module: pass one module name"
@@ -369,6 +371,8 @@ def run(
         asset_args += ["--recovery-images", recovery_images]
     if recovery_colors:
         asset_args += ["--recovery-colors", recovery_colors]
+    if diagnostics:
+        asset_args += ["--diagnostics", diagnostics]
     option_args = [
         argument
         for key, value in (options or {}).items()
@@ -473,6 +477,9 @@ def main(argv=None):
         default=os.environ.get("LINUX_ANDROID_RECOVERY_COLORS", ""),
         dest="recovery_colors",
     )
+    parser.add_argument(
+        "--diagnostics", default=os.environ.get("LINUX_ANDROID_DIAGNOSTICS", "")
+    )
     parser.add_argument("--no-sync", action="store_true")
     parser.add_argument("--no-verify", action="store_true")
     args = parser.parse_args(argv)
@@ -497,6 +504,7 @@ def main(argv=None):
             bootanimation=args.bootanimation,
             recovery_images=args.recovery_images,
             recovery_colors=args.recovery_colors,
+            diagnostics=args.diagnostics,
             options=option_values(pairs),
             apps=args.apps,
         )

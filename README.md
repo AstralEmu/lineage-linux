@@ -82,6 +82,7 @@ product/board/sepolicy wiring, and verifies the tree. Inputs:
 | `bootanimation` |  | Optional file of a boot animation (a zip with a `desc.txt`) to install as `TARGET_BOOTANIMATION`; empty adds none |
 | `recovery-images` |  | Optional directory of recovery pictures (`res-<density>/<picture>.png`) replacing the upstream ones; empty keeps the upstream pictures |
 | `recovery-colors` |  | Optional colours of the recovery UI, `NAME=RRGGBB` pairs (NAME is a `UIElement` case of `SetColor`); empty keeps the upstream colours |
+| `diagnostics` |  | Optional directory of the caller's diagnostics patches, one subdirectory per tree-relative repository path each holding `.patch` files; a patch that no longer applies stops the apply; empty patches nothing |
 
 ### Full job (reusable workflow)
 
@@ -107,7 +108,7 @@ Inputs: `device` (required), `branch`, `variant`, `modules`, `sources`, `manifes
 `runs_on` (JSON list of runner labels, default `["self-hosted","linux","x64"]`),
 `stack_repository` and `stack_ref` (where this repository is taken from). The optional
 `bootanimation`, `recovery-images` and `recovery-colors` brand the boot animation and
-the recovery of the tree (the asset modules, such as `branding`)
+the recovery of the tree (the asset modules, such as `branding`); the `diagnostics` input takes a directory of the caller's patches, one subdirectory per tree-relative repository path each holding `.patch` files
 
 ### From the command line
 

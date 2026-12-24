@@ -68,7 +68,12 @@ FRAGMENT = (
 )
 EXTRA = Path("vendor/extra")
 BOARD = EXTRA / "BoardConfigExtra.mk"
-EMPTY_ASSETS = {"bootanimation": None, "recovery_images": None, "recovery_colors": None}
+EMPTY_ASSETS = {
+    "bootanimation": None,
+    "recovery_images": None,
+    "recovery_colors": None,
+    "diagnostics": None,
+}
 # The colours of a recovery are constants of its C++ code (SetColor) and one
 # picture sits in one prebuilt_res module per density, so no overlay can
 # change either of them: an asset module rewrites the two in the synced tree,
@@ -665,6 +670,10 @@ def asset_install(tree, selection, options):
     tree = Path(tree)
     module = selection.module
     lines = []
+    if options.get("diagnostics") is not None:
+        diagnostics_install(tree, module, diagnostics_sets(options["diagnostics"]))
+    else:
+        diagnostics_restore(tree, module)
     target = tree / EXTRA / module / "bootanimation.zip"
     if options["bootanimation"]:
         validate_bootanimation(options["bootanimation"])
@@ -755,6 +764,17 @@ def asset_verify(tree, selection, options):
         if target.exists():
             problems.append(
                 f"{target}: is still in the tree with no boot animation given"
+            )
+    if options.get("diagnostics") is not None:
+        problems += diagnostics_verify(
+            tree, module, diagnostics_sets(options["diagnostics"])
+        )
+    else:
+        state = diagnostics_state(tree, module)
+        if state.is_file():
+            problems.append(
+                f"{state.relative_to(tree)}: diagnostics patches of a previous run"
+                " are still recorded: re-run apply without the option to take them off"
             )
     if not (tree / RECOVERY / ".git").exists():
         if options["recovery_colors"] or options["recovery_images"] is not None:
@@ -1019,6 +1039,7 @@ def asset_arguments(args, selection):
         "recovery_colors": (
             parse_colors(args.recovery_colors) if args.recovery_colors else None
         ),
+        "diagnostics": Path(args.diagnostics) if args.diagnostics else None,
     }
     if any(value is not None for value in assets.values()) and not is_asset_module(
         selection.declared
@@ -1027,6 +1048,110 @@ def asset_arguments(args, selection):
             f"module {selection.module} takes no caller asset options"
         )
     return assets
+
+
+def diagnostics_sets(diagnostics):
+    """[(repository path, [patch files])] of the caller's diagnostics option:
+    the .patch files of the directory are placed one subdirectory per
+    tree-relative repository path, at any depth the repository path needs."""
+    root = Path(diagnostics)
+    if not root.is_dir():
+        raise IntegrationError(f"{root}: no diagnostics patch directory")
+    sets = {}
+    for patch in sorted(root.rglob("*.patch")):
+        repository = patch.parent.relative_to(root).as_posix()
+        if repository == ".":
+            raise IntegrationError(
+                f"{patch}: a .patch file sits at the top of the diagnostics "
+                "directory: one subdirectory per tree-relative repository path"
+            )
+        sets.setdefault(repository, []).append(patch)
+    if not sets:
+        raise IntegrationError(f"{root}: no .patch file in the diagnostics directory")
+    return sorted(sets.items())
+
+
+def diagnostics_state(tree, module):
+    """The state file recording the diagnostics patches the tree still carries."""
+    return tree / EXTRA / module / "diagnostics.state"
+
+
+def diagnostics_restore(tree, module):
+    """The diagnostics patches of a previous apply taken back off: their files
+    checked out again, the state file gone."""
+    state = diagnostics_state(tree, module)
+    if not state.is_file():
+        return
+    for line in state.read_text(encoding="utf-8").splitlines():
+        repository, _, name = line.partition("\t")
+        if not name:
+            continue
+        dest = tree / repository
+        if (dest / ".git").is_dir():
+            patchset.git_ok("checkout", "--", name, cwd=str(dest))
+    state.unlink()
+
+
+def diagnostics_install(tree, module, sets):
+    """The caller's diagnostics patches applied to the repositories they name,
+    and recorded. A patch that no longer applies stops the apply."""
+    diagnostics_restore(tree, module)
+    record, seen = [], set()
+    for repository, patches in sets:
+        dest = tree / repository
+        if not (dest / ".git").is_dir():
+            raise IntegrationError(
+                f"{dest}: the diagnostics repository {repository} is missing from "
+                "the tree: the sync did not complete"
+            )
+        for patch in patches:
+            code, _, err = patchset.git("apply", str(patch), cwd=str(dest))
+            if code != 0:
+                raise IntegrationError(
+                    f"{repository}: {patch.name} no longer applies: update the "
+                    f"caller's diagnostics patches ({err.strip()})"
+                )
+            for name in sorted(patch_files(patch)):
+                if (repository, name) in seen:
+                    continue
+                seen.add((repository, name))
+                record.append(f"{repository}\t{name}")
+    state = diagnostics_state(tree, module)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(
+        ("\n".join(sorted(record)) + "\n") if record else "", encoding="utf-8"
+    )
+
+
+def diagnostics_verify(tree, module, sets):
+    """Every difference between the tree and the caller's diagnostics patches."""
+    problems = []
+    for repository, patches in sets:
+        dest = tree / repository
+        if not (dest / ".git").is_dir():
+            problems.append(
+                f"{dest}: the diagnostics repository {repository} is missing from the tree"
+            )
+            continue
+        files = set()
+        for patch in patches:
+            files.update(patch_files(patch))
+        _, out, _ = patchset.git(
+            "status", "--porcelain", "--", *sorted(files), cwd=str(dest)
+        )
+        changed = {line[3:] for line in out.splitlines() if line.strip()}
+        for name in sorted(files - changed):
+            problems.append(
+                f"{repository}: {name} carries no diagnostics patch: re-run apply"
+            )
+        _, out, _ = patchset.git("diff", "--name-only", cwd=str(dest))
+        for name in out.splitlines():
+            if name and name not in files:
+                problems.append(
+                    f"{repository}: {name} carries a change the diagnostics patches"
+                    " do not make"
+                )
+    return problems
 
 
 def install(tree, contract, selection, device=None):
@@ -1409,6 +1534,7 @@ def main(argv=None):
         sub.add_argument("--bootanimation", default="")
         sub.add_argument("--recovery-images", default="", dest="recovery_images")
         sub.add_argument("--recovery-colors", default="", dest="recovery_colors")
+        sub.add_argument("--diagnostics", default="")
     out = commands.add_parser("check-output", parents=[common])
     out.add_argument("product_out")
     out.add_argument("--tree", required=True)

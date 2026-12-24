@@ -623,7 +623,11 @@ class AssetModuleTest(Fixture):
                 bootanimation=os.path.relpath(anim),
                 recovery_images=str(art),
             )
-        tools = [argv for argv in calls if "integrate.py" in argv]
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
         self.assertEqual(len(calls), 4)
         for argv in tools:
             self.assertIn(f"{anim.resolve()}:/assets/0:ro", argv)
@@ -647,12 +651,35 @@ class AssetModuleTest(Fixture):
             lambda argv, **_: calls.append(argv) or mock.Mock(returncode=0),
         ):
             self.run_asset(recovery_images=str(art), recovery_colors="HEADER=#111111")
-        tools = [argv for argv in calls if "integrate.py" in argv]
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
         for argv in tools:
             self.assertEqual(argv[argv.index("--recovery-images") + 1], str(art))
             self.assertEqual(
                 argv[argv.index("--recovery-colors") + 1], "HEADER=#111111"
             )
+
+    def test_the_diagnostics_directory_reaches_the_tools(self):
+        root = self.tmp / "diag"
+        (root / "packages/apps/SetupWizard").mkdir(parents=True)
+        calls = []
+        with mock.patch.object(
+            use_linux_android.subprocess,
+            "run",
+            lambda argv, **_: calls.append(argv) or mock.Mock(returncode=0),
+        ):
+            self.run_asset(diagnostics=str(root))
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
+        self.assertTrue(tools, calls)
+        for argv in tools:
+            self.assertEqual(argv[argv.index("--diagnostics") + 1], str(root))
 
     def test_the_sources_of_an_asset_module_are_refused(self):
         with self.assertRaises(use_linux_android.StackError) as raised:

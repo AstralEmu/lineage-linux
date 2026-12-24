@@ -105,6 +105,13 @@ inputs:
       UIElement case of SetColor); empty keeps the upstream colours
     required: false
     default: ''
+  diagnostics:
+    description: >-
+      Optional directory of the caller's diagnostics patches, one subdirectory
+      per tree-relative repository path each holding .patch files (a patch that
+      no longer applies stops the apply); empty patches nothing
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -140,6 +147,7 @@ runs:
         LINUX_ANDROID_BOOTANIMATION: ${{ inputs.bootanimation }}
         LINUX_ANDROID_RECOVERY_IMAGES: ${{ inputs.recovery-images }}
         LINUX_ANDROID_RECOVERY_COLORS: ${{ inputs.recovery-colors }}
+        LINUX_ANDROID_DIAGNOSTICS: ${{ inputs.diagnostics }}
         LINUX_ANDROID_ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail

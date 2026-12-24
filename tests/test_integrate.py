@@ -1553,3 +1553,85 @@ class AssetModuleTest(Fixture):
         code, _, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("cannot read the tree status", err)
+
+
+class DiagnosticPatchesTest(AssetModuleTest):
+    """The diagnostics asset option: the caller's patches to the wizard."""
+
+    def diagnose(self, *options):
+        return self.brand("--diagnostics", *options)
+
+    def build_diag(self, wizard_body="step\n", vendor_body="true\n"):
+        wizard = self.tree / "packages/apps/SetupWizard"
+        (wizard / "app").mkdir(parents=True, exist_ok=True)
+        (wizard / "app/script.xml").write_text(wizard_body, encoding="utf-8")
+        vendor = self.tree / "vendor/lineage/sdk"
+        vendor.mkdir(parents=True, exist_ok=True)
+        (vendor / "defaults.txt").write_text(vendor_body, encoding="utf-8")
+        for repository in (wizard, self.tree / "vendor/lineage"):
+            git("init", "-q", ".", cwd=repository)
+            git("add", "-A", cwd=repository)
+            git(
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "base",
+                cwd=repository,
+            )
+        root = self.tmp / "diag"
+        (root / "packages/apps/SetupWizard").mkdir(parents=True)
+        (root / "packages/apps/SetupWizard/remove-step.patch").write_text(
+            "--- a/app/script.xml\n+++ b/app/script.xml\n@@ -1 +1 @@\n-step\n+gone\n",
+            encoding="utf-8",
+        )
+        (root / "vendor/lineage").mkdir(parents=True)
+        (root / "vendor/lineage/defaults.patch").write_text(
+            "--- a/sdk/defaults.txt\n+++ b/sdk/defaults.txt\n@@ -1 +1 @@\n"
+            "-true\n+false\n",
+            encoding="utf-8",
+        )
+        return root
+
+    def test_the_diagnostics_patches_apply_their_state_and_go_back(self):
+        root = self.build_diag()
+        code, _out, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        wizard = self.tree / "packages/apps/SetupWizard/app/script.xml"
+        vendor = self.tree / "vendor/lineage/sdk/defaults.txt"
+        self.assertEqual(wizard.read_text(encoding="utf-8"), "gone\n")
+        self.assertEqual(vendor.read_text(encoding="utf-8"), "false\n")
+        state = self.tree / "vendor/extra/branding/diagnostics.state"
+        self.assertIn(
+            "packages/apps/SetupWizard\tapp/script.xml",
+            state.read_text(encoding="utf-8"),
+        )
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        code, _, err = self.check("--diagnostics", str(root))
+        self.assertEqual(code, 0, err)
+        code, _, err = self.check()
+        self.assertEqual(code, 1, err)
+        self.assertIn("still recorded", err)
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(wizard.read_text(encoding="utf-8"), "step\n")
+        self.assertEqual(vendor.read_text(encoding="utf-8"), "true\n")
+        self.assertFalse(state.exists())
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+
+    def test_a_stale_diagnostics_patch_is_refused(self):
+        root = self.build_diag(wizard_body="moved\n")
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 2)
+        self.assertIn("no longer applies", err)
+
+    def test_a_diagnostics_file_at_the_top_is_refused(self):
+        root = self.build_diag()
+        (root / "stray.patch").write_text("x\n", encoding="utf-8")
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 2)
+        self.assertIn("one subdirectory per tree-relative repository path", err)
