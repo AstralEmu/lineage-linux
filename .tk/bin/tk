@@ -599,18 +599,17 @@ class GitHub:
             st["gh_project"] = self.pid
             self.ctx.save(st)
         st = self.ctx.state()
-        if not (st.get("gh_field") and st.get("gh_options")):
-            f = self.gql('query($p:ID!){node(id:$p){... on ProjectV2{fields(first:30){nodes{... on ProjectV2SingleSelectField{id name options{id name}}}}}}}',
-                         p=self.pid)
-            nodes = ((f.get("node") or {}).get("fields") or {}).get("nodes") or []
-            sf = next((n for n in nodes if n and n.get("name") == "Status"), None)
-            if not sf:
-                raise BackendError("github project %s has no Status field" % self.pid)
+        if self._stale(st):
+            sf = self._status_field()
             opts = {o["name"].lower(): o["id"] for o in sf.get("options") or []}
+            if not (opts.get("in review") or opts.get("review")):
+                self._add_review_option(sf)
+                sf = self._status_field()
+                opts = {o["name"].lower(): o["id"] for o in sf.get("options") or []}
             pick = {
                 "todo": opts.get("todo") or opts.get("backlog"),
                 "in-progress": opts.get("in progress"),
-                "review": opts.get("in review") or opts.get("review") or opts.get("in progress"),
+                "review": opts.get("in review") or opts.get("review"),
                 "done": opts.get("done"),
             }
             if not all(pick.values()):
@@ -620,9 +619,34 @@ class GitHub:
             self.ctx.save(st)
         return "private project %s (%s)" % (title, self.pid)
 
+    @staticmethod
+    def _stale(st):
+        """No cached ids, or a cache written when review was an alias of in progress."""
+        opts = st.get("gh_options")
+        return not (st.get("gh_field") and opts) or opts.get("review") == opts.get("in-progress")
+
+    def _status_field(self):
+        f = self.gql('query($p:ID!){node(id:$p){... on ProjectV2{fields(first:30){nodes{... on ProjectV2SingleSelectField{id name options{id name color description}}}}}}}',
+                     p=self.pid)
+        nodes = ((f.get("node") or {}).get("fields") or {}).get("nodes") or []
+        sf = next((n for n in nodes if n and n.get("name") == "Status"), None)
+        if not sf:
+            raise BackendError("github project %s has no Status field" % self.pid)
+        return sf
+
+    def _add_review_option(self, sf):
+        """GitHub's default Status field has no review column. The update replaces the
+        whole option list: every existing option keeps its id, or items lose their value."""
+        opts = [{k: o[k] for k in ("id", "name", "color", "description")} for o in sf.get("options") or []]
+        at = next((i for i, o in enumerate(opts) if o["name"].lower() == "done"), len(opts))
+        opts.insert(at, {"name": "In Review", "color": "PURPLE",
+                         "description": "Work done, waiting for verification"})
+        self.gql("mutation($f:ID!,$o:[ProjectV2SingleSelectFieldOptionInput!]){updateProjectV2Field(input:{fieldId:$f,singleSelectOptions:$o}){clientMutationId}}",
+                 f=sf["id"], o=opts)
+
     def _meta(self):
         st = self.ctx.state()
-        if not (st.get("gh_field") and st.get("gh_options")):
+        if self._stale(st):
             self.ensure()
             st = self.ctx.state()
         return st
@@ -1059,7 +1083,7 @@ def forge_call(flavor, api, tok, method, path, body=None):
     return json.loads(raw) if raw else {}
 
 
-SELF_JOB = re.compile(r"^auto-merge\b")  # the merging job, named "auto-merge (...)" in every CI template
+SELF_JOB = re.compile(r"^auto-merge [(]")  # the merging job, named "auto-merge (...)" in every CI template
 
 
 def require_green(ctx, sha, call, target):
@@ -1091,11 +1115,25 @@ def require_green(ctx, sha, call, target):
 WORK_BRANCH = "flow"  # the only branch autonomous work merges into; develop and the default branch are the owner's
 
 
+def delete_merged_branch(flavor, api, tok, base, branch):
+    """The merged branch has no purpose left; a refused delete (a protected name)
+    only warns: the merge itself carries the proof."""
+    try:
+        forge_call(flavor, api, tok, "DELETE", "%s/git/refs/heads/%s" % (base, branch))
+    except BackendError as e:
+        sys.stderr.write("::warning::could not delete the merged branch %s: %s\n" % (branch, e))
+
+
 def pr_merge(ctx, branch, sha="", tid=""):
-    """Open a PR from branch into the work branch and merge it. Idempotent:
-    reuses an open PR of this repository into it; a long-lived or vanished
-    branch is a no-op, and a missing work branch refuses without any fallback.
-    Never echoes the token. Returns (merged, one-line verdict)."""
+    """Merge a tested branch into the work branch. On GitHub no pull request is
+    opened any more (owner order 2026-12-24: never an approval click; a pull
+    request authored by github-actions[bot] leaves its pull_request runs waiting
+    for one): the tested sha goes into the work branch through the merges API,
+    the merge commit message cites the branch and the ticket, and the merged
+    branch is deleted. A 204 (the work branch already contains the sha) is a
+    no-op; a 409 divergence or a 403 protection refusal fails loud. Forgejo keeps
+    its pull-request flow, unchanged. Long-lived, vanished and moved branches are
+    refused as before. Never echoes the token. Returns (merged, one-line verdict)."""
     flavor, api, slug, tok = forge_target(ctx)
     base = "/repos/" + slug
     info = forge_call(flavor, api, tok, "GET", base) or {}
@@ -1104,7 +1142,7 @@ def pr_merge(ctx, branch, sha="", tid=""):
         raise BackendError("default branch of %s unknown" % slug)
     if branch in (default, "develop", WORK_BRANCH):
         return False, "%s is a long-lived branch: nothing to merge" % branch
-    if not tid:  # before any PR is opened or merged
+    if not tid:  # before anything is merged
         return False, "::warning::no ticket id in %r: refusing to merge, work must be tracked" % branch
     if sha:
         try:
@@ -1123,39 +1161,45 @@ def pr_merge(ctx, branch, sha="", tid=""):
         if not sha:
             raise BackendError("tip of %s unknown: nothing proves it is green" % branch)
     require_green(ctx, sha, lambda path: forge_call(flavor, api, tok, "GET", path), (flavor, slug))
-    pulls = forge_call(flavor, api, tok, "GET", base + "/pulls?state=open&limit=50") or []
-    pr = next((p for p in pulls if (p.get("head") or {}).get("ref") == branch
-               and (((p.get("head") or {}).get("repo") or {}).get("full_name") or slug).lower() == slug.lower()
-               and (p.get("base") or {}).get("ref") == WORK_BRANCH), None)
     try:
         forge_call(flavor, api, tok, "GET", "%s/branches/%s" % (base, WORK_BRANCH))
     except BackendError as e:
         if "HTTP 404" in str(e):
             return False, "%s has no %s branch (create it from develop): nothing merged" % (slug, WORK_BRANCH)
         raise
-    if pr is None:
-        try:
-            pr = forge_call(flavor, api, tok, "POST", base + "/pulls",
-                            {"title": branch, "head": branch, "base": WORK_BRANCH})
-        except BackendError as e:
-            if "not permitted to create or approve pull requests" in str(e):
-                raise BackendError("%s. The job token may not open pull requests on this repository: give the job a "
-                                   "GitHub App token in TK_FORGE_TOKEN (see APP_SETUP.md of tk), the owner's choice. "
-                                   "The branch stays unmerged; never merge by hand over a red check." % e)
-            raise
-    num = pr.get("number")
-    # unverified AI code never merges itself where strangers can download it; unknown visibility counts as public
-    if flavor == "github" and info.get("private") is not True:
-        return False, "PR #%s (%s -> %s) is open: public GitHub repository or unknown visibility, merge left to a human" % (
-            num, branch, WORK_BRANCH)
     if flavor == "github":
-        forge_call(flavor, api, tok, "PUT", "%s/pulls/%s/merge" % (base, num),
-                   dict({"merge_method": "merge"}, **({"sha": sha} if sha else {})))
-    else:
-        forge_call(flavor, api, tok, "POST", "%s/pulls/%s/merge" % (base, num),
-                   dict({"Do": "merge"}, **({"head_commit_id": sha} if sha else {})))
+        # fail closed when the API does not even state the visibility: it never hides it on github.com
+        if "private" not in info:
+            return False, "%s visibility is unknown: merge left to a human, nothing opened" % slug
+        try:
+            r = forge_call(flavor, api, tok, "POST", base + "/merges",
+                           {"base": WORK_BRANCH, "head": sha,
+                            "commit_message": "Merge %s into %s (Ticket: %s)" % (branch, WORK_BRANCH, tid)})
+        except BackendError as e:
+            if "HTTP 409" in str(e):
+                raise BackendError("%s and %s have diverged, no merge: %s (branch from the current %s)"
+                                   % (sha[:8], WORK_BRANCH, e, WORK_BRANCH))
+            if "HTTP 403" in str(e):
+                raise BackendError("%s. The job token may not update the %s branch on this repository: give the job a "
+                                   "GitHub App token in TK_FORGE_TOKEN (see APP_SETUP.md of tk), the owner's choice. "
+                                   "The branch stays unmerged; never merge by hand over a red check." % (e, WORK_BRANCH))
+            raise
+        delete_merged_branch(flavor, api, tok, base, branch)
+        if not r:  # HTTP 204 without a body: the work branch already contains the tested sha
+            return True, "%s is already contained in %s: nothing to merge" % (sha[:8], WORK_BRANCH)
+        return True, "merged %s into %s with commit %s (no pull request)" % (
+            branch, WORK_BRANCH, (r.get("sha") or "?")[:8])
+    pulls = forge_call(flavor, api, tok, "GET", base + "/pulls?state=open&limit=50") or []
+    pr = next((p for p in pulls if (p.get("head") or {}).get("ref") == branch
+               and (((p.get("head") or {}).get("repo") or {}).get("full_name") or slug).lower() == slug.lower()
+               and (p.get("base") or {}).get("ref") == WORK_BRANCH), None)
+    if pr is None:
+        pr = forge_call(flavor, api, tok, "POST", base + "/pulls",
+                        {"title": branch, "head": branch, "base": WORK_BRANCH})
+    num = pr.get("number")
+    forge_call(flavor, api, tok, "POST", "%s/pulls/%s/merge" % (base, num),
+               dict({"Do": "merge"}, **({"head_commit_id": sha} if sha else {})))
     return True, "merged PR #%s (%s -> %s)" % (num, branch, WORK_BRANCH)
-
 
 CI_OK, CI_FAILED, CI_NOVERDICT, CI_NORUN, CI_UNREADABLE = 0, 1, 2, 3, 4
 
@@ -1552,10 +1596,9 @@ def cmd_ci(ctx, ref, result, jobs=None, sha=""):
     ref = branch name or ticket id; result = start|success|failure|review|
     merge|merged: start -> in-progress, success -> review, failure -> todo,
     review (with --jobs "a=success,b=failure") -> review plus a note naming
-    each job that did not succeed, nothing when all succeeded; merge opens a
-    PR into the default branch, merges it and only then moves to done
-    (merged -> done directly, kept for older pipelines).
-    """
+        each job that did not succeed, nothing when all succeeded; merge merges the
+    branch into the work branch (GitHub: the merges API, no pull request) and
+    only then moves to done (merged -> done directly, kept for older pipelines).    """
     m = re.match(r"(tk-[0-9a-f]+|L\d+|\d+)(?:-|$)", ref.rsplit("/", 1)[-1])
     # an id written in the name (or given as such) wins; a descriptive name is read from the trailer
     tid = m.group(1) if m else trailer_ticket(ctx, ref, sha)
