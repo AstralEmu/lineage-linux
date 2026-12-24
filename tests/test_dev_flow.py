@@ -87,8 +87,9 @@ class ConcurrencyTest(unittest.TestCase):
     def test_two_literal_groups_collide(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
+            text = "concurrency:\n  group: ci-x\n"
             for name in ("a.yml", "b.yml"):
-                (base / name).write_text("concurrency:\n  group: ci-x\n", encoding="utf-8")
+                (base / name).write_text(text, encoding="utf-8")
             (base / "c.yml").write_text(
                 "concurrency:\n  group: ${{ github.workflow }}-ci-x\n",
                 encoding="utf-8",
