@@ -207,12 +207,13 @@ jobs:
   auto-merge:
     name: "auto-merge (merge into flow when green)"
     needs: [rules, lint, test, audit, e2e]
-    # Off unless the repository variable TK_AUTO_MERGE is "true". No pull request is
-    # opened any more: a pull request authored by github-actions[bot] leaves its
-    # pull_request runs waiting for an approval click (owner order 2026-12-24).
-    # pr_merge merges the tested sha with the merges API and deletes the branch.
+    # On by default (owner order: a green branch merges itself; TK_AUTO_MERGE=false is
+    # the off switch) and no pull request is opened any more: a pull request authored
+    # by github-actions[bot] leaves its pull_request runs waiting for an approval
+    # click (owner order 2026-12-24). pr_merge merges the tested sha with the merges
+    # API and deletes the branch.
     if: >-
-      vars.TK_AUTO_MERGE == 'true' && github.event_name == 'push' && (
+      vars.TK_AUTO_MERGE != 'false' && github.event_name == 'push' && (
       startsWith(github.ref_name, 'feature/') ||
       startsWith(github.ref_name, 'fix/') ||
       startsWith(github.ref_name, 'chore/') ||
@@ -228,6 +229,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Merge the tested sha into flow (no pull request)
         env:
           TK_REF: ${{ github.ref_name }}
