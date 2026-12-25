@@ -15,6 +15,7 @@ still selects sources one by one, for a contract without modules.
   integrate.py check-output <product-out> --tree TREE [--module NAME | --source NAME...]
   integrate.py flash        <zip> --serial SERIAL
 
+An asset module (declared with no sources: branding) installs what the options of the apply command give: the boot animation, the recovery pictures and the recovery colours, and nothing else; an option left out of a later apply takes its files back to the upstream state.
 apply is idempotent: a patch already applied is left alone, a file already written
 is rewritten with the same content. verify reads the tree and reports every
 difference, so a build is started only on a tree that matches this repository.
@@ -36,8 +37,10 @@ is unusable.
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import apps_module
@@ -65,6 +68,24 @@ FRAGMENT = (
 )
 EXTRA = Path("vendor/extra")
 BOARD = EXTRA / "BoardConfigExtra.mk"
+EMPTY_ASSETS = {
+    "bootanimation": None,
+    "recovery_images": None,
+    "recovery_colors": None,
+    "diagnostics": None,
+}
+# The colours of a recovery are constants of its C++ code (SetColor) and one
+# picture sits in one prebuilt_res module per density, so no overlay can
+# change either of them: an asset module rewrites the two in the synced tree,
+# from the options of the caller, and leaves the recovery at the revision the
+# tree gives it.
+RECOVERY = Path("bootable/recovery")
+RECOVERY_UI = RECOVERY / "recovery_ui/screen_ui.cpp"
+GR_COLOR = re.compile(r"gr_color\(([^()]*)\)")
+# The definition, not one of the SetColor(UIElement::X) calls that precede it.
+SET_COLOR = re.compile(r"::SetColor\(UIElement\s+\w+\)")
+CASE_LABEL = re.compile(r"case UIElement::([A-Za-z0-9_]+):")
+HEX_COLOR = re.compile(r"^([A-Z][A-Za-z0-9_]*)=(#?[0-9A-Fa-f]{6})$")
 CONF_NAME = "options.conf"
 OPTION_KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -457,6 +478,350 @@ def ensure(path, text):
     path.write_text(text, encoding="utf-8")
     return True
 
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return True
+
+
+def copy_same(target, source):
+    """Copy the file when the target differs from it, like ensure()."""
+    try:
+        if target.read_bytes() == source.read_bytes():
+            return False
+    except OSError:
+        pass
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, target)
+    return True
+
+
+def validate_bootanimation(path):
+    """A readable zip with a desc.txt, refused loudly otherwise."""
+    path = Path(path)
+    if not path.is_file():
+        raise IntegrationError(f"{path}: no boot animation file")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            if "desc.txt" not in archive.namelist():
+                raise zipfile.BadZipFile("no desc.txt")
+    except (OSError, zipfile.BadZipFile) as error:
+        raise IntegrationError(f"{path}: not a boot animation: {error}") from error
+
+
+def parse_colors(text):
+    """{element: (red, green, blue)} of NAME=RRGGBB pairs, refused loudly otherwise."""
+    colors = {}
+    for item in text.replace(",", " ").split():
+        match = HEX_COLOR.match(item)
+        if match is None:
+            raise IntegrationError(
+                f"recovery colors: {item!r} is not NAME=RRGGBB "
+                "(a UIElement case of the recovery switch and a six-digit colour)"
+            )
+        name, value = match.groups()
+        value = value.removeprefix("#")
+        colors[name] = tuple(int(value[i : i + 2], 16) for i in (0, 2, 4))
+    if not colors:
+        raise IntegrationError("recovery colors: no NAME=RRGGBB pair")
+    return colors
+
+
+def color_groups(text):
+    """The (labels, body) groups of the UIElement switch of the file text.
+
+    A group is the run of consecutive case UIElement::LABEL: lines and the
+    statements up to the break that ends it; several labels share one body and
+    the unlabelled default case belongs to no group. The colours are constants
+    of the recovery C++ code, so only this switch is read: from the line carrying
+    SetColor(UIElement definition on, to the next line holding a brace of its own.
+    """
+    lines = text.splitlines(keepends=True)
+    start = next(
+        (index for index, line in enumerate(lines) if SET_COLOR.search(line)),
+        None,
+    )
+    if start is None:
+        raise IntegrationError(
+            f"{RECOVERY_UI}: no SetColor(UIElement ...): the recovery moved, "
+            "update the module"
+        )
+    groups, labels, body = [], [], None
+    for index in range(start, len(lines)):
+        line = lines[index]
+        if line.startswith("}"):
+            break
+        label = CASE_LABEL.match(line.strip())
+        if label is not None:
+            labels.append(label.group(1))
+            continue
+        if labels:
+            if body is None:
+                body = []
+            body.append((index, line))
+            if line.strip() == "break;":
+                groups.append((labels, body))
+                labels, body = [], None
+    if labels:
+        raise IntegrationError(
+            f"{RECOVERY_UI}: the case {', '.join(labels)} has no break;"
+        )
+    return groups
+
+
+def rewrite_colors(text, colors):
+    """The text with the last gr_color of every requested case rewritten.
+
+    A requested label rewrites the colour outside the fastbootd branch of its
+    case: the last gr_color(...) of the case body (a fastbootd branch comes
+    first, and the plain cases carry a single colour). The alpha of the
+    original tuple is kept when it is a plain number, 255 otherwise.
+    """
+    groups = color_groups(text)
+    every = sorted({label for labels, _ in groups for label in labels})
+    missing = [name for name in colors if name not in every]
+    if missing:
+        raise IntegrationError(
+            f"{RECOVERY_UI}: no case for {', '.join(missing)}"
+            f" (cases: {', '.join(every)})"
+        )
+    lines = text.splitlines(keepends=True)
+    for labels, body in groups:
+        wanted = next((colors[label] for label in labels if label in colors), None)
+        if wanted is None:
+            continue
+        index = next((at for at, line in reversed(body) if GR_COLOR.search(line)), None)
+        if index is None:
+            raise IntegrationError(
+                f"{RECOVERY_UI}: no gr_color( in the case {', '.join(labels)}: "
+                "the recovery moved, update the module"
+            )
+        line = lines[index]
+        match = GR_COLOR.search(line)
+        args = [argument.strip() for argument in match.group(1).split(",")]
+        alpha = args[-1] if args[-1].isdigit() else "255"
+        inside = f"0x{wanted[0]:02x}, 0x{wanted[1]:02x}, 0x{wanted[2]:02x}, {alpha}"
+        lines[index] = (
+            line[: match.start()] + f"gr_color({inside})" + line[match.end() :]
+        )
+    return "".join(lines)
+
+
+def case_color(text, label):
+    """The (red, green, blue) of the last gr_color of the named case, or None.
+
+    None says the case holds no plain colour (an expression, like the dimmed
+    tuples of an untouched recovery): verify reports the case as unread, and an
+    unknown label refuses loudly.
+    """
+    body = next((body for labels, body in color_groups(text) if label in labels), None)
+    if body is None:
+        raise IntegrationError(
+            f"{RECOVERY_UI}: no case for {label}: the recovery moved, update the module"
+        )
+    for _, line in reversed(body):
+        match = GR_COLOR.search(line)
+        if match is None:
+            continue
+        args = [argument.strip() for argument in match.group(1).split(",")]
+        try:
+            return tuple(int(argument, 0) for argument in args[:3])
+        except ValueError:
+            return None
+    raise IntegrationError(f"{RECOVERY_UI}: no gr_color( in the case {label}")
+
+
+def reset_recovery(tree):
+    """The upstream files of the recovery the module owns, back before any write."""
+    recovery = tree / RECOVERY
+    known = [
+        path for path in ("recovery_ui/screen_ui.cpp",) if (recovery / path).exists()
+    ]
+    if any(recovery.glob("res-*")):
+        known.append("res-*")
+    if not known:
+        return
+    code, _, err = patchset.git("checkout", "-q", "--", *known, cwd=str(recovery))
+    if code != 0:
+        raise IntegrationError(
+            f"git checkout in {recovery}: {err.strip() or 'unknown'}"
+        )
+
+
+def pictures_of(images):
+    """The caller res-<density>/<picture>.png files, refused when the directory has none."""
+    art = Path(images)
+    if not art.is_dir():
+        raise IntegrationError(f"{art}: no recovery picture directory")
+    ours = sorted(art.glob("res-*/*.png"))
+    if not ours:
+        raise IntegrationError(f"{art}: no recovery picture")
+    return ours
+
+
+def asset_install(tree, selection, options):
+    """What the given options of an asset module make of the tree, nothing else.
+
+    A given option is installed: the boot animation is copied and carried by
+    the board block (TARGET_BOOTANIMATION), the pictures replace the upstream
+    ones, the colours are rewritten. An option left out takes that part back
+    off: the upstream file is restored, the board line goes, so re-running
+    apply after dropping an option leaves the tree consistent with the options.
+    """
+    tree = Path(tree)
+    module = selection.module
+    lines = []
+    if options.get("diagnostics") is not None:
+        diagnostics_install(tree, module, diagnostics_sets(options["diagnostics"]))
+    else:
+        diagnostics_restore(tree, module)
+    target = tree / EXTRA / module / "bootanimation.zip"
+    if options["bootanimation"]:
+        validate_bootanimation(options["bootanimation"])
+        lines.append(f"TARGET_BOOTANIMATION := {EXTRA / module / 'bootanimation.zip'}")
+        copy_same(target, options["bootanimation"])
+    elif target.exists():
+        target.unlink()
+    ensure(
+        tree / BOARD,
+        board_text(
+            (tree / BOARD).read_text(encoding="utf-8")
+            if (tree / BOARD).exists()
+            else "",
+            lines,
+            module,
+        ),
+    )
+    if not (tree / RECOVERY / ".git").exists():
+        if options["recovery_images"] is not None or options["recovery_colors"]:
+            raise IntegrationError(
+                f"{tree / RECOVERY}: is missing from the tree: the sync did not complete"
+            )
+        return [], []
+    reset_recovery(tree)
+    if options["recovery_colors"]:
+        path = tree / RECOVERY_UI
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            raise IntegrationError(f"{RECOVERY_UI}: {error}") from error
+        rewritten = rewrite_colors(text, options["recovery_colors"])
+        if rewritten != text:
+            path.write_text(rewritten, encoding="utf-8")
+    if options["recovery_images"] is not None:
+        for picture in pictures_of(options["recovery_images"]):
+            target = tree / RECOVERY / picture.parent.name / "images" / picture.name
+            if not target.is_file():
+                raise IntegrationError(f"the recovery no longer has {target}")
+            copy_same(target, picture)
+    return [], []
+
+
+def leftovers(tree, pathspec, what):
+    """The changes the recovery carries on the paths of the module, nothing given."""
+    code, out, _ = patchset.git(
+        "status",
+        "--porcelain",
+        "--",
+        pathspec,
+        cwd=str(tree / RECOVERY),
+    )
+    if code != 0:
+        return [f"{tree / RECOVERY}: cannot read the tree status"]
+    return [
+        f"{tree / RECOVERY}: carries a {what} change with none given: {line}"
+        for line in out.splitlines()
+        if line.strip()
+    ]
+
+
+def asset_verify(tree, selection, options):
+    """Every difference between the tree and the given options, in reading order."""
+    tree = Path(tree)
+    module = selection.module
+    paths = paths_of(module)
+    problems = []
+    try:
+        board = (tree / BOARD).read_text(encoding="utf-8")
+    except OSError:
+        board = ""
+        problems.append(f"{BOARD}: missing")
+    line = f"TARGET_BOOTANIMATION := {EXTRA / module / 'bootanimation.zip'}"
+    target = tree / EXTRA / module / "bootanimation.zip"
+    if paths["begin"] not in board:
+        problems.append(f"{BOARD}: this repository's block is missing")
+    if options["bootanimation"]:
+        if line not in board:
+            problems.append(f"{BOARD}: does not set {line}")
+        try:
+            want = options["bootanimation"].read_bytes()
+            if target.read_bytes() != want:
+                problems.append(f"{target}: does not carry the given boot animation")
+        except OSError as error:
+            problems.append(f"{target}: {error}")
+    else:
+        if paths["begin"] in board and line in board:
+            problems.append(f"{BOARD}: still sets {line} with no boot animation given")
+        if target.exists():
+            problems.append(
+                f"{target}: is still in the tree with no boot animation given"
+            )
+    if options.get("diagnostics") is not None:
+        problems += diagnostics_verify(
+            tree, module, diagnostics_sets(options["diagnostics"])
+        )
+    else:
+        state = diagnostics_state(tree, module)
+        if state.is_file():
+            problems.append(
+                f"{state.relative_to(tree)}: diagnostics patches of a previous run"
+                " are still recorded: re-run apply without the option to take them off"
+            )
+    if not (tree / RECOVERY / ".git").exists():
+        if options["recovery_colors"] or options["recovery_images"] is not None:
+            problems.append(f"{tree / RECOVERY}: is missing from the tree")
+        return problems
+    if options["recovery_colors"]:
+        path = tree / RECOVERY_UI
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
+            problems.append(str(error))
+            text = None
+        if text is not None:
+            for name, wanted in options["recovery_colors"].items():
+                try:
+                    current = case_color(text, name)
+                except IntegrationError as error:
+                    problems.append(str(error))
+                    continue
+                if current is None:
+                    problems.append(
+                        f"{RECOVERY_UI}: {name} holds no plain colour "
+                        "(the recovery moved, update the module)"
+                    )
+                elif current != wanted:
+                    problems.append(
+                        f"{RECOVERY_UI}: {name} is {current}, not the colour given"
+                    )
+    else:
+        problems += leftovers(tree, "recovery_ui/screen_ui.cpp", "colour")
+    if options["recovery_images"] is not None:
+        ours = []
+        try:
+            ours = pictures_of(options["recovery_images"])
+        except IntegrationError as error:
+            problems.append(str(error))
+        for picture in ours:
+            to = tree / RECOVERY / picture.parent.name / "images" / picture.name
+            try:
+                if to.read_bytes() != picture.read_bytes():
+                    problems.append(f"{to}: does not carry the given picture")
+            except OSError as error:
+                problems.append(f"{to}: {error}")
+    else:
+        problems += leftovers(tree, "res-*", "picture")
+    return problems
+
 
 def patch_files(patch):
     """The files a patch changes, read from its own headers."""
@@ -650,6 +1015,145 @@ def target_abi(tree, option):
     return found.pop() if len(found) == 1 else ""
 
 
+def asset_wired(module):
+    """True when the module's own overlay copy, options or generator make its files."""
+    return bool(module) and bool(
+        module.get("overlay") or module.get("options") or module.get("generator")
+    )
+
+
+def is_asset_module(module):
+    """True for a module with nothing of its own: the caller's asset options
+    (boot animation, recovery pictures, recovery colours) make its files."""
+    return bool(module) and module["sources"] == [] and not asset_wired(module)
+
+
+def asset_arguments(args, selection):
+    """{name: Path or dict or None} of the caller's asset options, refused on a
+    module whose files its own wiring or sources make."""
+    assets = {
+        "bootanimation": Path(args.bootanimation) if args.bootanimation else None,
+        "recovery_images": (
+            Path(args.recovery_images) if args.recovery_images else None
+        ),
+        "recovery_colors": (
+            parse_colors(args.recovery_colors) if args.recovery_colors else None
+        ),
+        "diagnostics": Path(args.diagnostics) if args.diagnostics else None,
+    }
+    if any(value is not None for value in assets.values()) and not is_asset_module(
+        selection.declared
+    ):
+        raise IntegrationError(
+            f"module {selection.module} takes no caller asset options"
+        )
+    return assets
+
+
+def diagnostics_sets(diagnostics):
+    """[(repository path, [patch files])] of the caller's diagnostics option:
+    the .patch files of the directory are placed one subdirectory per
+    tree-relative repository path, at any depth the repository path needs."""
+    root = Path(diagnostics)
+    if not root.is_dir():
+        raise IntegrationError(f"{root}: no diagnostics patch directory")
+    sets = {}
+    for patch in sorted(root.rglob("*.patch")):
+        repository = patch.parent.relative_to(root).as_posix()
+        if repository == ".":
+            raise IntegrationError(
+                f"{patch}: a .patch file sits at the top of the diagnostics "
+                "directory: one subdirectory per tree-relative repository path"
+            )
+        sets.setdefault(repository, []).append(patch)
+    if not sets:
+        raise IntegrationError(f"{root}: no .patch file in the diagnostics directory")
+    return sorted(sets.items())
+
+
+def diagnostics_state(tree, module):
+    """The state file recording the diagnostics patches the tree still carries."""
+    return tree / EXTRA / module / "diagnostics.state"
+
+
+def diagnostics_restore(tree, module):
+    """The diagnostics patches of a previous apply taken back off: their files
+    checked out again, the state file gone."""
+    state = diagnostics_state(tree, module)
+    if not state.is_file():
+        return
+    for line in state.read_text(encoding="utf-8").splitlines():
+        repository, _, name = line.partition("\t")
+        if not name:
+            continue
+        dest = tree / repository
+        if (dest / ".git").is_dir():
+            patchset.git_ok("checkout", "--", name, cwd=str(dest))
+    state.unlink()
+
+
+def diagnostics_install(tree, module, sets):
+    """The caller's diagnostics patches applied to the repositories they name,
+    and recorded. A patch that no longer applies stops the apply."""
+    diagnostics_restore(tree, module)
+    record, seen = [], set()
+    for repository, patches in sets:
+        dest = tree / repository
+        if not (dest / ".git").is_dir():
+            raise IntegrationError(
+                f"{dest}: the diagnostics repository {repository} is missing from "
+                "the tree: the sync did not complete"
+            )
+        for patch in patches:
+            code, _, err = patchset.git("apply", str(patch), cwd=str(dest))
+            if code != 0:
+                raise IntegrationError(
+                    f"{repository}: {patch.name} no longer applies: update the "
+                    f"caller's diagnostics patches ({err.strip()})"
+                )
+            for name in sorted(patch_files(patch)):
+                if (repository, name) in seen:
+                    continue
+                seen.add((repository, name))
+                record.append(f"{repository}\t{name}")
+    state = diagnostics_state(tree, module)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(
+        ("\n".join(sorted(record)) + "\n") if record else "", encoding="utf-8"
+    )
+
+
+def diagnostics_verify(tree, module, sets):
+    """Every difference between the tree and the caller's diagnostics patches."""
+    problems = []
+    for repository, patches in sets:
+        dest = tree / repository
+        if not (dest / ".git").is_dir():
+            problems.append(
+                f"{dest}: the diagnostics repository {repository} is missing from the tree"
+            )
+            continue
+        files = set()
+        for patch in patches:
+            files.update(patch_files(patch))
+        _, out, _ = patchset.git(
+            "status", "--porcelain", "--", *sorted(files), cwd=str(dest)
+        )
+        changed = {line[3:] for line in out.splitlines() if line.strip()}
+        for name in sorted(files - changed):
+            problems.append(
+                f"{repository}: {name} carries no diagnostics patch: re-run apply"
+            )
+        _, out, _ = patchset.git("diff", "--name-only", cwd=str(dest))
+        for name in out.splitlines():
+            if name and name not in files:
+                problems.append(
+                    f"{repository}: {name} carries a change the diagnostics patches"
+                    " do not make"
+                )
+    return problems
+
+
 def install(tree, contract, selection, device=None):
     tree = Path(tree)
     names = selection.names
@@ -657,6 +1161,10 @@ def install(tree, contract, selection, device=None):
         raise IntegrationError(f"{tree}: not a synced tree (no .repo)")
     packages = []
     found = None
+    if not names and not asset_wired(selection.declared):
+        return asset_install(
+            tree, selection, getattr(selection, "assets", None) or EMPTY_ASSETS
+        )
     paths = paths_of(selection.module)
     if names:
         found = source_modules(tree, contract, names)
@@ -739,10 +1247,14 @@ def install(tree, contract, selection, device=None):
     return packages, wired
 
 
-def verify(tree, contract, selection, device=None):
+def verify(tree, contract, selection, device=None, options=None):
     """Every difference between the tree and what apply writes, in reading order."""
     tree = Path(tree)
     names = selection.names
+    if not names and not asset_wired(selection.declared):
+        return asset_verify(
+            tree, selection, getattr(selection, "assets", None) or EMPTY_ASSETS
+        )
     paths = paths_of(selection.module)
     module = selection.declared
     problems = []
@@ -1019,6 +1531,10 @@ def main(argv=None):
             help="device codename (default: the DEVICE env, "
             "else the one device/*/*/AndroidProducts.mk of the tree)",
         )
+        sub.add_argument("--bootanimation", default="")
+        sub.add_argument("--recovery-images", default="", dest="recovery_images")
+        sub.add_argument("--recovery-colors", default="", dest="recovery_colors")
+        sub.add_argument("--diagnostics", default="")
     out = commands.add_parser("check-output", parents=[common])
     out.add_argument("product_out")
     out.add_argument("--tree", required=True)
@@ -1056,10 +1572,17 @@ def main(argv=None):
         selection.apps = getattr(args, "apps", "")
         if selection.apps and not generator(selection):
             raise IntegrationError(f"module {selection.module} takes no apps")
+        if args.command in ("apply", "verify"):
+            selection.assets = asset_arguments(args, selection)
         if args.command == "apply":
             device = args.device or os.environ.get("DEVICE")
             packages, wired = install(args.tree, contract, selection, device or None)
-            print(f"apply: {args.tree}: {', '.join(packages) or 'no source'}")
+            tail = ", ".join(packages) or (
+                f"{selection.module} (assets)"
+                if is_asset_module(selection.declared)
+                else "no source"
+            )
+            print(f"apply: {args.tree}: {tail}")
             for relative in wired:
                 print(f"apply: product inherit added to {relative}")
             return 0

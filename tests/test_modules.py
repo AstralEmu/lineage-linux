@@ -235,6 +235,10 @@ class DeclarationTest(FakeRepo):
             (lambda c: c["modules"][0]["sources"].append("App"), "listed twice"),
             (lambda c: c["modules"][0]["sources"].append("Nope"), "unknown source"),
             (
+                lambda c: c["modules"][0].__setitem__("sources", "App"),
+                "sources must be a list of source names",
+            ),
+            (
                 lambda c: c["modules"][0].__setitem__("sources", []),
                 "without sources declares no patches",
             ),
@@ -243,6 +247,10 @@ class DeclarationTest(FakeRepo):
                 "patches must be",
             ),
             (lambda c: c["modules"][0].__setitem__("patches", "../x"), "relative path"),
+            (
+                lambda c: c["modules"][1].pop("patches"),
+                "must declare exactly",
+            ),
             (
                 lambda c: c["modules"][0].__setitem__("files", "x"),
                 "files must be a list",
@@ -648,6 +656,11 @@ class RealLinuxModuleTest(unittest.TestCase):
         shutil.copytree(ROOT / "modules", self.stack / "modules")
         shutil.rmtree(self.stack / "modules/linux/patches")
         (self.stack / "modules/linux/patches").mkdir()
+        shutil.copytree(
+            ROOT / "modules/branding",
+            self.stack / "modules/branding",
+            dirs_exist_ok=True,
+        )
         self.tree = self.tmp / "tree"
         (self.tree / ".repo").mkdir(parents=True)
         device = self.tree / "device/vendor/board"
@@ -801,7 +814,7 @@ class RealLinuxModuleTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn(
             "no module named nope in the contract "
-            "(declared: apps, defaults, dock, filesystems, linux, pixel-shift)",
+            "(declared: apps, branding, defaults, dock, filesystems, linux, pixel-shift)",
             err,
         )
 
@@ -809,7 +822,15 @@ class RealLinuxModuleTest(unittest.TestCase):
         declared = modules.load(ROOT / "contract/interfaces.json")
         self.assertEqual(
             sorted(declared),
-            ["apps", "defaults", "dock", "filesystems", "linux", "pixel-shift"],
+            [
+                "apps",
+                "branding",
+                "defaults",
+                "dock",
+                "filesystems",
+                "linux",
+                "pixel-shift",
+            ],
         )
         self.assertEqual(
             declared["linux"]["sources"],

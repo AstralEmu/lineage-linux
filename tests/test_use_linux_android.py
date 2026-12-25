@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -524,6 +525,168 @@ class MainTest(Fixture):
         self.assertEqual(exited.exception.code, 0)
 
 
+class AssetModuleTest(Fixture):
+    """The asset module of the contract: no manifest, no sync, the options go through."""
+
+    def setUp(self):
+        super().setUp()
+        contract_file = self.stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        contract["modules"] = [
+            {
+                "name": "branding",
+                "description": "the caller's own branding",
+                "sources": [],
+                "files": ["modules/branding/README.md"],
+            }
+        ]
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+        (self.stack / "modules/branding").mkdir(parents=True)
+        (self.stack / "modules/branding/README.md").write_text(
+            "# branding\n", encoding="utf-8"
+        )
+        self.recovery = self.tree / "bootable/recovery"
+        (self.recovery / "recovery_ui").mkdir(parents=True)
+        (self.recovery / "recovery_ui/screen_ui.cpp").write_text(
+            "void ScreenRecoveryUI::SetColor(UIElement e) const {\n}\n",
+            encoding="utf-8",
+        )
+        git("init", "-q", ".", cwd=self.recovery)
+        git("add", "-A", cwd=self.recovery)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+            cwd=self.recovery,
+        )
+
+    def run_asset(self, **kwargs):
+        out = io.StringIO()
+        options = {
+            "engine": "host",
+            "sync": False,
+            "module": "branding",
+            "out": out.write,
+        }
+        options.update(kwargs)
+        use_linux_android.run(self.tree, self.stack, **options)
+        return out.getvalue()
+
+    def test_an_asset_module_runs_without_a_manifest_or_a_sync(self):
+        out = self.run_asset()
+        self.assertEqual(
+            sorted(p.name for p in (self.tree / ".repo/local_manifests").iterdir()),
+            ["branding.xml", "caller.xml"],
+        )
+        self.assertIn("use_linux_android: ", out)
+        self.assertIn(": branding", out)
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("branding", board)
+        self.assertNotIn("TARGET_BOOTANIMATION", board)
+
+    def test_the_options_reach_the_tree(self):
+        anim = self.tmp / "bootanimation.zip"
+        with zipfile.ZipFile(anim, "w") as archive:
+            archive.writestr("desc.txt", "10 10 1\np 0 0 p0\n")
+        self.run_asset(bootanimation=str(anim))
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "TARGET_BOOTANIMATION := vendor/extra/branding/bootanimation.zip",
+            board,
+        )
+        self.assertEqual(
+            (self.tree / "vendor/extra/branding/bootanimation.zip").read_bytes(),
+            anim.read_bytes(),
+        )
+
+    def test_a_container_sees_the_assets_of_the_caller(self):
+        anim = self.tmp / "outside" / "bootanimation.zip"
+        art = self.tmp / "outside" / "art"
+        art.mkdir(parents=True)
+        anim.write_bytes(b"zip")
+        calls = []
+        with mock.patch.object(
+            use_linux_android.subprocess,
+            "run",
+            lambda argv, **_: calls.append(argv) or mock.Mock(returncode=0),
+        ):
+            self.run_asset(
+                engine="podman",
+                bootanimation=os.path.relpath(anim),
+                recovery_images=str(art),
+            )
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
+        self.assertEqual(len(calls), 4)
+        for argv in tools:
+            self.assertIn(f"{anim.resolve()}:/assets/0:ro", argv)
+            self.assertIn(f"{art.resolve()}:/assets/1:ro", argv)
+            self.assertEqual(argv[argv.index("--bootanimation") + 1], "/assets/0")
+            self.assertEqual(argv[argv.index("--recovery-images") + 1], "/assets/1")
+
+    def test_a_missing_asset_is_refused_before_the_engine_runs(self):
+        for name in ("bootanimation", "recovery_images"):
+            with self.assertRaises(use_linux_android.StackError) as raised:
+                self.run_asset(**{name: str(self.tmp / "absent")})
+            self.assertIn("no such file or directory", str(raised.exception))
+
+    def test_the_picture_and_colour_options_reach_the_tools(self):
+        art = self.tmp / "art"
+        art.mkdir()
+        calls = []
+        with mock.patch.object(
+            use_linux_android.subprocess,
+            "run",
+            lambda argv, **_: calls.append(argv) or mock.Mock(returncode=0),
+        ):
+            self.run_asset(recovery_images=str(art), recovery_colors="HEADER=#111111")
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
+        for argv in tools:
+            self.assertEqual(argv[argv.index("--recovery-images") + 1], str(art))
+            self.assertEqual(
+                argv[argv.index("--recovery-colors") + 1], "HEADER=#111111"
+            )
+
+    def test_the_diagnostics_directory_reaches_the_tools(self):
+        root = self.tmp / "diag"
+        (root / "packages/apps/SetupWizard").mkdir(parents=True)
+        calls = []
+        with mock.patch.object(
+            use_linux_android.subprocess,
+            "run",
+            lambda argv, **_: calls.append(argv) or mock.Mock(returncode=0),
+        ):
+            self.run_asset(diagnostics=str(root))
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
+        self.assertTrue(tools, calls)
+        for argv in tools:
+            self.assertEqual(argv[argv.index("--diagnostics") + 1], str(root))
+
+    def test_the_sources_of_an_asset_module_are_refused(self):
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            self.run_asset(sources="App")
+        self.assertIn("has no sources", str(raised.exception))
+
+
 class ModulesPlanTest(unittest.TestCase):
     """The --modules plan: every declared module, or the named ones (L31)."""
 
@@ -661,6 +824,35 @@ class ModulesRunTest(Fixture):
         options.update(kwargs)
         use_linux_android.run(self.tree, self.stack, "", **options)
         return out.getvalue()
+
+    def test_the_assets_apply_to_a_single_module_only(self):
+        """The caller's asset options cannot mix into several modules."""
+        stack = self.stack
+        (stack / "modules/also/patches/App").mkdir(parents=True)
+        shutil.copy(
+            stack / "modules/both/patches/App/0001-app-readme.patch",
+            stack / "modules/also/patches/App/0001-app-readme.patch",
+        )
+        shutil.copy(stack / "modules/both/README.md", stack / "modules/also/README.md")
+        shutil.copy(
+            stack / "modules/both/manifest.xml", stack / "modules/also/manifest.xml"
+        )
+        contract_file = stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        also = dict(contract["modules"][0])
+        also["name"] = "also"
+        also["files"] = [
+            relative.replace("modules/both", "modules/also")
+            for relative in also["files"]
+        ]
+        also["patches"] = also["patches"].replace("modules/both", "modules/also")
+        contract["modules"].append(also)
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+        anim = self.tmp / "bootanimation.zip"
+        anim.write_bytes(b"zip")
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            self.run_tool(modules_text="both also", bootanimation=str(anim))
+        self.assertIn("the caller's assets apply to one module", str(raised.exception))
 
     def test_modules_run_writes_the_module_manifest_and_the_patch(self):
         out = self.run_tool(modules_text="both")

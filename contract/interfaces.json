@@ -47,6 +47,14 @@
       ]
     },
     {
+      "name": "branding",
+      "description": "Branding and recovery template: an optional boot animation, optional recovery pictures and recovery colours, all given by the caller; the tree keeps its own recovery revision",
+      "sources": [],
+      "files": [
+        "modules/branding/README.md"
+      ]
+    },
+    {
       "name": "filesystems",
       "description": "Removable-volume filesystems: the btrfs and NTFS3 kernel fragment and the vold mounts with the ntfs3 sepolicy type",
       "sources": [
@@ -167,8 +175,7 @@
         "modules/pixel-shift/overlay/res/values/config.xml",
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftPath.java",
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftSchedule.java",
-        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"
-      ]
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"      ]
     }
   ],
   "interfaces": [
