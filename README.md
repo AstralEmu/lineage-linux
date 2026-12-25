@@ -79,6 +79,10 @@ product/board/sepolicy wiring, and verifies the tree. Inputs:
 | `local_path` | | Existing checkout of this repository on the runner instead of the action's own checkout |
 | `repository` | the action's repository | Another fork of this repository |
 | `ref` | the action's ref | Another branch, tag or commit of this repository |
+| `bootanimation` |  | Optional file of a boot animation (a zip with a `desc.txt`) to install as `TARGET_BOOTANIMATION`; empty adds none |
+| `recovery-images` |  | Optional directory of recovery pictures (`res-<density>/<picture>.png`) replacing the upstream ones; empty keeps the upstream pictures |
+| `recovery-colors` |  | Optional colours of the recovery UI, `NAME=RRGGBB` pairs (NAME is a `UIElement` case of `SetColor`); empty keeps the upstream colours |
+| `diagnostics` |  | Optional directory of the caller's diagnostics patches, one subdirectory per tree-relative repository path each holding `.patch` files; a patch that no longer applies stops the apply; empty patches nothing |
 
 ### Full job (reusable workflow)
 
@@ -102,7 +106,9 @@ jobs:
 Inputs: `device` (required), `branch`, `variant`, `modules`, `sources`, `manifest_url`,
 `tree` (path of the tree, default `lineage`), `build` (default `false`),
 `runs_on` (JSON list of runner labels, default `["self-hosted","linux","x64"]`),
-`stack_repository` and `stack_ref` (where this repository is taken from).
+`stack_repository` and `stack_ref` (where this repository is taken from). The optional
+`bootanimation`, `recovery-images` and `recovery-colors` brand the boot animation and
+the recovery of the tree (the asset modules, such as `branding`); the `diagnostics` input takes a directory of the caller's patches, one subdirectory per tree-relative repository path each holding `.patch` files
 
 ### From the command line
 
@@ -150,7 +156,7 @@ Adding a module for a maintainer:
    --module <name>`), `patches/<source>/` for the sources it patches,
    `overlay/`, `tests/` and a `README.md`.
 2. Declare it in the `modules` list of `contract/interfaces.json` with its
-   name, description, sources, `modules/<name>/patches` directory and files.
+   name, description, sources, `modules/<name>/patches` directory and files (an asset module declares an empty `sources` and carries no `patches`)
 3. Run `python3 tools/module_registry.py check` and the module tests.
 
 A module without sources (nothing pinned, no patch set) declares `sources:
@@ -179,6 +185,25 @@ fragment, board block and kernel fragment are written.
 
 With `modules` left out, every declared module is installed.
 
+An asset module (empty `sources`) pins no project and carries no patch set:
+`branding` installs only what the caller gives it - the optional boot
+animation, the optional recovery pictures and the recovery colour codes:
+
+```yaml
+      - name: Add the branding
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: branding
+          tree: ${{ github.workspace }}/lineage
+          bootanimation: ${{ github.workspace }}/branding/bootanimation.zip
+          recovery-images: ${{ github.workspace }}/branding/recovery
+          recovery-colors: HEADER=#f2d974, MENU_BG=#141c45
+```
+
+Whatever is left out (or dropped from a later call) leaves the upstream files
+of the tree in place. `modules/branding/README.md` holds the formats and the
+list of the colour cases.
+
 ## Repository layout
 
 - `contract/interfaces.json`: the pinned sources, the declared modules and the
@@ -189,7 +214,9 @@ With `modules` left out, every declared module is installed.
   over standard Android settings keys, values chosen by the caller,
   `modules/pixel-shift/` shifts the content of OLED panels against burn-in, and
   `modules/dock/` is the tile choosing desktop windowing or the plain console
-  over a docked device.
+  over a docked device, and [`modules/branding/`](modules/branding/README.md) is
+  the branding template: the caller gives a boot animation, recovery pictures
+  and recovery colours, and nothing of them is baked in.
 - `apk-repo/`: the signed rolling apk repository, built by
   `.github/workflows/apk-repo.yml` and published on GitHub Pages as the
   package source the container image is meant to add: `fex-emu` (the FEX
