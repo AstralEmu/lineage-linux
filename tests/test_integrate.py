@@ -541,6 +541,21 @@ class ApplyTest(Fixture):
         self.assertEqual(caught.exception.code, 0, err.getvalue())
         self.assertIn("matches this repository", out.getvalue())
 
+    def test_an_asset_option_on_a_source_module_is_refused(self):
+        """Only asset modules accept the caller's asset options."""
+        code, _, err = self.call(
+            "apply",
+            str(self.tree),
+            "--source",
+            "App",
+            "--source",
+            "Daemon",
+            "--bootanimation",
+            "not-a-file",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("takes no caller asset options", err)
+
 
 class VerifyTest(Fixture):
     def setUp(self):
@@ -1635,3 +1650,115 @@ class DiagnosticPatchesTest(AssetModuleTest):
         code, _, err = self.diagnose(str(root))
         self.assertEqual(code, 2)
         self.assertIn("one subdirectory per tree-relative repository path", err)
+
+    def test_a_missing_diagnostics_directory_is_refused(self):
+        root = self.tmp / "absent"
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 2)
+        self.assertIn("no diagnostics patch directory", err)
+
+    def test_a_diagnostics_directory_without_patches_is_refused(self):
+        root = self.tmp / "empty"
+        root.mkdir()
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 2)
+        self.assertIn("no .patch file in the diagnostics directory", err)
+
+    def test_a_nameless_state_line_is_skipped_on_restore(self):
+        root = self.build_diag()
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        state = self.tree / "vendor/extra/branding/diagnostics.state"
+        state.write_text(
+            "nameless\n" + state.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        wizard = self.tree / "packages/apps/SetupWizard/app/script.xml"
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(wizard.read_text(encoding="utf-8"), "step\n")
+        self.assertFalse(state.exists())
+
+    def test_a_state_entry_without_its_repository_is_skipped_on_restore(self):
+        root = self.build_diag()
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        state = self.tree / "vendor/extra/branding/diagnostics.state"
+        state.write_text(
+            "vendor/nothing\tgone.txt\n" + state.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        self.assertFalse(state.exists())
+
+    def test_two_diagnostics_patches_on_one_file_are_recorded_once(self):
+        root = self.build_diag()
+        (root / "packages/apps/SetupWizard/second-step.patch").write_text(
+            "--- a/app/script.xml\n+++ b/app/script.xml\n@@ -1 +1 @@\n-gone\n+gone2\n",
+            encoding="utf-8",
+        )
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        wizard = self.tree / "packages/apps/SetupWizard/app/script.xml"
+        self.assertEqual(wizard.read_text(encoding="utf-8"), "gone2\n")
+        state = self.tree / "vendor/extra/branding/diagnostics.state"
+        self.assertEqual(
+            state.read_text(encoding="utf-8").count(
+                "packages/apps/SetupWizard\tapp/script.xml"
+            ),
+            1,
+        )
+
+    def test_a_diagnostics_repository_outside_the_tree_stops_the_apply(self):
+        root = self.build_diag()
+        other = root / "vendor/missing"
+        other.mkdir()
+        (other / "empty.patch").write_text("--- a/none\n+++ b/none\n", encoding="utf-8")
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 2)
+        self.assertIn("is missing from the tree", err)
+
+    def test_verify_reports_a_diagnostics_repository_outside_the_tree(self):
+        root = self.build_diag()
+        other = root / "vendor/missing"
+        other.mkdir()
+        (other / "empty.patch").write_text("--- a/none\n+++ b/none\n", encoding="utf-8")
+        code, _out, err = self.check("--diagnostics", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("is missing from the tree", err)
+
+    def test_verify_reports_a_file_without_its_diagnostics_patch(self):
+        root = self.build_diag()
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        git(
+            "checkout",
+            "--",
+            "app/script.xml",
+            cwd=self.tree / "packages/apps/SetupWizard",
+        )
+        code, _, err = self.check("--diagnostics", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("carries no diagnostics patch", err)
+
+    def test_verify_reports_a_change_no_diagnostics_patch_makes(self):
+        root = self.build_diag()
+        wizard = self.tree / "packages/apps/SetupWizard"
+        (wizard / "app/extra.txt").write_text("base\n", encoding="utf-8")
+        git("add", "-A", cwd=wizard)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "extra",
+            cwd=wizard,
+        )
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        (wizard / "app/extra.txt").write_text("noise\n", encoding="utf-8")
+        code, _, err = self.check("--diagnostics", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("carries a change the diagnostics patches", err)

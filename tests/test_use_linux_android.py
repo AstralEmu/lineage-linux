@@ -825,6 +825,35 @@ class ModulesRunTest(Fixture):
         use_linux_android.run(self.tree, self.stack, "", **options)
         return out.getvalue()
 
+    def test_the_assets_apply_to_a_single_module_only(self):
+        """The caller's asset options cannot mix into several modules."""
+        stack = self.stack
+        (stack / "modules/also/patches/App").mkdir(parents=True)
+        shutil.copy(
+            stack / "modules/both/patches/App/0001-app-readme.patch",
+            stack / "modules/also/patches/App/0001-app-readme.patch",
+        )
+        shutil.copy(stack / "modules/both/README.md", stack / "modules/also/README.md")
+        shutil.copy(
+            stack / "modules/both/manifest.xml", stack / "modules/also/manifest.xml"
+        )
+        contract_file = stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        also = dict(contract["modules"][0])
+        also["name"] = "also"
+        also["files"] = [
+            relative.replace("modules/both", "modules/also")
+            for relative in also["files"]
+        ]
+        also["patches"] = also["patches"].replace("modules/both", "modules/also")
+        contract["modules"].append(also)
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+        anim = self.tmp / "bootanimation.zip"
+        anim.write_bytes(b"zip")
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            self.run_tool(modules_text="both also", bootanimation=str(anim))
+        self.assertIn("the caller's assets apply to one module", str(raised.exception))
+
     def test_modules_run_writes_the_module_manifest_and_the_patch(self):
         out = self.run_tool(modules_text="both")
         manifest = self.tree / ".repo/local_manifests/both.xml"
