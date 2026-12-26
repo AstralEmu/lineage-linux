@@ -1253,10 +1253,13 @@ def install(tree, contract, selection, device=None):
                 tree / EXTRA / module["name"] / CONF_NAME, options_text(module, values)
             )
         if generator(selection):
+            abi = target_abi(tree, values["abi"]) or apps_module.recorded_abi(
+                tree / EXTRA / module["name"]
+            )
             packages = apps_module.apply(
                 tree / EXTRA / module["name"],
                 selection.apps,
-                target_abi(tree, values["abi"]),
+                abi,
             )
     return packages, wired
 

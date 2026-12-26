@@ -582,7 +582,7 @@ def _read_lock_file(dest):
     # (declaration, records) of an earlier apply; ([], []) when none exists.
     path = Path(dest) / LOCK
     if not path.is_file():
-        return {"sources": [], "apps": [], "shizuku": False}, []
+        return {"sources": [], "apps": [], "shizuku": False}, [], ""
     try:
         lock = json.loads(path.read_text(encoding="utf-8"))
         declaration = {
@@ -590,6 +590,9 @@ def _read_lock_file(dest):
             "apps": lock["apps"],
             "shizuku": lock["shizuku"],
         }
+        recorded = lock.get("abi", "")
+        if recorded and not isinstance(recorded, str):
+            raise TypeError("not an abi the lock records")
         records = lock["records"]
         if (
             not isinstance(declaration["sources"], list)
@@ -603,7 +606,7 @@ def _read_lock_file(dest):
                 raise ValueError("not this module's apps")
     except (ValueError, KeyError, TypeError) as error:
         raise AppsError(f"{path}: unreadable lock: {error}") from error
-    return declaration, records
+    return declaration, records, recorded and recorded or ""
 
 
 def read_lock(dest):
@@ -739,17 +742,34 @@ def sepolicy_restore(tree, dest=""):
     return f"nothing to restore ({state})"
 
 
+def recorded_abi(dest):
+    """The abi the latest apply resolved, recorded in the lock; "" when no
+    apply recorded one (the caller's own answer stands)."""
+    dest = Path(dest) / LOCK
+    if not dest.is_file():
+        return ""
+    try:
+        recorded = json.loads(dest.read_text(encoding="utf-8")).get("abi", "")
+    except ValueError:
+        return ""
+    return recorded if isinstance(recorded, str) else ""
+
+
 def apply(dest, text, abi, get=None):
     # Write the module directory from a store declaration (text), or from the
     # one the lock already holds when text is empty. Return the app names.
+    # The abi argument resolved (never auto: the caller passes the answer the
+    # build or the tree or this lock gave) is recorded in the lock, so an
+    # apply or verify beside the build reuses it without guessing again.
     dest = Path(dest)
-    old_declaration, old = _read_lock_file(dest)
+    old_declaration, old, recorded = _read_lock_file(dest)
     if text:
         declaration = parse(text)
     elif old:
         declaration = old_declaration
     else:
         raise AppsError("no declaration: pass --apps with the store JSON")
+    recorded = recorded_abi(dest) if not abi else abi
     if get is None:
         token = os.environ.get("GITHUB_TOKEN", "")
 
@@ -767,6 +787,7 @@ def apply(dest, text, abi, get=None):
     lock = (
         json.dumps(
             {
+                "abi": recorded,
                 "sources": declaration["sources"],
                 "apps": declaration["apps"],
                 "shizuku": declaration["shizuku"],
@@ -791,7 +812,7 @@ def apply(dest, text, abi, get=None):
 def verify(dest, text=""):
     # Every difference between the module directory and its lock (offline).
     dest = Path(dest)
-    declaration, records = _read_lock_file(dest)
+    declaration, records, _recorded = _read_lock_file(dest)
     if not records:
         return [f"{dest / LOCK}: missing: re-run apply"]
     problems = []
