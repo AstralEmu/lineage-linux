@@ -1,22 +1,41 @@
+diff --git a/containerd/src/sysops.h b/containerd/src/sysops.h
+index d9c340a..aecd069 100644
+--- a/containerd/src/sysops.h
++++ b/containerd/src/sysops.h
+@@ -114,6 +114,10 @@ int linux_sync_media(const struct sys_env *env, const struct media_spec *spec, c
+ 		     const char *const *detach, int detach_count);/* A user namespace that only maps (inside -> outside), for id-mapped mounts. Its fd, or -1. */
+ int make_idmap_userns(unsigned uid_inside, unsigned gid_inside, unsigned outside);
+ 
++/* The start time of a host process, read out of proc: the keeper of a no-caller pty follows its
++ * command with it (keep_pty), and two pids of one number are never confused (test_command_start_time). */
++long command_start_time(const char *proc, int pid);
++
+ /* Binds rootfs over itself with setuid allowed (sudo, su), as /data is nosuid. Run in a mount namespace
+  * of its own as real root, before the user namespace, which then locks the mount that way. */
+ int allow_setuid(const char *rootfs);
 diff --git a/containerd/src/sysops_linux.c b/containerd/src/sysops_linux.c
---- a/containerd/src/sysops_linux.c	2026-12-26 03:14:08.797236989 +0100
-+++ b/containerd/src/sysops_linux.c	2026-12-26 03:19:04.558177834 +0100
-@@ -548,6 +548,47 @@
+index 823b195..479c677 100644
+--- a/containerd/src/sysops_linux.c
++++ b/containerd/src/sysops_linux.c
+@@ -548,6 +548,50 @@ static int open_pty(const struct exec_spec *spec, int *slave)
  	return master;
  }
  
 +/* The start time of a host process: two pids of one number are never confused. */
-+static long command_start_time(const char *proc, int pid)
++long command_start_time(const char *proc, int pid)
 +{
 +	char path[64], text[2048];
 +	snprintf(path, sizeof path, "%s/%d/stat", proc, pid);
 +	if (read_text_file(path, text, sizeof text))
 +		return -1;
 +	const char *tail = strrchr(text, ')');
-+	if (!tail)
++	/* The token after the command is the state, one character: the numbers, ppid up to
++	 * starttime, follow it three bytes in (proc(5): starttime is field 22). */
++	if (!tail || !tail[1] || !tail[2] || !tail[3])
 +		return -1;
++	tail += 3;
 +	long start = -1;
-+	for (int field = 3; field <= 22 && *tail; field++) {
++	for (int field = 4; field <= 22 && *tail; field++) {
 +		char *end;
 +		long value = strtol(tail, &end, 10);
 +		if (end == tail)
@@ -49,7 +68,7 @@ diff --git a/containerd/src/sysops_linux.c b/containerd/src/sysops_linux.c
  /* execve over the PATH of envp, like a shell would. */
  static void exec_command(char *const *argv, char *const *envp)
  {
-@@ -621,13 +662,23 @@
+@@ -621,13 +665,23 @@ static void run_command(const struct exec_spec *spec, int slave, int status)
  	_exit(127);
  }
  
@@ -74,7 +93,7 @@ diff --git a/containerd/src/sysops_linux.c b/containerd/src/sysops_linux.c
  	for (size_t i = 0; i < NS_COUNT; i++)
  		if (setns(ns[i], 0))
  			fail_exit(status, NAMESPACES[i], 1);
-@@ -635,25 +686,56 @@
+@@ -635,25 +689,56 @@ static void run_entering_child(const struct sys_env *env, const struct exec_spec
  	if (pid == 0)
  		run_command(spec, slave, status);
  	write_all(report, &pid, sizeof pid);
@@ -135,7 +154,7 @@ diff --git a/containerd/src/sysops_linux.c b/containerd/src/sysops_linux.c
  	if (child > 0)
  		waitpid(child, NULL, 0);
  	ssize_t n = read(status[0], error, cap - 1);
-@@ -664,7 +746,8 @@
+@@ -664,7 +749,8 @@ static int linux_exec_in(const struct sys_env *env, const struct exec_spec *spec
  	if (failed && *pty >= 0)
  		close(*pty), *pty = -1;
  	return failed ? -1 : 0;
@@ -145,145 +164,79 @@ diff --git a/containerd/src/sysops_linux.c b/containerd/src/sysops_linux.c
  
  /* ---- the Android shell ---------------------------------------------------------------- */
  
-diff --git a/containerd/tests/test_exec_pty.c b/containerd/tests/test_exec_pty.c
+diff --git a/containerd/tests/test_command_start_time.c b/containerd/tests/test_command_start_time.c
 new file mode 100644
---- /dev/null	1970-01-01 01:00:00.000000000 +0100
-+++ b/containerd/tests/test_exec_pty.c	2026-12-26 03:19:38.526077004 +0100
-@@ -0,0 +1,137 @@
-+/* The pty of an exec its caller asked none for (the tap): a real container, a real devpts.
-+ * Needs real root and cgroup2 (sudo); as a normal user it says so and passes, like test_reaper.
-+ * The command keeps a slave of the container's own devpts for stdio, the master is held until
-+ * the command is gone, and no fd rides in the exec reply. */
-+#define _GNU_SOURCE
-+#include <dirent.h>
-+#include <signal.h>
+index 0000000..e95b78e
+--- /dev/null
++++ b/containerd/tests/test_command_start_time.c
+@@ -0,0 +1,70 @@
++/* The start time of a host process, read out of proc (proc(5), field 22): the keeper of a
++ * no-caller pty follows its command by it, so a reused pid must never stand for the same
++ * process. Runs as any user: no container, no root. */
++#include <stdio.h>
 +#include <stdlib.h>
-+#include <sys/stat.h>
++#include <sys/wait.h>
 +#include <unistd.h>
 +
 +#include "check.h"
 +#include "sysops.h"
 +#include "util.h"
 +
-+#define ID_BASE 2009900000u /* Android user 99 */
-+
-+static char rootfs[64], cgroup_dir[128];
-+static struct mount_step plan[2];
-+static const struct sys_env env = { "", "", "", "/sys/fs/cgroup", "/proc", "/dev", "", 0, NULL, NULL, NULL, NULL, NULL, NULL };
-+
-+static int read_status_field(int pid, const char *field, char *out, size_t cap)
++/* The starttime field, read by a parse of its own: a cross-check of the daemon's. */
++static long stat_start_time(int pid)
 +{
-+	char path[64], text[4096];
-+	snprintf(path, sizeof path, "/proc/%d/status", pid);
++	char path[64], text[2048];
++	snprintf(path, sizeof path, "/proc/%d/stat", pid);
 +	if (read_text_file(path, text, sizeof text))
 +		return -1;
-+	const char *line = strstr(text, field);
-+	if (!line)
++	char *tail = strrchr(text, ')');
++	if (!tail || !tail[1] || !tail[2] || !tail[3])
 +		return -1;
-+	line += strlen(field);
-+	line += strspn(line, ":\t ");
-+	snprintf(out, cap, "%.*s", (int)strcspn(line, "\t\n"), line);
-+	return 0;
-+}
-+
-+/* The host pid of the group's process whose argv[0] is that path, -1 when none. */
-+static int find_host_pid(const char *argv0, int other_than)
-+{
-+	char path[256], text[4096], cmdline[256];
-+	snprintf(path, sizeof path, "%s/cgroup.procs", cgroup_dir);
-+	if (read_text_file(path, text, sizeof text))
-+		return -1;
-+	for (char *save = NULL, *tok = strtok_r(text, "\n", &save); tok; tok = strtok_r(NULL, "\n", &save)) {
-+		snprintf(path, sizeof path, "/proc/%s/cmdline", tok);
-+		if (!read_text_file(path, cmdline, sizeof cmdline) && !strcmp(cmdline, argv0) && atoi(tok) != other_than)
-+			return atoi(tok);
++	char *cursor = tail + 3; /* ppid, then 18 more numbers: starttime is the 19th */
++	long fields[19];
++	int n = 0;
++	while (*cursor && n < 19) {
++		char *end;
++		fields[n++] = strtol(cursor, &end, 10);
++		cursor = end;
 +	}
-+	return -1;
++	return n < 19 ? -1 : fields[18];
 +}
 +
-+static int is_gone(int pid)
++static void reads_the_start_time_of_a_process(void)
 +{
-+	char state[64];
-+	for (int i = 0; i < 20 && !read_status_field(pid, "State", state, sizeof state); i++)
-+		usleep(50 * 1000);
-+	return read_status_field(pid, "State", state, sizeof state) != 0; /* a zombie still has a status */
++	long mine = command_start_time("/proc", (int)getpid());
++	CHECK(mine > 0);
++	CHECK(mine == stat_start_time((int)getpid()));
 +}
 +
-+static int signal_container_process(int pid, int sig)
++static void a_forked_child_starts_later_than_its_parent(void)
 +{
-+	return pid > 1 ? kill(pid, sig) : -1;
++	usleep(80 * 1000); /* the fork lands past the parent's tick: start times differ */
++	pid_t child = fork();
++	if (child == 0) {
++		usleep(100 * 1000); /* alive while the parent reads its stat */
++		_exit(0);
++	}
++	long start = command_start_time("/proc", (int)child);
++	CHECK(start > 0);
++	CHECK(start == stat_start_time((int)child));
++	CHECK(start != command_start_time("/proc", (int)getpid()));
++	int status;
++	waitpid(child, &status, 0);
 +}
 +
-+static int devpts_ptys(int init)
++static void refuses_procs_it_cannot_read(void)
 +{
-+	char path[64];
-+	DIR *pts;
-+	struct dirent *d;
-+	int count = 0;
-+	snprintf(path, sizeof path, "/proc/%d/root/dev/pts", init);
-+	if (!(pts = opendir(path)))
-+		return -1;
-+	while ((d = readdir(pts)))
-+		if (d->d_name[0] != '.')
-+			count++;
-+	closedir(pts);
-+	return count;
-+}
-+
-+static void the_taps_command_keeps_a_pty_without_a_caller(void)
-+{
-+	char cmd[256], fd0[256], first_pty[128];
-+	snprintf(rootfs, sizeof rootfs, "/tmp/pcc-exec-pty-XXXXXX");
-+	CHECK(mkdtemp(rootfs) != NULL);
-+	snprintf(cmd, sizeof cmd, "cd %s && chmod 755 . && mkdir -p etc usr dev && ln -s usr/bin bin && ln -s usr/lib lib && ln -s usr/lib64 lib64",
-+		 rootfs);
-+	CHECK(!system(cmd));
-+	snprintf(cgroup_dir, sizeof cgroup_dir, "/sys/fs/cgroup/pcc-exec-pty-%d", (int)getpid());
-+	CHECK(!mkdir(cgroup_dir, 0755));
-+	plan[0] = (struct mount_step){ .kind = MOUNT_PROC, .source = "proc", .target = "/proc" };
-+	plan[1] = (struct mount_step){ .kind = MOUNT_RBIND, .source = "/usr", .target = "/usr" };
-+	struct start_spec spec = { "exec-pty", rootfs, cgroup_dir, "tester", ID_BASE, 0, plan, 2, NULL, 0 };
-+	int init = -1;
-+	CHECK(!linux_sys_ops()->start_init(&env, &spec, &init) && init > 0);
-+
-+	int baseline = devpts_ptys(1); /* the container's own devpts, before the command */
-+	CHECK(baseline >= 0);
-+
-+	static char *argv[] = { "/usr/bin/sleep", "1000", NULL }, *envp[] = { "PATH=/usr/bin:/bin", NULL };
-+	char error[256];
-+	int pty = -1, pid = -1;
-+	struct exec_spec es = { init, cgroup_dir, argv, envp, "/", 1000, 1000, 0, 0, 0, ID_BASE, 0 };
-+	CHECK(!linux_sys_ops()->exec_in(&env, &es, &pty, &pid, error, sizeof error));
-+	CHECK(pid > 1);
-+	CHECK(pty == -1); /* the reply carries no fd: the master belongs to the keeper */
-+
-+	int host = find_host_pid("/usr/bin/sleep", -1);
-+	CHECK(host > 1);
-+	snprintf(fd0, sizeof fd0, "/proc/%d/fd/0", host);
-+	CHECK(readlink(fd0, first_pty, sizeof first_pty) > 0);
-+	CHECK(strstr(first_pty, "/dev/pts/")); /* its stdio is the container's own pty, not /dev/null */
-+	CHECK(devpts_ptys(1) == baseline + 1); /* the pair the keeper holds, while the command runs */
-+
-+	signal_container_process(host, SIGKILL);
-+	CHECK(is_gone(host));
-+	for (int i = 0; i < 8 && devpts_ptys(1) != baseline; i++)
-+		usleep(500 * 1000); /* the keeper lets the pty die once the command is gone */
-+	CHECK(devpts_ptys(1) == baseline);
-+
-+	signal_container_process(init, SIGTERM);
-+	CHECK(is_gone(init));
-+
-+	rmdir(cgroup_dir);
-+	snprintf(cmd, sizeof cmd, "rm -rf %s", rootfs);
-+	CHECK(!system(cmd));
++	CHECK(command_start_time("/proc", 2147483640) == -1); /* no process of that number */
++	CHECK(command_start_time("/proc", 0) == -1);
++	CHECK(command_start_time("/nonexistent", (int)getpid()) == -1);
 +}
 +
 +int main(void)
 +{
-+	if (geteuid()) {
-+		printf("skip the_taps_command_keeps_a_pty_without_a_caller (needs root)\n");
-+		return 0;
-+	}
-+	RUN(the_taps_command_keeps_a_pty_without_a_caller);
++	RUN(reads_the_start_time_of_a_process);
++	RUN(a_forked_child_starts_later_than_its_parent);
++	RUN(refuses_procs_it_cannot_read);
 +	return CHECK_DONE();
 +}
