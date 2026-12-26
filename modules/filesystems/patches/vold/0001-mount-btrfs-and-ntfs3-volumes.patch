@@ -33,7 +33,7 @@ new file mode 100644
 +++ b/fs/Btrfs.cpp
 @@ -0,0 +1,130 @@
 +/*
-+ * Copyright (C) 2026 The Astraloid Project
++ * Copyright (C) 2026 The Linux Android Project
 + *
 + * Licensed under the Apache License, Version 2.0 (the "License");
 + * you may not use this file except in compliance with the License.
@@ -168,7 +168,7 @@ new file mode 100644
 +++ b/fs/Btrfs.h
 @@ -0,0 +1,35 @@
 +/*
-+ * Copyright (C) 2026 The Astraloid Project
++ * Copyright (C) 2026 The Linux Android Project
 + *
 + * Licensed under the Apache License, Version 2.0 (the "License");
 + * you may not use this file except in compliance with the License.

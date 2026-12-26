@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+// The tile app of the dock profiles: platform-signed, so its signature
+// permissions (the desktop mode developer option setting) need no allowlist.
+android_app {
+    name: "DockTile",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    manifest: "AndroidManifest.xml",
+    certificate: "platform",
+    system_ext_specific: true,
+    sdk_version: "current",
+    min_sdk_version: "29",
+}
+
+// Installed with the static overlay the tile relies on (product.mk).

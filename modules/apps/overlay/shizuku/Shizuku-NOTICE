@@ -1,0 +1,25 @@
+This product redistributes, unmodified and upstream-signed:
+
+  Shizuku, the fork thedjchi/Shizuku (Apache License 2.0)
+  https://github.com/thedjchi/Shizuku
+
+  The Shizuku API it embeds is the fork thedjchi/Shizuku-API (MIT License,
+  "Copyright (c) 2021 RikkaW"); its text ships next to this notice as
+  Shizuku-API-LICENSE. The APK carries no META-INF licences or notices, so
+  Apache-2.0 section 4(d) and the MIT notice condition are met here, in
+  /system/etc/licenses/shizuku/.
+
+The upstream Shizuku README (RikkaApps/Shizuku) states that the Shizuku name,
+the moe.shizuku.privileged.api application id and the
+moe.shizuku.manager.permission.* permission names are not to be used outside
+Shizuku itself. The fork carries the same name, id and permission names
+itself, and this product ships the fork's binary unchanged; the decision to
+rely on that is the caller's.
+
+Obtainium (dev.imranr.obtainium) is granted the dangerous permission
+moe.shizuku.manager.permission.API_V23 by default and revocably: it reaches
+the server without a prompt, so an Obtainium compromise is a shell-compromise
+at every boot while the server runs (it starts at boot as the shell user).
+The grant is scoped to that package and no other app receives it.
+
+

@@ -34,11 +34,11 @@ on:
         required: false
         type: string
         default: userdebug
-      module:
-        description: Extension module to install, as declared under modules in contract/interfaces.json
+      modules:
+        description: Space-separated extension modules to install; empty installs every module declared in contract/interfaces.json
         required: false
         type: string
-        default: linux
+        default: ''
       sources:
         description: Space-separated names of the contract sources to integrate; empty installs every source of the module
         required: false
@@ -46,6 +46,11 @@ on:
         default: ''
       module_options:
         description: Space-separated KEY=VALUE values for the options of the selected module, rendered into its options.conf
+        required: false
+        type: string
+        default: ''
+      apps:
+        description: 'JSON object of the apps module: sources, apps and shizuku (modules/apps/README.md)'
         required: false
         type: string
         default: ''
@@ -79,6 +84,26 @@ on:
         required: false
         type: string
         default: flow
+      bootanimation:
+        description: Optional boot animation zip (holding a desc.txt), a path in the caller's repository or absolute on the runner; empty adds none
+        required: false
+        type: string
+        default: ''
+      recovery-images:
+        description: Optional directory of recovery pictures to install instead of the upstream ones, in the caller's repository or absolute on the runner
+        required: false
+        type: string
+        default: ''
+      recovery-colors:
+        description: Optional colour codes of the recovery UI, NAME=RRGGBB pairs
+        required: false
+        type: string
+        default: ''
+      diagnostics:
+        description: Optional directory of the caller's diagnostics patches, one subdirectory per tree-relative repository path each holding .patch files; a patch that no longer applies stops the apply
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -88,13 +113,18 @@ jobs:
     timeout-minutes: 1440
     env:
       LINUX_ANDROID_TREE: ${{ inputs.tree }}
-      LINUX_ANDROID_MODULE: ${{ inputs.module }}
+      LINUX_ANDROID_MODULES: ${{ inputs.modules }}
       LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
       LINUX_ANDROID_OPTIONS: ${{ inputs.module_options }}
+      LINUX_ANDROID_APPS: ${{ inputs.apps }}
       LINUX_ANDROID_DEVICE: ${{ inputs.device }}
       LINUX_ANDROID_BRANCH: ${{ inputs.branch }}
       LINUX_ANDROID_VARIANT: ${{ inputs.variant }}
       LINUX_ANDROID_MANIFEST_URL: ${{ inputs.manifest_url }}
+      LINUX_ANDROID_BOOTANIMATION: ${{ inputs.bootanimation }}
+      LINUX_ANDROID_RECOVERY_IMAGES: ${{ inputs.recovery-images }}
+      LINUX_ANDROID_RECOVERY_COLORS: ${{ inputs.recovery-colors }}
+      LINUX_ANDROID_DIAGNOSTICS: ${{ inputs.diagnostics }}
     steps:
       - name: Check out the Linux Android stack
         uses: actions/checkout@v7
@@ -107,6 +137,14 @@ jobs:
             tools
             contract
             modules
+      # A called workflow starts with none of the caller's files: its branding
+      # pictures are checked out apart, away from the tree.
+      - name: Check out the caller's branding files
+        if: inputs.bootanimation != '' || inputs.recovery-images != '' || inputs.diagnostics != ''
+        uses: actions/checkout@v7
+        with:
+          path: .linux-android-caller
+          persist-credentials: false
       - name: Initialize and sync the LineageOS tree
         run: |
           set -euo pipefail
@@ -138,11 +176,30 @@ jobs:
               exit 1
           fi
       - name: Add the Linux Android stack to the tree
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 .linux-android-stack/tools/use_linux_android.py \
-              --tree "$LINUX_ANDROID_TREE" --stack .linux-android-stack \
-              --module "$LINUX_ANDROID_MODULE" --sources "$LINUX_ANDROID_SOURCES"
+          args=(--tree "$LINUX_ANDROID_TREE" --stack .linux-android-stack
+              --modules "$LINUX_ANDROID_MODULES" --sources "$LINUX_ANDROID_SOURCES")
+          opts=()
+          # Relative asset paths name files of the caller's repository.
+          for name in LINUX_ANDROID_BOOTANIMATION LINUX_ANDROID_RECOVERY_IMAGES
+              LINUX_ANDROID_DIAGNOSTICS; do
+              case "${!name}" in
+                  ''|/*) ;;
+                  *) printf -v "$name" '%s' "$GITHUB_WORKSPACE/.linux-android-caller/${!name}" ;;
+              esac
+          done
+          [ -z "$LINUX_ANDROID_BOOTANIMATION" ] \
+              || opts+=(--bootanimation "$LINUX_ANDROID_BOOTANIMATION")
+          [ -z "$LINUX_ANDROID_RECOVERY_IMAGES" ] \
+              || opts+=(--recovery-images "$LINUX_ANDROID_RECOVERY_IMAGES")
+          [ -z "$LINUX_ANDROID_RECOVERY_COLORS" ] \
+              || opts+=(--recovery-colors "$LINUX_ANDROID_RECOVERY_COLORS")
+          [ -z "$LINUX_ANDROID_DIAGNOSTICS" ] \
+              || opts+=(--diagnostics "$LINUX_ANDROID_DIAGNOSTICS")
+          python3 .linux-android-stack/tools/use_linux_android.py "${args[@]}" "${opts[@]}"
       - name: Build the ROM
         if: inputs.build
         run: |

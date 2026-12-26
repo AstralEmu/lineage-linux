@@ -29,14 +29,32 @@ run_step() { # <function>
     esac
 }
 
+# option_value <conf key> <step>: sets value from the conf; rc 2 when the
+# option carries no value in the conf (the generated form of an option the
+# caller set no value for, e.g. the unset-by-default refresh rates): the step
+# is skipped, nothing is written and nothing is recorded, so a caller that
+# sets the value later still sees it applied at the next boot.
+option_value() {
+    value=$(value_of "$1")
+    if [ -z "$value" ]; then
+        echo "defaults-settings: step $2: no value in $CONF, skipped" >&2
+        return 2
+    fi
+}
+
 once() { # <step> <function>
     key=defaults_step_$1
     [ "$(settings get global "$key")" = 1 ] && return 0
     if run_step "$2"; then
         settings put global "$key" 1
     else
-        echo "defaults-settings: step $1 failed" >&2
-        status=1
+        case $? in
+            2) ;; # the option is unset: skipped, not a failure, not recorded
+            *)
+                echo "defaults-settings: step $1 failed" >&2
+                status=1
+                ;;
+        esac
     fi
 }
 
@@ -53,25 +71,25 @@ is_number() {
 }
 
 screen_off_timeout() {
-    value=$(value_of screen_off_timeout)
+    option_value screen_off_timeout screen_off_timeout || return
     is_number "$value" || return 1
     settings put system screen_off_timeout "$value"
 }
 
 peak_refresh_rate() {
-    value=$(value_of peak_refresh_rate)
+    option_value peak_refresh_rate peak_refresh_rate || return
     is_number "$value" || return 1
     settings put system peak_refresh_rate "$value"
 }
 
 min_refresh_rate() {
-    value=$(value_of min_refresh_rate)
+    option_value min_refresh_rate min_refresh_rate || return
     is_number "$value" || return 1
     settings put system min_refresh_rate "$value"
 }
 
 lockscreen_disabled() {
-    value=$(value_of lockscreen_disabled)
+    option_value lockscreen_disabled lockscreen_disabled || return
     case $value in
         true|false) ;;
         *) return 1 ;;
@@ -80,7 +98,7 @@ lockscreen_disabled() {
 }
 
 night_mode() {
-    value=$(value_of ui_night_mode)
+    option_value ui_night_mode night_mode || return
     case $value in
         yes|no|auto) ;;
         *) return 1 ;;
@@ -89,7 +107,7 @@ night_mode() {
 }
 
 wifi_scan_throttle() {
-    value=$(value_of wifi_scan_throttle_enabled)
+    option_value wifi_scan_throttle_enabled wifi_scan_throttle || return
     case $value in
         0) state=disabled ;;
         1) state=enabled ;;

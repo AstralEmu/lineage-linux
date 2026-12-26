@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MPL-2.0
+# The Obtainium store of the apps module. Obtainium's directories live in
+# credential encrypted storage: wait for the end of boot and the first
+# unlock. media_rw owns internal storage, ext_data_rw is the group of
+# Android/data, package_info reads packages.list, and CHOWN hands the created
+# entries to Obtainium's UID. The seclabel runs every cycle in the domain of
+# modules/apps/overlay/sepolicy/obtainium_applist.te, which system_ext private
+# policy declares with the network access the fetches need.
+service obtainium-store /system_ext/bin/obtainium-store
+    class late_start
+    user media_rw
+    group media_rw ext_data_rw package_info
+    capabilities CHOWN
+    seclabel u:r:obtainium_applist:s0
+    disabled
+    stdio_to_kmsg
+
+on property:sys.boot_completed=1 && property:sys.user.0.ce_available=true
+    start obtainium-store
+
