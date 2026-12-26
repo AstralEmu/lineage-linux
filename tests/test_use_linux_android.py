@@ -460,7 +460,10 @@ class IntegrateTest(Fixture):
                 out=lambda _l: None,
             )
             calls = log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len([c for c in calls if "verify" in c]), 0)
+            # The engine records its $PWD before the arguments: a checkout path
+            # that carries "verify" must not read as a verify call.
+            args = [" ".join(c.split()[1:]) for c in calls]
+        self.assertEqual(len([c for c in args if "verify" in c]), 0)
 
 
 class MainTest(Fixture):
