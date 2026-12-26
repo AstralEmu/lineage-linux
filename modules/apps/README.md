@@ -38,33 +38,21 @@ nothing of them is redistributed here.
 ```
 
 ```yaml
-      - name: Preinstall apps
+      - name: Turn the Shizuku integration on
         uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
         with:
           modules: apps
           module_options: abi=auto
           tree: ${{ github.workspace }}/lineage
           apps: |
-            [
-              {
-                "name": "Obtainium",
-                "package": "dev.imranr.obtainium",
-                "github": "ImranR98/Obtainium",
-                "asset": "app-{abi}-release.apk",
-                "license": "GPL-3.0",
-                "permissions": ["android.permission.POST_NOTIFICATIONS"]
-              },
-              {
-                "name": "moe.shizuku.privileged.api",
-                "package": "moe.shizuku.privileged.api",
-                "github": "thedjchi/Shizuku",
-                "asset": "shizuku-{tag}.apk",
-                "license": "Apache-2.0",
-                "privileged": true,
-                "privapp_permissions": ["android.permission.WRITE_SECURE_SETTINGS"]
-              }
-            ]
+            {"sources": [], "apps": [], "shizuku": true}
 ```
+
+Obtainium and the privileged-ADB service are the module's builtins: the
+module redistributes them itself, with their grants, license texts and
+server libraries, so the caller never names them. The `apps` input is the
+JSON object above (sources, additional apps, shizuku), parsed and checked
+by `tools/apps_module.py`.
 
 The reusable workflow `integrate.yml` takes the same `apps` input. From the
 command line:

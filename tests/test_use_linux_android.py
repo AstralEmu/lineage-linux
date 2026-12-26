@@ -734,8 +734,8 @@ class ModulesPlanTest(unittest.TestCase):
         self.assertEqual(
             use_linux_android.plan_modules(stack, "alpha", "", ""),
             [
-                ("alpha", stack / "modules/alpha/patches", ["App"], True),
-                ("beta", None, [], True),
+                ("alpha", stack / "modules/alpha/patches", ["App"], True, False),
+                ("beta", None, [], True, False),
             ],
         )
 
@@ -744,8 +744,8 @@ class ModulesPlanTest(unittest.TestCase):
         self.assertEqual(
             use_linux_android.plan_modules(stack, "alpha", "", "beta alpha"),
             [
-                ("beta", None, [], True),
-                ("alpha", stack / "modules/alpha/patches", ["App"], True),
+                ("beta", None, [], True, False),
+                ("alpha", stack / "modules/alpha/patches", ["App"], True, False),
             ],
         )
 
@@ -783,7 +783,7 @@ class ModulesPlanTest(unittest.TestCase):
         )
         self.assertEqual(
             use_linux_android.plan_modules(stack, "linux", "App"),
-            [("linux", None, ["App"], False)],
+            [("linux", None, ["App"], False, False)],
         )
 
 
@@ -928,3 +928,137 @@ class ModulesRunTest(Fixture):
             (self.tree / "apps/App/README.md").read_text(encoding="utf-8"),
             "app\n",
         )
+
+
+class AppsFixture(Fixture):
+    """A contract with a generator module (the apps module of the ROM) and a
+    plain module besides it: the shapes the ROM run feeds (ROM run
+    51881721606's follow-up)."""
+
+    def setUp(self):
+        super().setUp()
+        stack = self.stack
+        (stack / "modules/other/patches/App").mkdir(parents=True)
+        shutil.copy(
+            stack / "patches/App/0001-app-readme.patch",
+            stack / "modules/other/patches/App/0001-app-readme.patch",
+        )
+        (stack / "modules/other/README.md").write_text("other\n", encoding="utf-8")
+        (stack / "modules/other/manifest.xml").write_text(
+            "<manifest />\n", encoding="utf-8"
+        )
+        (stack / "modules/store").mkdir()
+        (stack / "modules/store/README.md").write_text("store\n", encoding="utf-8")
+        (stack / "modules/store/manifest.xml").write_text(
+            "<manifest />\n", encoding="utf-8"
+        )
+        contract_file = stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        contract["modules"] = [
+            {
+                "name": "store",
+                "description": "the generator module",
+                "sources": [],
+                "files": [
+                    "modules/store/README.md",
+                    "modules/store/manifest.xml",
+                ],
+                "options": {
+                    "abi": {"description": "the target abi", "default": "auto"}
+                },
+                "generator": "apps",
+            },
+            {
+                "name": "other",
+                "description": "App and Daemon",
+                "sources": ["App", "Daemon"],
+                "patches": "modules/other/patches",
+                "files": [
+                    "modules/other/README.md",
+                    "modules/other/manifest.xml",
+                ],
+            },
+        ]
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+
+    def run_recorded(self, **kwargs):
+        """Run the driver behind a stub engine; return the recorded calls."""
+        log = self.tmp / "engine.log"
+        bindir = self.tmp / "bin-store"
+        bindir.mkdir()
+        engine = bindir / "podman"
+        engine.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + str(log) + "\nexit 0\n",
+            encoding="utf-8",
+        )
+        engine.chmod(0o755)
+        env = {"PATH": str(bindir) + os.pathsep + os.environ["PATH"]}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env):
+            use_linux_android.run(
+                self.tree,
+                self.stack,
+                "",
+                sync=False,
+                out=out.write,
+                engine="podman",
+                **kwargs,
+            )
+        return log.read_text(encoding="utf-8").splitlines()
+
+
+class AppsDeclarationRunTest(AppsFixture):
+    """The apps declaration travels to the generator module only."""
+
+    def test_the_store_json_reaches_only_the_generator_module(self):
+        calls = self.run_recorded(
+            apps='{"sources": [], "apps": [], "shizuku": true}',
+            modules_text="store other",
+        )
+        store = [line for line in calls if "--module store" in line]
+        other = [line for line in calls if "--module other" in line]
+        self.assertTrue(store, calls)
+        self.assertTrue(other, calls)
+        self.assertTrue(
+            [line for line in store if "--apps" in line],
+            "the generator module lost the apps declaration",
+        )
+        self.assertFalse(
+            [line for line in other if "--apps" in line],
+            "a module that is no generator received the apps declaration",
+        )
+
+    def test_the_single_generator_module_keeps_the_declaration(self):
+        calls = self.run_recorded(
+            module="store",
+            apps='{"sources": [], "apps": [], "shizuku": true}',
+        )
+        self.assertTrue(
+            [line for line in calls if "--apps" in line],
+            "the single generator module lost the apps declaration",
+        )
+
+    def test_an_empty_store_json_reaches_nobody(self):
+        calls = self.run_recorded(apps="", modules_text="store")
+        self.assertFalse([line for line in calls if "--apps" in line])
+
+
+class AppsPlanTest(AppsFixture):
+    """plan_modules carries the generator flag per module."""
+
+    def test_the_plan_carries_the_generator_flag_per_module(self):
+        plan = use_linux_android.plan_modules(self.stack, "store", "", "store other")
+        self.assertEqual((plan[0][0], plan[0][4]), ("store", True))
+        self.assertEqual((plan[1][0], plan[1][4]), ("other", False))
+
+    def test_the_single_named_generator_module_carries_the_flag(self):
+        plan = use_linux_android.plan_modules(self.stack, "store", "")
+        self.assertEqual((plan[0][0], plan[0][4]), ("store", True))
+
+    def test_the_unnamed_source_run_carries_no_flag(self):
+        (self.stack / "contract/interfaces.json").write_text(
+            json.dumps({"sources": self.contract}), encoding="utf-8"
+        )
+        plan = use_linux_android.plan_modules(self.stack, "App", "App")
+        self.assertFalse(plan[0][3])
+        self.assertFalse(plan[0][4])
