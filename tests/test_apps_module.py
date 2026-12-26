@@ -356,6 +356,40 @@ class ApplyTest(Temp):
             self.assertIn(module, fragment)
         self.assertEqual(apps.verify(self.dest), [])
 
+    def test_the_shizuku_apk_installs_on_the_server_partition(self):
+        # The ROM cfaedd4 proved the server loop: the script reads
+        # /system/priv-app/moe.shizuku.privileged.api/Shizuku.apk and the
+        # server's linker namespace reads the /system/lib64 libraries the
+        # module installs. The APK standing in /product ran in a classloader
+        # namespace that cannot use them (UnsatisfiedLinkError). So the
+        # privileged app installs on the system partition, beside its
+        # libraries, with its privapp permissions on the same partition.
+        self.apply(decl(shizuku=True))
+        blueprint = self.read("Android.bp")
+
+        def soong_block(marker: str) -> str:
+            start = blueprint.index(marker)
+            return blueprint[start : blueprint.index("\n}\n", start) + 3]
+
+        shizuku = soong_block('name: "moe.shizuku.privileged.api"')
+        self.assertIn("privileged: true", shizuku)
+        self.assertNotIn("product_specific", shizuku)
+        self.assertIn("product_specific", soong_block('name: "Obtainium"'))
+        self.assertNotIn(
+            "product_specific", soong_block('name: "privapp-permissions-shizuku"')
+        )
+        self.assertEqual(
+            apps.installed_paths(self.dest),
+            [
+                "product/app/Obtainium/Obtainium.apk",
+                "system/priv-app/moe.shizuku.privileged.api/Shizuku.apk",
+            ],
+        )
+        script = (ROOT / "modules/apps/overlay/shizuku/shizuku.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("/system/priv-app/moe.shizuku.privileged.api/Shizuku.apk", script)
+
     def test_toggling_shizuku_off_removes_its_files(self):
         self.apply(decl(shizuku=True))
         self.apply(decl(shizuku=False))
