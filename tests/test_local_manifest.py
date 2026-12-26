@@ -360,6 +360,39 @@ class ReplacesTest(unittest.TestCase):
     def test_replaces_is_carried_by_projects(self):
         self.assertEqual(self.load()["Launcher3"]["replaces"], self.base)
 
+    def test_product_modules_is_carried_by_projects(self):
+        self.contract["frameworks"] = {
+            "url": "https://github.com/LineageOS/android_frameworks_base",
+            "commit": COMMIT,
+            "path": "frameworks/base",
+            "product_modules": False,
+        }
+        self.assertFalse(self.load()["frameworks"]["product_modules"])
+
+    def test_product_modules_must_be_a_boolean(self):
+        self.contract["frameworks"] = {
+            "url": "https://github.com/LineageOS/android_frameworks_base",
+            "commit": COMMIT,
+            "path": "frameworks/base",
+            "product_modules": "false",
+        }
+        with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+            self.load()
+        self.assertIn("product_modules is not a boolean", str(caught.exception))
+
+    def test_exclude_modules_is_carried_by_projects(self):
+        self.contract["Launcher3"]["exclude_modules"] = ["Launcher3Go"]
+        self.assertEqual(
+            self.load()["Launcher3"].get("exclude_modules"), ["Launcher3Go"]
+        )
+
+    def test_exclude_modules_is_a_list_of_unique_module_names(self):
+        for bad in ("Launcher3Go", ["1bad"], [3], ["A", "A"]):
+            self.contract["Launcher3"]["exclude_modules"] = bad
+            with self.assertRaises(local_manifest.projects.ProjectError) as caught:
+                self.load()
+            self.assertIn("exclude_modules", str(caught.exception))
+
     def test_replaces_needs_a_tree_path(self):
         del self.contract["Launcher3"]["path"]
         with self.assertRaises(local_manifest.projects.ProjectError) as caught:

@@ -1,0 +1,74 @@
+name: image
+
+# The container image assembled by image/build-image.sh (L36), published for the
+# ROM builds (L37): every run assembles the postmarketOS/Alpine + systemd rootfs
+# in a real aarch64 VM, verifies it, and publishes it as the pc-image.zip asset of
+# the pc-image release, its sha256 carried by the release body. tools/pc_image.py
+# resolves exactly that release at ROM build time (PC_IMAGE_LOCAL_DIR replaces it
+# with a local build instead). The asset is replaced on the release it already
+# belongs to, and the body is rewritten after it: a build resolving the old body
+# between the two refuses the downloaded zip and fails loud.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [flow]
+    paths: ["image/**", ".github/workflows/image.yml"]
+  schedule:
+    # Weekly: the content of the channel rolls without a repository change.
+    - cron: "30 3 * * 1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04-arm
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the tools of the assembly
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+      - name: Restore the apk downloads of the assembly
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/image-apks
+          key: image-apks-${{ hashFiles('image/**') }}
+          restore-keys: |
+            image-apks-
+      - name: Build the image
+        env:
+          L36_CACHE: ${{ runner.temp }}/image-apks
+        run: bash image/build-image.sh --out "${{ runner.temp }}/image"
+      - name: Save the apk downloads of the assembly
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/image-apks
+          key: image-apks-${{ hashFiles('image/**') }}-${{ github.run_id }}
+      - name: Publish the pc-image release
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          (cd "${{ runner.temp }}/image" && zip -qr "$work/pc-image.zip" .)
+          digest=$(sha256sum "$work/pc-image.zip" | cut -d " " -f1)
+          printf "the container image a ROM build resolves\n\npc-image.zip: sha256:%s\n" "$digest" \
+              > "$work/body.txt"
+          if gh release view pc-image > /dev/null 2>&1; then
+              gh release upload pc-image "$work/pc-image.zip" --clobber
+              gh release edit pc-image --notes-file "$work/body.txt"
+          else
+              gh release create pc-image --title pc-image --notes-file "$work/body.txt" \
+                  "$work/pc-image.zip"
+          fi
+          printf "published tag pc-image, %s\n" "$digest"
