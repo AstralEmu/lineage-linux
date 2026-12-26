@@ -1701,6 +1701,21 @@ class NativeCompileTest(Temp):
         )
         self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
 
+    def test_the_lock_records_the_resolved_abi_and_the_rerun_reuses_it(self):
+        self.assertEqual(
+            apps.apply(self.dest, decl(), "arm64-v8a"),
+            ["Obtainium"],
+        )
+        lock = json.loads((self.dest / apps.LOCK).read_text(encoding="utf-8"))
+        self.assertEqual(lock.get("abi"), "arm64-v8a")
+        self.assertEqual(apps.recorded_abi(self.dest), "arm64-v8a")
+        # A rerun without a declaration keeps the store and the record.
+        self.assertEqual(apps.apply(self.dest, "", "arm64-v8a"), ["Obtainium"])
+        self.assertEqual(apps.recorded_abi(self.dest), "arm64-v8a")
+
+    def test_the_recorded_abi_of_a_fresh_destination_is_empty(self):
+        self.assertEqual(apps.recorded_abi(self.dest), "")
+
     def test_the_merge_helper_compiles_standalone(self):
         done = self.compile_c(
             ["obtainium/prefs/prefs-merge.c", "obtainium/prefs/obtainium-prefs.c"],
