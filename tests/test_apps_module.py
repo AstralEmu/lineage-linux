@@ -1716,6 +1716,27 @@ class NativeCompileTest(Temp):
     def test_the_recorded_abi_of_a_fresh_destination_is_empty(self):
         self.assertEqual(apps.recorded_abi(self.dest), "")
 
+    def test_the_recorded_abi_answers_empty_on_a_foreign_lock(self):
+        # An unreadable JSON: no record, and the apply itself fails loud.
+        self.dest.mkdir()
+        (self.dest / apps.LOCK).write_text("{ not json", encoding="utf-8")
+        self.assertEqual(apps.recorded_abi(self.dest), "")
+
+    def test_the_recorded_abi_answers_empty_for_a_non_string(self):
+        # A number where the abi belongs: not a record (and the apply reading
+        # the lock refuses it loud, its own refusal test).
+        self.dest.mkdir()
+        (self.dest / apps.LOCK).write_text(
+            json.dumps(
+                {"abi": 3, "sources": [], "apps": [], "shizuku": False, "records": []}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(apps.recorded_abi(self.dest), "")
+        with self.assertRaises(apps.AppsError):
+            apps.apply(self.dest, "", "arm64-v8a")
+
     def test_the_merge_helper_compiles_standalone(self):
         done = self.compile_c(
             ["obtainium/prefs/prefs-merge.c", "obtainium/prefs/obtainium-prefs.c"],
