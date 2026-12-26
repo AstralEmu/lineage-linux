@@ -212,9 +212,19 @@ PY
 fetch_pin "$cache/pin-PcTerminal" "$pc_commit" "$pc_url" \
     || die "the PcTerminal pin is not reachable"
 mkdir "$work/full"
-cp "$cache/pin-PcTerminal/containerd/sepolicy/private/pc_containerd.te" "$work/full/"
-# the profile conf read (modules/container-profile): the one line the patch adds
-printf '%s\n' 'allow pc_containerd system_file:file { getattr open read };' >> "$work/full/pc_containerd.te"
+pin=$cache/pin-PcTerminal
+profile_patch=$root/modules/linux/patches/PcTerminal/0008-containerd-profile-policy.patch
+# The profile conf read (modules/container-profile): the shipped PcTerminal
+# patch applies to the pin and stays one allow rule.
+git -C "$pin" reset -q --hard FETCH_HEAD
+git -C "$pin" apply --check "$profile_patch" \
+    || die "the profile policy patch does not apply to the PcTerminal pin"
+git -C "$pin" apply "$profile_patch"
+[ "$(grep -c 'allow pc_containerd system_file:file' "$pin/containerd/sepolicy/private/pc_containerd.te")" = 1 ] \
+    || die 'the patched pin carries not exactly the profile conf read'
+[ "$(grep -c '^[+-]allow ' "$profile_patch")" = 1 ] \
+    || die 'the profile policy patch must stay one allow rule'
+cp "$pin/containerd/sepolicy/private/pc_containerd.te" "$work/full/"
 cp "$module/overlay/sepolicy/vendor/pc_hid.te" "$work/full/"
 cp "$module/overlay/sepolicy/vendor/public/pc_hid_types.te" "$work/full/pc_hid_types.te"
 bash "$root/modules/pc-hid/tests/policy/build.sh" "$sep" "$work/full.conf" "$work/full" \
