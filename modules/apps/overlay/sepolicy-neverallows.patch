@@ -12,6 +12,7 @@
 # and a new public attribute fails the public-API freeze test. Only this one
 # domain is exempt and the relabel neverallow stays in force;
 # modules/apps/README.md records the compromise.
+# Every platform file_contexts entry needs its line in contexts/file_contexts_test_data (plat_file_contexts_data_test runs checkfc -t; ROM run 49040989135 failed without them).
 diff --git a/private/obtainium_prefs.te b/private/obtainium_prefs.te
 new file mode 100644
 index 0000000..0000000
@@ -143,3 +144,16 @@ index 56977a1..574887b 100644
  /system/bin/casefolding_remover u:object_r:casefolding_remover_exec:s0
 +/system_ext/bin/obtainium-store u:object_r:obtainium_applist_exec:s0
 +/system_ext/bin/obtainium-prefs u:object_r:obtainium_prefs_exec:s0
+diff --git a/contexts/file_contexts_test_data b/contexts/file_contexts_test_data
+index 999976f..498d595 100644
+--- a/contexts/file_contexts_test_data
++++ b/contexts/file_contexts_test_data
+@@ -510,6 +510,8 @@
+ /system/bin/bert_collector                                        bert_collector_exec
+ /system/bin/omapi                                                 omapi_exec
+ /system/bin/casefolding_remover                                   casefolding_remover_exec
++/system_ext/bin/obtainium-store                                   obtainium_applist_exec
++/system_ext/bin/obtainium-prefs                                   obtainium_prefs_exec
+ 
+ /vendor                                                           vendor_file
+ /vendor/does_not_exist                                            vendor_file
