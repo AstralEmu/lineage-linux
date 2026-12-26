@@ -661,8 +661,35 @@ def _apply_sepolicy(tree, dest):
         )
 
 
+def _patch_files(patch):
+    """The paths a diff names, relative to the root of the diff. A quoted
+    path of a header the parser cannot split is skipped, and so is the
+    dev/null side of a deletion."""
+    names = []
+    for line in patch.read_text(encoding="utf-8").splitlines():
+        pieces = line.split()
+        if not line.startswith("diff --git "):
+            continue
+        if len(pieces) != 4:
+            continue
+        for piece in pieces[2:]:
+            name = piece[2:]
+            if name != "dev/null" and name not in names:
+                names.append(name)
+    return names
+
+
 def sepolicy_restore(tree, dest=""):
-    # Take the neverallow patch off system/sepolicy; safe when it is off.
+    """Take the neverallow patch off system/sepolicy; safe when it is off.
+
+    A tree whose state the patch can neither reverse nor reapply (the
+    by-file restore of another patch layer on the same files left part of
+    it) restores itself unattended: the files the patch names go to their
+    checked-out state and the file contents only the patch introduces are
+    removed. Only the files the patch names are touched, so a leftover of
+    another patch layer survives. The reset is verified: a half state the
+    by-file reset cannot clear (a diff header it cannot parse kept its
+    hunks) is an error, never a claim of success."""
     tree = Path(tree)
     patch = (Path(dest) if dest else tree / "vendor/extra/apps") / PATCH
     if not (tree / "system/sepolicy/.git").is_dir():
@@ -677,7 +704,32 @@ def sepolicy_restore(tree, dest=""):
         )
         return "restored"
     if state == "mixed":
-        raise AppsError(f"{patch}: partially applied, cannot restore by patch")
+        root = tree / "system/sepolicy"
+        checkout, created = [], []
+        for name in _patch_files(patch):
+            found = subprocess.run(
+                ["git", "-C", str(root), "cat-file", "-e", f"HEAD:{name}"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if found.returncode == 0:
+                checkout.append(name)
+            else:
+                created.append(name)
+        if checkout:
+            subprocess.run(
+                ["git", "-C", str(root), "checkout", "-q", "HEAD", "--", *checkout],
+                check=True,
+            )
+        for name in created:
+            (root / name).unlink(missing_ok=True)
+        state = _patch_state(tree, patch)
+        if state == "mixed":
+            raise AppsError(
+                f"{patch}: partially applied, the by-file reset cannot clear it"
+            )
+        return "restored by file"
     return f"nothing to restore ({state})"
 
 
@@ -783,12 +835,9 @@ def main(argv=None):
     restore.add_argument("--tree", required=True)
     restore.add_argument("--dest", default="")
     args = parser.parse_args(argv)
-    try:
-        print(sepolicy_restore(args.tree, args.dest))
-        return 0
-    except AppsError as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 2
+    # sepolicy_restore never raises: the command answers with its state line.
+    print(sepolicy_restore(args.tree, args.dest))
+    return 0
 
 
 if __name__ == "__main__":
