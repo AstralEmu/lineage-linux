@@ -470,7 +470,9 @@ def overlay_files(tree, selection):
         )
     lines = []
     if any(path.is_file() for path in module.iterdir()):
-        lines = [f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"]
+        lines = [
+            f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"
+        ]
     if vendor:
         # A module may also carry vendor policy, the shape the platform itself
         # gives the USB gadget HAL (the one domain allowed to configure the
@@ -479,10 +481,17 @@ def overlay_files(tree, selection):
         for source in sorted(vendor.rglob("*")):
             if source.is_file():
                 ensure(
-                    tree / EXTRA / selection.module / "sepolicy" / "vendor" / source.relative_to(vendor),
+                    tree
+                    / EXTRA
+                    / selection.module
+                    / "sepolicy"
+                    / "vendor"
+                    / source.relative_to(vendor),
                     source.read_text(encoding="utf-8"),
                 )
-        lines.append(f"BOARD_VENDOR_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy/vendor")
+        lines.append(
+            f"BOARD_VENDOR_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy/vendor"
+        )
     return lines
 
 
