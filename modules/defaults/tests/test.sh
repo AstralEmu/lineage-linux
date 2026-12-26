@@ -93,6 +93,26 @@ esac
 printf '%s\t%s\t%s\n' secure ui_night_mode "$3" >> "$STATE_FILE"
 CEOF
 chmod +x "$shims/cmd"
+cat > "$shims/getprop" <<'GPS2EOF'
+#!/bin/sh
+val=$(cat "${DEFAULTS_SVC_FILE:-/dev/null}" 2>/dev/null)
+if [ -n "$val" ]; then printf '%s\n' "$val"; fi
+GPS2EOF
+chmod +x "$shims/getprop"
+cat > "$shims/sleep" <<'SLEEP2EOF'
+#!/bin/sh
+echo tick >> "$SLEEP_LOG"
+SLEEP2EOF
+chmod +x "$shims/sleep"
+cat > "$shims/log" <<'LOG2EOF'
+#!/bin/sh
+echo "log: $*" >&2
+LOG2EOF
+chmod +x "$shims/log"
+: > "$work/sleeps"
+export SLEEP_LOG="$work/sleeps"
+printf stopped > "$work/init_svc"
+export DEFAULTS_SVC_FILE="$work/init_svc"
 
 conf=$work/options.conf
 export DEFAULTS_OPTIONS="$conf"
@@ -206,26 +226,7 @@ has "$work/err2" 'not writable' 'swappiness unwritable stderr'
 # waits for the vendor kernel-post-boot oneshot (bounded 120 s) and the rc
 # triggers only what init dispatches: boot_completed and charger, never an
 # init.svc property.
-printf stopped > "$work/init_svc"
-export DEFAULTS_SVC_FILE="$work/init_svc"
-cat > "$shims/getprop" <<'GPS2EOF'
-#!/bin/sh
-val=$(cat "${DEFAULTS_SVC_FILE:-/dev/null}" 2>/dev/null)
-if [ -n "$val" ]; then printf %s\n "$val"; fi
-GPS2EOF
-chmod +x "$shims/getprop"
-cat > "$shims/sleep" <<'SLEEP2EOF'
-#!/bin/sh
-: >> "$SLEEP_LOG"
-SLEEP2EOF
-chmod +x "$shims/sleep"
-cat > "$shims/log" <<'LOG2EOF'
-#!/bin/sh
-:
-LOG2EOF
-chmod +x "$shims/log"
-: > "$work/sleeps"
-export SLEEP_LOG="$work/sleeps"
+printf stopped > "$DEFAULTS_SVC_FILE"
 rc_path=$root/modules/defaults/overlay/init/defaults-swappiness.rc
 has "$rc_path" 'on property:sys.boot_completed=1' 'rc (boot_completed trigger)'
 ! grep -qE "on property:init.svc" "$rc_path" || fail "rc: an init.svc trigger never acts (tk-ef0a60)"

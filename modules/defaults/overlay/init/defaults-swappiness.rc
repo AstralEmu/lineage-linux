@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
-# The kernel post-boot oneshot also writes swappiness (init.kernel.post_boot.sh,
-# 100 on the Thor): start once its state becomes stopped to win the race, and
-# once more on boot_completed for a tree that has no post-boot script. Twice on
-# the Thor: the same value, and the sysctl resets at every boot anyway.
+# The kernel post-boot oneshot also writes swappiness
+# (init.kernel.post_boot.sh, 100 on the Thor), and property changes of
+# init.svc.* never dispatch property-trigger actions on this ROM (tk-ef0a60),
+# so the trigger stays on boot_completed and charger, the same triggers the
+# vendor uses for kernel-post-boot (init.qti.kernel.rc), and the helper waits
+# for that oneshot, bounded (defaults-swappiness.sh).
 service defaults-swappiness /vendor/bin/sh /vendor/bin/defaults-swappiness.sh
     class core
     user root
@@ -10,8 +12,8 @@ service defaults-swappiness /vendor/bin/sh /vendor/bin/defaults-swappiness.sh
     disabled
     oneshot
 
-on property:init.svc.kernel-post-boot=stopped
+on property:sys.boot_completed=1
     start defaults-swappiness
 
-on property:sys.boot_completed=1
+on charger
     start defaults-swappiness
