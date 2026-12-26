@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# The contract check of the built rootfs image (L36). One argument: a directory holding
+# rootfs.tar.xz (+ SHA256SUMS). Unpacks it and checks:
+#   - /sbin/init is the symlink to systemd, musl is the libc, no glibc loader is present;
+#   - the apk world, the repositories of the channel and the keys of both servers;
+#   - the paths the container contract names (contract/interfaces.json, PcTerminal containerd).
+# Every check prints one "ok <name>" line; a failure prints its reason and fails the run.
+set -euo pipefail
+die() { printf "verify-image: %s\n" "$*" >&2; exit 1; }
+ok() { printf "ok %s\n" "$1"; }
+(( $# == 1 )) || die "usage: verify-image.sh <image dir>"
+img=$(cd "$1" && pwd)
+[ -s "$img/rootfs.tar.xz" ] || die "$img/rootfs.tar.xz is missing"
+[ -f "$img/SHA256SUMS" ] || die "$img/SHA256SUMS is missing"
+(cd "$img" && sha256sum --check --strict SHA256SUMS) \
+	|| die "the checksums of $img do not match: rootfs.tar.xz was modified or truncated"
+ok checksums
+work=$(mktemp -d "${TMPDIR:-/tmp}/verify-image.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/root"
+tar -xJf "$img/rootfs.tar.xz" -C "$work/root"
+init=$(readlink -f "$work/root/sbin/init")
+[[ $init = */systemd/systemd ]] || die "/sbin/init points at $init, not at systemd"
+[ -x "$work/root/usr/lib/systemd/systemd" ] || die "the systemd binary is missing"
+ok init-systemd
+[ -e "$work/root/lib/ld-musl-aarch64.so.1" ] \
+	|| die "the musl loader of aarch64 (lib/ld-musl-aarch64.so.1) is missing"
+[ ! -e "$work/root/usr/lib/ld-linux-aarch64.so.1" ] \
+	|| die "a glibc loader is present: the image is not musl"
+ok musl-aarch64
+world=$work/root/etc/apk/world
+grep -qx "postmarketos-base-systemd" "$world" \
+	|| die "the world does not carry postmarketos-base-systemd: systemd is not installed"
+grep -qx "alpine-base" "$world" || die "the world does not carry alpine-base"
+ok world
+repos=$work/root/etc/apk/repositories
+grep -Eq "^https?://[^ ]*postmarketos[^ ]*/$" "$repos" \
+	|| die "the pmOS repository is not in /etc/apk/repositories"
+grep -Eq "^https?://[^ ]*extra-repos/systemd[^ ]*/$" "$repos" \
+	|| die "the pmOS systemd repository is not in /etc/apk/repositories"
+main_repo=$(grep -E "^https?://[^ ]*alpine[^ ]*/main/" "$repos" || true)
+community_repo=$(grep -E "^https?://[^ ]*alpine[^ ]*/community/" "$repos" || true)
+[ -n "$main_repo" ] && [ -n "$community_repo" ] \
+	|| die "the Alpine repositories are not in /etc/apk/repositories"
+ok repositories
+[ -f "$work/root/etc/apk/keys/build.postmarketos.org.rsa.pub" ] \
+	|| die "the postmarketOS key is not in etc/apk/keys"
+first_alpine_key=$(find "$work/root/etc/apk/keys" -name "alpine-devel*" -print -quit)
+[ -n "$first_alpine_key" ] || die "the Alpine keys are not in etc/apk/keys"
+ok keys
+grep -Fq "/run/pc-wayland" "$work/root/usr/lib/tmpfiles.d/30-pc-containerd.conf" \
+	|| die "tmpfiles.d does not create /run/pc-wayland (the runtime-dir the daemon mounts)"
+grep -Fq "/run/pc-x11" "$work/root/usr/lib/tmpfiles.d/30-pc-containerd.conf" \
+	|| die "tmpfiles.d does not create /run/pc-x11 (the mount point of the X11 bundle)"
+ok container-dirs
+grep -Fq "%sudo ALL=(ALL) NOPASSWD: ALL" "$work/root/etc/sudoers.d/50-pc-no-passwd" 2>/dev/null \
+	|| die "the passwordless sudo of the container user is not configured"
+ok sudo
+grep -Eq 'ID_LIKE="?alpine' "$work/root/etc/os-release" || die "the os-release is not Alpine based"
+[ -f "$work/root/etc/machine-id" ] || die "etc/machine-id is missing (systemd firstboot needs it)"
+ok os-release
+printf "verify-image: %s\n" "$img"
