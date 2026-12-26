@@ -599,7 +599,9 @@ class RealDefaultsTest(unittest.TestCase):
             [
                 "adaptive-refresh",
                 "apps",
+                "branding",
                 "defaults",
+                "dock",
                 "filesystems",
                 "linux",
                 "pixel-shift",

@@ -34,7 +34,7 @@ options="!check !strip !tracedeps"
 source="steam.sh
 	steam.desktop"
 sha512sums="
-	c2837ca57cda8e726e8dccb8b4de1f9d50d0d27eb8080cd7903d2e29c06c7e0c635b33111f95b27aeae65aaebbb18c60486aa43b79834d67ae539e0adcc35e26  steam.sh
+482ff59eb567fea0172102882f606200f084fa1b34ff6f87636bd4ef5bb0c78bfa8a9621beaad38d232b541d5f846d0e8c559bbd5620072038689b252c612b98  steam.sh
 	c8fbf81587d08c21473aa1b21a5387e1d6a26a8f6ae1ff6a58af810cff5ac7e147e27b16a76bdf2cbc50fe510538009f92461bd48f9088f5d9de7ae732424af4  steam.desktop
 "
 package() {

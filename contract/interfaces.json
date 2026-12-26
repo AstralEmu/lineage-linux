@@ -11,12 +11,6 @@
       "commit": "9c69fe94cb76698167b580dd24d7a0bc4f7ccd4d",
       "path": "packages/apps/PcTerminal"
     },
-    "Launcher3": {
-      "url": "https://github.com/mateusseiboth/android_packages_apps_Launcher3",
-      "commit": "0d4b98ed5b7e2119c4b4d27f319302d39945be09",
-      "path": "packages/apps/Launcher3",
-      "replaces": "LineageOS/android_packages_apps_Launcher3"
-    },
     "zstd": {
       "url": "https://github.com/LineageOS/android_external_zstd",
       "commit": "1bfdf8aef6bdec0e817c1f75aeaf382db22de668",
@@ -26,17 +20,23 @@
       "url": "https://github.com/LineageOS/android_system_vold",
       "commit": "98ced3cebfbd68ac216f0ed2a13e450fe237363c",
       "path": "system/vold"
+    },
+    "frameworks": {
+      "url": "https://github.com/LineageOS/android_frameworks_base",
+      "commit": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
+      "path": "frameworks/base",
+      "product_modules": false
     }
   },
   "modules": [
     {
       "name": "linux",
-      "description": "Linux application stack: the PcWayland compositor, the PcTerminal container daemon, the PC Launcher3 the entries render in, the zstd it needs and the container kernel fragment",
+      "description": "Linux application stack: the PcWayland compositor, the PcTerminal container daemon, the zstd it needs and the container kernel fragment",
       "sources": [
         "PcWayland",
         "PcTerminal",
         "zstd",
-        "Launcher3"
+        "frameworks"
       ],
       "patches": "modules/linux/patches",
       "files": [
@@ -44,6 +44,14 @@
         "modules/linux/manifest.xml",
         "modules/linux/overlay/BoardConfigExtra.mk",
         "modules/linux/overlay/kernel/container.config"
+      ]
+    },
+    {
+      "name": "branding",
+      "description": "Branding and recovery template: an optional boot animation, optional recovery pictures and recovery colours, all given by the caller; the tree keeps its own recovery revision",
+      "sources": [],
+      "files": [
+        "modules/branding/README.md"
       ]
     },
     {
@@ -130,7 +138,7 @@
     },
     {
       "name": "apps",
-      "description": "Preinstall the apps the caller declares (sources, hashes, licenses, default permissions), none built in",
+      "description": "A preconfigured Obtainium store: the store app, the export URLs it follows, the additional apps it lists, the optional Shizuku integration; nothing of Shizuku when the flag is off",
       "sources": [],
       "generator": "apps",
       "options": {
@@ -140,7 +148,42 @@
         }
       },
       "files": [
-        "modules/apps/README.md"
+        "modules/apps/README.md",
+        "modules/apps/overlay/obtainium/store.sh",
+        "modules/apps/overlay/obtainium/store.rc",
+        "modules/apps/overlay/obtainium/Android.bp",
+        "modules/apps/overlay/obtainium/parse.c",
+        "modules/apps/overlay/obtainium/prefs/obtainium-prefs.c",
+        "modules/apps/overlay/obtainium/prefs/prefs-merge.c",
+        "modules/apps/overlay/obtainium/prefs/prefs-merge.h",
+        "modules/apps/overlay/obtainium/prefs/obtainium-prefs.xml",
+        "modules/apps/overlay/obtainium/prefs/obtainium-prefs.rc",
+        "modules/apps/overlay/obtainium/prefs/Android.bp",
+        "modules/apps/overlay/shizuku/shizuku.sh",
+        "modules/apps/overlay/shizuku/shizuku-server.rc",
+        "modules/apps/overlay/shizuku/Android.bp",
+        "modules/apps/overlay/shizuku/Shizuku-API-LICENSE.txt",
+        "modules/apps/overlay/shizuku/Shizuku-NOTICE",
+        "modules/apps/overlay/sepolicy/obtainium_applist.te",
+        "modules/apps/overlay/sepolicy-neverallows.patch"
+      ]
+    },
+    {
+      "name": "dock",
+      "description": "Dock profiles: a Quick Settings tile choosing desktop windowing or the plain console behaviour, through the desktop mode developer option setting forced by a platform-signed app and a static resource overlay on the two support booleans",
+      "sources": [],
+      "files": [
+        "modules/dock/README.md",
+        "modules/dock/overlay/product.mk",
+        "modules/dock/overlay/tile/Android.bp",
+        "modules/dock/overlay/tile/AndroidManifest.xml",
+        "modules/dock/overlay/tile/res/values/strings.xml",
+        "modules/dock/overlay/tile/res/drawable/ic_dock.xml",
+        "modules/dock/overlay/tile/src/org/lineageos/dock/DockProfiles.java",
+        "modules/dock/overlay/tile/src/org/lineageos/dock/DockTileService.java",
+        "modules/dock/overlay/desktop/Android.bp",
+        "modules/dock/overlay/desktop/AndroidManifest.xml",
+        "modules/dock/overlay/desktop/res/values/config.xml"
       ]
     },
     {
@@ -155,8 +198,7 @@
         "modules/pixel-shift/overlay/res/values/config.xml",
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftPath.java",
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftSchedule.java",
-        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"
-      ]
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"      ]
     }
   ],
   "interfaces": [
@@ -329,7 +371,8 @@
         "stereo": "2",
         "mono": "1"
       },
-      "evidence": [        {
+      "evidence": [
+        {
           "source": "PcTerminal",
           "file": "containerd/src/audio.h",
           "pattern": "^#define AUDIO_DIR \"{dir}\"$"
@@ -504,23 +547,8 @@
           "pattern": "package=\"{package}\""
         },
         {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "PACKAGE = \"{package}\""
-        },
-        {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "CATEGORY = \"{category}\""
-        },
-        {
           "source": "PcWayland",
           "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
-          "pattern": "EXTRA_KEYWORDS = \"{keywords}\""
-        },
-        {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
           "pattern": "EXTRA_KEYWORDS = \"{keywords}\""
         },
         {
@@ -529,18 +557,8 @@
           "pattern": "EXTRA_CATEGORIES = \"{categories}\""
         },
         {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "EXTRA_CATEGORIES = \"{categories}\""
-        },
-        {
           "source": "PcWayland",
           "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
-          "pattern": "EXTRA_ACTION_IDS = \"{action_ids}\""
-        },
-        {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
           "pattern": "EXTRA_ACTION_IDS = \"{action_ids}\""
         },
         {
@@ -549,37 +567,9 @@
           "pattern": "EXTRA_ACTION_NAMES = \"{action_names}\""
         },
         {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "EXTRA_ACTION_NAMES = \"{action_names}\""
-        },
-        {
           "source": "PcWayland",
           "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
           "pattern": "EXTRA_CAN_UNINSTALL = \"{uninstall}\""
-        },
-        {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "EXTRA_CAN_UNINSTALL = \"{uninstall}\""
-        }
-      ]
-    },
-    {
-      "id": "launcher-task-identity",
-      "values": {
-        "prefix": "org.lineageos.pcwayland.app:"
-      },
-      "evidence": [
-        {
-          "source": "Launcher3",
-          "file": "src/com/android/launcher3/model/LinuxApps.kt",
-          "pattern": "TASK_PREFIX = \"{prefix}\""
-        },
-        {
-          "source": "PcWayland",
-          "file": "README.md",
-          "pattern": "{prefix}"
         }
       ]
     },
@@ -622,6 +612,19 @@
           "source": "tree",
           "file": "build/make/core/board_config.mk",
           "pattern": "^-include {extra}/BoardConfigExtra\\.mk"
+        }
+      ]
+    },
+    {
+      "id": "linux-apps-launcher-entries",
+      "values": {
+        "category": "org.lineageos.pcwayland.category.LINUX_APP"
+      },
+      "evidence": [
+        {
+          "source": "PcWayland",
+          "file": "src/org/lineageos/pcwayland/ShortcutSync.kt",
+          "pattern": "const val CATEGORY_LINUX_APP = \"{category}\""
         }
       ]
     }
@@ -776,9 +779,19 @@
       "pattern": "android.permission.UNLIMITED_SHORTCUTS_API_CALLS"
     },
     {
-      "id": "launcher3-model",
-      "file": "packages/apps/Launcher3/src/com/android/launcher3/model/LinuxApps.kt",
-      "present": true
+      "id": "frameworks-launcher-entries",
+      "file": "frameworks/base/services/core/java/com/android/server/pm/LauncherAppsService.java",
+      "pattern": "withPcWaylandLaunchers"
+    },
+    {
+      "id": "frameworks-launcher-category",
+      "file": "frameworks/base/services/core/java/com/android/server/pm/LauncherAppsService.java",
+      "pattern": "pcwayland\\.category\\.LINUX_APP"
+    },
+    {
+      "id": "frameworks-internal-shortcut-icon",
+      "file": "frameworks/base/core/java/android/content/pm/LauncherActivityInfoInternal.java",
+      "pattern": "getShortcutIcon"
     }
   ]
 }
