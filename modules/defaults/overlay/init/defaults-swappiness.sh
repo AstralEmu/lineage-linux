@@ -12,6 +12,20 @@
 CONF=${DEFAULTS_OPTIONS:-/vendor/etc/defaults/options.conf}
 PROC=${DEFAULTS_PROC:-/proc/sys/vm/swappiness}
 
+# kernel-post-boot (the vendor post-boot oneshot) writes swappiness after
+# boot_completed; property changes of init.svc.* never dispatch
+# property-trigger actions (tk-ef0a60), so the state is read directly here,
+# bounded: on time out the value stays untouched.
+slept=0
+while [ "$(getprop init.svc.kernel-post-boot)" != stopped ]; do
+    if [ "$slept" -ge 120 ]; then
+        log -t defaults-swappiness "kernel-post-boot never stopped; swappiness left untouched"
+        exit 1
+    fi
+    sleep 1
+    slept=$((slept + 1))
+done
+
 value=
 if [ -r "$CONF" ]; then
     value=$(sed -n 's/^vm_swappiness=//p' "$CONF" | head -n 1)

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="entry_title">Screen refresh rate</string>
+    <string name="tile_summary">Automatic or a fixed rate, driven by the app in use</string>
+    <string name="picker_title">Screen refresh rate</string>
+    <string name="auto_label">Automatic</string>
+    <string name="rate_label">%1$d Hz</string>
+    <dimen name="picker_padding">16dp</dimen>
+</resources>

@@ -35,6 +35,8 @@ jobs:
         run: bash modules/filesystems/tests/test.sh
       - name: pixel shift walk, service and packaging (host JVM)
         run: bash modules/pixel-shift/tests/test.sh
+      - name: adaptive refresh service, entry logic and packaging
+        run: bash modules/adaptive-refresh/tests/test.sh
 
   pins:
     name: patch sets and local manifest against the pins
