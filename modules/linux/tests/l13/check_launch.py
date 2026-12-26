@@ -21,6 +21,7 @@ CHECKS: list[tuple[str, str, Callable[..., list[str] | None]]] = []
 
 
 def check(ident, what):
+
     def register(fn):
         CHECKS.append((ident, what, fn))
         return fn
@@ -29,6 +30,7 @@ def check(ident, what):
 
 
 class App:
+
     def __init__(self, root):
         self.root = Path(root)
         self.files = {}
@@ -36,9 +38,8 @@ class App:
     def read(self, rel):
         if rel not in self.files:
             path = self.root / rel
-            self.files[rel] = (
-                path.read_text(encoding="utf-8") if path.is_file() else None
-            )
+            self.files[rel] = (path.read_text(
+                encoding="utf-8") if path.is_file() else None)
         return self.files[rel]
 
     def need(self, rel, *needles):
@@ -76,7 +77,9 @@ def d1(w, t):
     return missing
 
 
-@check("D2", "the compositor serves before the app is asked, on the daemon's socket")
+@check(
+    "D2",
+    "the compositor serves before the app is asked, on the daemon's socket")
 def d2(w, t):
     _, missing = w.need(
         LAUNCH,
@@ -100,7 +103,9 @@ def d2(w, t):
     return missing
 
 
-@check("D3", "the app's environment names the compositor socket the container serves")
+@check(
+    "D3",
+    "the app's environment names the compositor socket the container serves")
 def d3(w, t):
     _, missing = w.need(
         ENV,
@@ -134,14 +139,12 @@ def d4(w, t):
         return ["WindowHub.kt is missing"]
     bounds = text.index("WindowPlacement.launchBounds")
     guard = text.rfind("if (isFreeform)", 0, bounds)
-    return (
-        None
-        if guard != -1
-        else ["the launch bounds are set without asking the device (Freeform)"]
-    )
+    return (None if guard != -1 else
+            ["the launch bounds are set without asking the device (Freeform)"])
 
 
-@check("D5", "the installed image is the device's architecture, arm64 on the Thor")
+@check("D5",
+       "the installed image is the device's architecture, arm64 on the Thor")
 def d5(w, t):
     _, missing = t.need(
         INSTALLER,
@@ -181,26 +184,27 @@ def d6(w, t):
     )[1]
     manifest = t.read(TERM_MANIFEST) or ""
     alias = next(
-        (
-            block
-            for block in manifest.split("<activity-alias")
-            if ".RunActivity" in block[:120]
-        ),
+        (block for block in manifest.split("<activity-alias")
+         if ".RunActivity" in block[:120]),
         "",
     )
-    if not alias or "org.lineageos.pcterminal.permission.RUN" not in alias[:600]:
+    if not alias or "org.lineageos.pcterminal.permission.RUN" not in alias[:
+                                                                           600]:
         missing.append(
-            ".RunActivity is not an exported alias behind the RUN permission"
-        )
+            ".RunActivity is not an exported alias behind the RUN permission")
     return missing
 
 
-@check("D7", "the tap's exec runs the app on the container's own pty, its master kept by the daemon")
+@check(
+    "D7",
+    "the tap's exec runs the app on the container's own pty, its master kept by the daemon"
+)
 def d7(w, t):
     _, missing = t.need(
         SYSOPS,
-        "static long command_start_time(const char *proc, int pid)",
+        "long command_start_time(const char *proc, int pid)",
         "static void keep_pty(const char *proc, int master, int answer)",
+        "tail += 3;",
         "while (command_start_time(proc, pid) == start)",
         "run_entering_child(env, spec, slave, keep, answer[0], answer[1], status[1], report[1])",
         "keep = *pty;",
