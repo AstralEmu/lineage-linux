@@ -1007,12 +1007,22 @@ def generator(selection):
 
 def target_abi(tree, option):
     """The ABI of the {abi} asset placeholder: the caller's option, else the one
-    TARGET_CPU_ABI of the device board files ("" when they do not say)."""
+    TARGET_CPU_ABI of the device board files, else the ABI the build derives
+    from the one TARGET_ARCH of those files ("" when the board files say
+    neither)."""
     if option != "auto":
         return option
     boards = sorted(Path(tree).glob("device/*/*/BoardConfig*.mk"))
     found = set(board_value(boards, "TARGET_CPU_ABI"))
-    return found.pop() if len(found) == 1 else ""
+    if len(found) == 1:
+        return found.pop()
+    derived = {"arm64": "arm64-v8a", "arm": "armeabi-v7a"}
+    arches = set(board_value(boards, "TARGET_ARCH"))
+    if len(arches) == 1:
+        abi = derived.get(arches.pop())
+        if abi:
+            return abi
+    return ""
 
 
 def asset_wired(module):
