@@ -204,6 +204,39 @@ Whatever is left out (or dropped from a later call) leaves the upstream files
 of the tree in place. `modules/branding/README.md` holds the formats and the
 list of the colour cases.
 
+## The container image (L36)
+
+`pc-containerd` extracts a rootfs from a `rootfs.tar.xz` (PcTerminal `ImageIndex.kt`), and
+images.linuxcontainers.org serves no postmarketOS, so `image/build-image.sh` assembles the
+image: a postmarketOS/Alpine release channel with systemd as init, musl for aarch64, Discover
+(apk backend) as the Linux app store, and the extra apk repository of this project already in
+`/etc/apk/repositories`. No PackageKit is part of it: no packagekit* package is served
+by pmOS v26.12 or Alpine v3.25 (grepped 2026-12-22), the app store reads apk directly
+through `discover-backend-apk`, and no Flatpak package and no Steam package is
+preinstalled. No Debian image is built and no second distribution is carried:
+this rootfs is the one the container runs.
+
+The assembly runs in a real aarch64 VM (`qemu-system-aarch64`, the Alpine netboot system of the
+paired Alpine release): every package script and systemd preset of the target executes natively,
+and the host needs no binfmt_misc entry and no privileged container. The packages come from the
+pmOS release channel and Alpine mirrors that `pmaports/channels.cfg` pairs; the pmOS key is read
+from the channel branch of pmaports. The host compresses the streamed tar and writes:
+
+    out/pc-image/meta/1.0/index-system          (lines: distro;release;arch;variant;serial;path)
+    out/pc-image/images/postmarketos/<rel>/arm64/default/<serial>/{rootfs.tar.xz,SHA256SUMS}
+    out/pc-image/image-manifest.txt              (channel, Alpine pairing, serial, key, pkgs)
+
+The extra apk repository line is enabled only when its index is reachable and its key was given
+(`--apk-repo-key URL`); otherwise it stays a comment that apk skips, and the manifest records it.
+
+    bash image/build-image.sh                   # newest channel that answers (floor v25.06)
+    bash image/verify-image.sh <image dir>      # the contract check, also run by the build
+    bash tests/l36/test.sh                      # static, unit, red and end-to-end tests
+
+`patches/PcTerminal/0007-pc-containerd-postmarketos-base-packages.patch` teaches the daemon to
+provision the pmOS image like an Alpine one (apk, PipeWire): without it the first start of a
+container would install no sound or graphics stack.
+
 ## Repository layout
 
 - `contract/interfaces.json`: the pinned sources, the declared modules and the
