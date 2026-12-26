@@ -356,6 +356,40 @@ class ApplyTest(Temp):
             self.assertIn(module, fragment)
         self.assertEqual(apps.verify(self.dest), [])
 
+    def test_the_shizuku_apk_installs_on_the_server_partition(self):
+        # The ROM cfaedd4 proved the server loop: the script reads
+        # /system/priv-app/moe.shizuku.privileged.api/Shizuku.apk and the
+        # server's linker namespace reads the /system/lib64 libraries the
+        # module installs. The APK standing in /product ran in a classloader
+        # namespace that cannot use them (UnsatisfiedLinkError). So the
+        # privileged app installs on the system partition, beside its
+        # libraries, with its privapp permissions on the same partition.
+        self.apply(decl(shizuku=True))
+        blueprint = self.read("Android.bp")
+
+        def soong_block(marker: str) -> str:
+            start = blueprint.index(marker)
+            return blueprint[start : blueprint.index("\n}\n", start) + 3]
+
+        shizuku = soong_block('name: "moe.shizuku.privileged.api"')
+        self.assertIn("privileged: true", shizuku)
+        self.assertNotIn("product_specific", shizuku)
+        self.assertIn("product_specific", soong_block('name: "Obtainium"'))
+        self.assertNotIn(
+            "product_specific", soong_block('name: "privapp-permissions-shizuku"')
+        )
+        self.assertEqual(
+            apps.installed_paths(self.dest),
+            [
+                "product/app/Obtainium/Obtainium.apk",
+                "system/priv-app/moe.shizuku.privileged.api/Shizuku.apk",
+            ],
+        )
+        script = (ROOT / "modules/apps/overlay/shizuku/shizuku.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("/system/priv-app/moe.shizuku.privileged.api/Shizuku.apk", script)
+
     def test_toggling_shizuku_off_removes_its_files(self):
         self.apply(decl(shizuku=True))
         self.apply(decl(shizuku=False))
@@ -1700,6 +1734,42 @@ class NativeCompileTest(Temp):
             ),
         )
         self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
+
+    def test_the_lock_records_the_resolved_abi_and_the_rerun_reuses_it(self):
+        self.assertEqual(
+            apps.apply(self.dest, decl(), "arm64-v8a"),
+            ["Obtainium"],
+        )
+        lock = json.loads((self.dest / apps.LOCK).read_text(encoding="utf-8"))
+        self.assertEqual(lock.get("abi"), "arm64-v8a")
+        self.assertEqual(apps.recorded_abi(self.dest), "arm64-v8a")
+        # A rerun without a declaration keeps the store and the record.
+        self.assertEqual(apps.apply(self.dest, "", "arm64-v8a"), ["Obtainium"])
+        self.assertEqual(apps.recorded_abi(self.dest), "arm64-v8a")
+
+    def test_the_recorded_abi_of_a_fresh_destination_is_empty(self):
+        self.assertEqual(apps.recorded_abi(self.dest), "")
+
+    def test_the_recorded_abi_answers_empty_on_a_foreign_lock(self):
+        # An unreadable JSON: no record, and the apply itself fails loud.
+        self.dest.mkdir()
+        (self.dest / apps.LOCK).write_text("{ not json", encoding="utf-8")
+        self.assertEqual(apps.recorded_abi(self.dest), "")
+
+    def test_the_recorded_abi_answers_empty_for_a_non_string(self):
+        # A number where the abi belongs: not a record (and the apply reading
+        # the lock refuses it loud, its own refusal test).
+        self.dest.mkdir()
+        (self.dest / apps.LOCK).write_text(
+            json.dumps(
+                {"abi": 3, "sources": [], "apps": [], "shizuku": False, "records": []}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(apps.recorded_abi(self.dest), "")
+        with self.assertRaises(apps.AppsError):
+            apps.apply(self.dest, "", "arm64-v8a")
 
     def test_the_merge_helper_compiles_standalone(self):
         done = self.compile_c(

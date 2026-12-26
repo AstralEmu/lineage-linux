@@ -418,11 +418,13 @@ def _xml(root, body):
     return "\n".join([*lines, f"</{root}>"]) + "\n"
 
 
-def _etc(name, src, sub_dir):
+def _etc(name, src, sub_dir, partition="product"):
+    # The partition flag of soong installs the file on that partition; a
+    # prebuilt without it lands on the system partition.
+    flag = "    product_specific: true,\n" if partition == "product" else ""
     return (
         f'prebuilt_etc {{\n    name: "{name}",\n    src: "{src}",\n'
-        f'    filename_from_src: true,\n    sub_dir: "{sub_dir}",\n'
-        "    product_specific: true,\n}\n"
+        f'    filename_from_src: true,\n    sub_dir: "{sub_dir}",\n' + flag + "}\n"
     )
 
 
@@ -439,13 +441,20 @@ def _permission_file(kind, name, package, values):
 
 def _soong_app(record):
     # The android_app_import of one record; stem renames the installed APK.
+    # The partition follows the app: the privileged app is the server-carrying
+    # one, whose script loads the /system/lib64 libraries this module installs
+    # beside it - an APK standing in /product would run in a classloader
+    # namespace that cannot reach them (console cfaedd4, UnsatisfiedLinkError).
+    # The store itself stays a product app, as before the module split.
     entry = record["declared"]
     stem = record.get("stem", entry["name"])
     flags = {
         "skip_preprocessed_apk_checks": record["skip_checks"],
         "privileged": entry.get("privileged", False),
     }
-    extra = "".join(f"    {flag}: true,\n" for flag, on in flags.items() if on)
+    partition = "system" if entry.get("privileged") else "product"
+    flag = "    product_specific: true,\n" if partition == "product" else ""
+    extra = "".join(f"    {key}: true,\n" for key, on in flags.items() if on)
     filename = f'    filename: "{stem}.apk",\n' if stem != entry["name"] else ""
     head = (
         f'android_app_import {{\n    name: "{entry["name"]}",\n    apk: "{stem}.apk",\n'
@@ -455,7 +464,8 @@ def _soong_app(record):
         + filename
         + extra
         + "    dex_preopt: {\n        enabled: false,\n    },\n"
-        + "    product_specific: true,\n}\n"
+        + flag
+        + "}\n"
     )
 
 
@@ -504,7 +514,10 @@ def generated(records, declaration):
                 continue
             module, text = _permission_file(kind, name, package, entry[field])
             files[f"{module}.xml"] = text
-            blueprint.append(_etc(module, f"{module}.xml", sub_dir))
+            # A privapp permissions file stands on the partition of the APK
+            # that declares the permission; the server's partition above.
+            partition = "system" if kind == "privapp" else "product"
+            blueprint.append(_etc(module, f"{module}.xml", sub_dir, partition))
             packages.append(module)
     shizuku = next(
         (record for record in records if record["declared"] == SHIZUKU),
@@ -540,7 +553,9 @@ def generated(records, declaration):
             ["android.permission.WRITE_SECURE_SETTINGS"],
         )
         files[f"{module}.xml"] = text
-        blueprint.append(_etc(module, f"{module}.xml", "permissions"))
+        # The privapp permissions stand on the partition of the APK that
+        # declares the permission: the module's server-carrying app above.
+        blueprint.append(_etc(module, f"{module}.xml", "permissions", "system"))
         packages.append(module)
         for src, module in (
             ("Shizuku-LICENSE.txt", "Shizuku-LICENSE"),
@@ -582,7 +597,7 @@ def _read_lock_file(dest):
     # (declaration, records) of an earlier apply; ([], []) when none exists.
     path = Path(dest) / LOCK
     if not path.is_file():
-        return {"sources": [], "apps": [], "shizuku": False}, []
+        return {"sources": [], "apps": [], "shizuku": False}, [], ""
     try:
         lock = json.loads(path.read_text(encoding="utf-8"))
         declaration = {
@@ -590,6 +605,9 @@ def _read_lock_file(dest):
             "apps": lock["apps"],
             "shizuku": lock["shizuku"],
         }
+        recorded = lock.get("abi", "")
+        if recorded and not isinstance(recorded, str):
+            raise TypeError("not an abi the lock records")
         records = lock["records"]
         if (
             not isinstance(declaration["sources"], list)
@@ -603,7 +621,7 @@ def _read_lock_file(dest):
                 raise ValueError("not this module's apps")
     except (ValueError, KeyError, TypeError) as error:
         raise AppsError(f"{path}: unreadable lock: {error}") from error
-    return declaration, records
+    return declaration, records, recorded and recorded or ""
 
 
 def read_lock(dest):
@@ -739,17 +757,34 @@ def sepolicy_restore(tree, dest=""):
     return f"nothing to restore ({state})"
 
 
+def recorded_abi(dest):
+    """The abi the latest apply resolved, recorded in the lock; "" when no
+    apply recorded one (the caller's own answer stands)."""
+    dest = Path(dest) / LOCK
+    if not dest.is_file():
+        return ""
+    try:
+        recorded = json.loads(dest.read_text(encoding="utf-8")).get("abi", "")
+    except ValueError:
+        return ""
+    return recorded if isinstance(recorded, str) else ""
+
+
 def apply(dest, text, abi, get=None):
     # Write the module directory from a store declaration (text), or from the
     # one the lock already holds when text is empty. Return the app names.
+    # The abi argument resolved (never auto: the caller passes the answer the
+    # build or the tree or this lock gave) is recorded in the lock, so an
+    # apply or verify beside the build reuses it without guessing again.
     dest = Path(dest)
-    old_declaration, old = _read_lock_file(dest)
+    old_declaration, old, recorded = _read_lock_file(dest)
     if text:
         declaration = parse(text)
     elif old:
         declaration = old_declaration
     else:
         raise AppsError("no declaration: pass --apps with the store JSON")
+    recorded = recorded_abi(dest) if not abi else abi
     if get is None:
         token = os.environ.get("GITHUB_TOKEN", "")
 
@@ -767,6 +802,7 @@ def apply(dest, text, abi, get=None):
     lock = (
         json.dumps(
             {
+                "abi": recorded,
                 "sources": declaration["sources"],
                 "apps": declaration["apps"],
                 "shizuku": declaration["shizuku"],
@@ -791,7 +827,7 @@ def apply(dest, text, abi, get=None):
 def verify(dest, text=""):
     # Every difference between the module directory and its lock (offline).
     dest = Path(dest)
-    declaration, records = _read_lock_file(dest)
+    declaration, records, _recorded = _read_lock_file(dest)
     if not records:
         return [f"{dest / LOCK}: missing: re-run apply"]
     problems = []
@@ -823,12 +859,15 @@ def verify(dest, text=""):
 
 def installed_paths(dest):
     # The APK paths a finished build must carry, relative to the output.
+    # The partition follows the app (the server-carrying privileged one on
+    # the system partition, beside its libraries; the store in product).
     paths = []
     for record in read_lock(dest):
         entry = record["declared"]
         stem = record.get("stem", entry["name"])
         folder = "priv-app" if entry.get("privileged") else "app"
-        paths.append(f"product/{folder}/{entry['name']}/{stem}.apk")
+        partition = "system" if entry.get("privileged") else "product"
+        paths.append(f"{partition}/{folder}/{entry['name']}/{stem}.apk")
     return paths
 
 
