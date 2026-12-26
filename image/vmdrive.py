@@ -4,9 +4,17 @@
 # steps of the image build inside it and answers with the transcript. The steps are shell lines
 # sent on the tty; a step is done when the root prompt returns. qemu runs a real aarch64 kernel,
 # so the aarch64 post-install scripts of the packages are executed natively: no host binfmt.
-import json, os, select, subprocess, sys, time
+import json
+import os
+import select
+import subprocess
+import sys
+import time
+
 PROMPTS = ["localhost:~#", "~ #"]
 transcript = ""
+
+
 def read_until(proc, markers, deadline):
     global transcript
     tail = ""
@@ -28,51 +36,84 @@ def read_until(proc, markers, deadline):
             if m in tail:
                 return m
     return None
+
+
 def main():
     a = sys.argv
     if len(a) < 6:
-        sys.stderr.write("usage: vmdrive.py <kernel> <initrd> <log> <steps.json>"
-                         " [modloop-url] [boot-timeout-s]\n")
+        sys.stderr.write(
+            "usage: vmdrive.py <kernel> <initrd> <log> <steps.json>"
+            " [modloop-url] [boot-timeout-s]\n"
+        )
         return 1
     kernel, initrd, log_path, steps_path = a[1], a[2], a[3], a[4]
     modloop = a[5] if len(a) > 5 else None
     boot_timeout = int(a[6]) if len(a) > 6 else 420
-    steps = json.load(open(steps_path, encoding="utf-8"))
-    alpine_repo = os.environ.get("ALPINE_REPO",
-                                 "http://dl-cdn.alpinelinux.org/alpine/v3.25/main/")
+    with open(steps_path, encoding="utf-8") as f:
+        steps = json.load(f)
+    alpine_repo = os.environ.get(
+        "ALPINE_REPO", "http://dl-cdn.alpinelinux.org/alpine/v3.25/main/"
+    )
     if not modloop:
         sys.stderr.write("no modloop url: the kernel would fetch it from upstream\n")
         return 1
-    append = ("console=ttyAMA0 ip=dhcp "
-              "alpine_repo=" + alpine_repo + " "
-              "modloop=" + modloop)
-    cmd = ["qemu-system-aarch64", "-M", "virt", "-cpu", "max", "-smp", "4", "-m", "4096", "-nographic",
-           "-kernel", kernel, "-initrd", initrd, "-append", append,
-           "-device", "virtio-9p-pci,fsdev=hostshare,mount_tag=hostshare",
-           "-fsdev", "local,id=hostshare,path=" + os.environ["VM_SHARE"] + ",security_model=none",
-           "-nic", "user,model=virtio-net-pci"]
+    append = (
+        "console=ttyAMA0 ip=dhcp alpine_repo=" + alpine_repo + " modloop=" + modloop
+    )
+    cmd = [
+        "qemu-system-aarch64",
+        "-M",
+        "virt",
+        "-cpu",
+        "max",
+        "-smp",
+        "4",
+        "-m",
+        "4096",
+        "-nographic",
+        "-kernel",
+        kernel,
+        "-initrd",
+        initrd,
+        "-append",
+        append,
+        "-device",
+        "virtio-9p-pci,fsdev=hostshare,mount_tag=hostshare",
+        "-fsdev",
+        "local,id=hostshare,path=" + os.environ["VM_SHARE"] + ",security_model=none",
+        "-nic",
+        "user,model=virtio-net-pci",
+    ]
     sys.stderr.write("starting: " + " ".join(cmd) + "\n")
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, bufsize=0)
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=0,
+    )
     rc = 0
     try:
         if read_until(proc, ["login:"], time.time() + boot_timeout) is None:
             sys.stderr.write("TIMEOUT: no login prompt\n")
             rc = 2
         else:
-            proc.stdin.write(b"root\n"); proc.stdin.flush()
+            proc.stdin.write(b"root\n")
+            proc.stdin.flush()
             read_until(proc, PROMPTS, time.time() + 120)
             first = True
             for i, (c, tmo) in enumerate(steps, 1):
                 if not first:
                     read_until(proc, PROMPTS, time.time() + 30)
                 first = False
-                proc.stdin.write((c + "\n").encode()); proc.stdin.flush()
+                proc.stdin.write((c + "\n").encode())
+                proc.stdin.flush()
                 if read_until(proc, PROMPTS, time.time() + tmo) is None:
-                    sys.stderr.write("TIMEOUT on step %d: %s\n" % (i, c))
+                    sys.stderr.write(f"TIMEOUT on step {i}: {c}\n")
                     rc = 3
                     break
-            proc.stdin.write(b"poweroff -f\n"); proc.stdin.flush()
+            proc.stdin.write(b"poweroff -f\n")
+            proc.stdin.flush()
             try:
                 proc.wait(timeout=120)
             except subprocess.TimeoutExpired:
@@ -80,7 +121,10 @@ def main():
     finally:
         if proc.poll() is None:
             proc.kill()
-    open(log_path, "w", encoding="utf-8").write(transcript)
-    sys.stderr.write("qemu done rc: %s transcript: %s\n" % (rc, log_path))
+    with open(log_path, "w", encoding="utf-8") as f:
+        f.write(transcript)
+    sys.stderr.write(f"qemu done rc: {rc} transcript: {log_path}\n")
     return rc
+
+
 sys.exit(main())
