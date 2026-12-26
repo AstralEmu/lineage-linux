@@ -597,6 +597,7 @@ class RealDefaultsTest(unittest.TestCase):
         self.assertEqual(
             sorted(declared),
             [
+                "adaptive-refresh",
                 "apps",
                 "branding",
                 "defaults",

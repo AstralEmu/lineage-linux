@@ -814,7 +814,8 @@ class RealLinuxModuleTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn(
             "no module named nope in the contract "
-            "(declared: apps, branding, defaults, dock, filesystems, linux, pixel-shift)",
+            "(declared: adaptive-refresh, apps, branding, defaults, dock, "
+            "filesystems, linux, pixel-shift)",
             err,
         )
 
@@ -823,6 +824,7 @@ class RealLinuxModuleTest(unittest.TestCase):
         self.assertEqual(
             sorted(declared),
             [
+                "adaptive-refresh",
                 "apps",
                 "branding",
                 "defaults",
