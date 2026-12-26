@@ -65,8 +65,16 @@ int main(void)
 	if (fork() == 0) {
 		if (unshare(flags))
 			return 2;
-		/* In the new PID namespace this child is pid 1, still the caller's uid. */
-		_exit(getpid() == 1 && getuid() == 0 ? 0 : 3);
+		/* The daemon's sequence (sysops_linux.c run_namespace_child): root,
+		 * then one more fork whose child is the pid 1 of the PID namespace. */
+		if (getuid() != 0)
+			return 4;
+		pid_t init = fork();
+		if (init == 0)
+			_exit(getpid() == 1 && getuid() == 0 ? 0 : 3);
+		int code;
+		(void)wait(&code);
+		_exit(WIFEXITED(code) ? WEXITSTATUS(code) : 1);
 	}
 	int code;
 	(void)wait(&code);
