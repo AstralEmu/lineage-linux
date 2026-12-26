@@ -103,6 +103,14 @@ class PatchsetTest(unittest.TestCase):
     def cached_file(self):
         return self.tmp / "cache" / "Demo" / "change.txt"
 
+    def test_legacy_contract_reads_the_tree_top_patches_directory(self):
+        saved = patchset.ROOT
+        self.addCleanup(setattr, patchset, "ROOT", saved)
+        patchset.ROOT = self.tmp
+        contract = projects.load(self.contract)
+        sets, problems = patchset.all_sets(contract, self.contract)
+        self.assertEqual((sorted(sets), problems), (["Demo"], []))
+
     def run_any_tool(self, command, contract, *args):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
