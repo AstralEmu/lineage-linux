@@ -66,6 +66,16 @@ jobs:
         run: bash modules/linux/tests/l13/policy.sh
       - name: the Adreno importer of the compositor (L14)
         run: bash modules/linux/tests/l14/test.sh
+      - name: the container profile (L39)
+        run: bash modules/container-profile/tests/test.sh
+      # The SELinux compile probes need a newer checkpolicy than the runner's
+      # distro ships, so the pc-hid suite runs in the moving ubuntu:rolling image.
+      - name: the ROM helper of the containers for USB HID (L39)
+        run: >-
+          docker run --rm -v "$PWD:/src:ro" docker.io/library/ubuntu:rolling bash -c
+          'apt-get update -qq && apt-get install -y -qq --no-install-recommends
+          checkpolicy git ca-certificates python3 m4 gcc libc6-dev >/dev/null &&
+          bash /src/modules/pc-hid/tests/test.sh'
       - name: the Linux app launcher slots (L35)
         run: L35_CACHE="$RUNNER_TEMP/l35-pins" bash modules/linux/tests/l35/test.sh
       - name: the Linux app launcher entries of the framework (L48)
