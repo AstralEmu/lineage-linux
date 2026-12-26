@@ -1806,3 +1806,49 @@ class TargetAbiTest(unittest.TestCase):
     def test_no_board_words_and_no_explicit_option_stay_refused(self):
         tree = self.boards("nothing", "# nothing sets the abi\n")
         self.assertEqual(integrate.target_abi(tree, "auto"), "")
+
+
+class TargetAbiBuildAnswerTest(unittest.TestCase):
+    """The build's own TARGET_CPU_ABI wins over the board guessing: the value
+    the build itself exported is the one answer a full tree supports."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.board = self.tmp / "device/vendor/board"
+        self.board.mkdir(parents=True)
+        (self.board / "BoardConfig.mk").write_text(
+            "TARGET_CPU_ABI := arm64-v8a\n", encoding="utf-8"
+        )
+
+    def test_the_build_answer_wins_even_over_ambiguous_boards(self):
+        # The tree of a whole LineageOS checkout: many devices, many answers;
+        # the board guessing cannot answer, the build can.
+        (self.board / "BoardConfig.mk").write_text(
+            "TARGET_CPU_ABI := arm64-v8a\nTARGET_CPU_ABI := x86\n",
+            encoding="utf-8",
+        )
+        (self.tmp / "device/vendor/other").mkdir(parents=True)
+        (self.tmp / "device/vendor/other/BoardConfig.mk").write_text(
+            "TARGET_CPU_ABI := armeabi-v7a\n", encoding="utf-8"
+        )
+        with mock.patch.dict(os.environ, {"TARGET_CPU_ABI": "arm64-v8a"}):
+            self.assertEqual(integrate.target_abi(self.tmp, "auto"), "arm64-v8a")
+
+    def test_the_board_guessing_says_no_without_the_build_answer(self):
+        (self.board / "BoardConfig.mk").write_text(
+            "TARGET_CPU_ABI := arm64-v8a\nTARGET_CPU_ABI := x86\n",
+            encoding="utf-8",
+        )
+        env = {k: v for k, v in os.environ.items() if k != "TARGET_CPU_ABI"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(integrate.target_abi(self.tmp, "auto"), "")
+
+    def test_an_empty_build_answer_falls_back_to_the_boards(self):
+        with mock.patch.dict(os.environ, {"TARGET_CPU_ABI": ""}):
+            self.assertEqual(integrate.target_abi(self.tmp, "auto"), "arm64-v8a")
+
+    def test_an_explicit_option_beats_the_build_answer(self):
+        with mock.patch.dict(os.environ, {"TARGET_CPU_ABI": "arm64-v8a"}):
+            self.assertEqual(integrate.target_abi(self.tmp, "x86"), "x86")
