@@ -17,7 +17,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/private/obtainium_prefs.te
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,25 @@
 +# SPDX-License-Identifier: MPL-2.0
 +# Obtainium's private preferences: the type is declared by
 +# vendor/extra/apps/sepolicy-neverallows.patch (platform private policy,
@@ -41,6 +41,26 @@ index 0000000..0000000
 +# Obtainium's UID and data directory, from packages.list.
 +allow obtainium_prefs system_data_file:dir search;
 +allow obtainium_prefs packages_list_file:file r_file_perms;
++type obtainium_prefs_exec, exec_type, file_type, system_file_type;
++init_daemon_domain(obtainium_prefs)
+diff --git a/private/obtainium_applist.te b/private/obtainium_applist.te
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/private/obtainium_applist.te
+@@ -0,0 +1,12 @@
++# SPDX-License-Identifier: MPL-2.0
++# The domain of the obtainium-store service (modules/apps/overlay/obtainium)
++# and its exec label: platform private policy since the ROM cfaedd4
++# (156ea02): init could not execv /system_ext/bin/obtainium-store (avc: the
++# transition init -> obtainium_applist denied, the binary labelled
++# system_file, no file_contexts entry); the labels of the proven exec-label route
++# replaced the system_ext private policy of the earlier route.
++type obtainium_applist, domain, coredomain;
++type obtainium_applist_exec, exec_type, file_type, system_file_type;
++init_daemon_domain(obtainium_applist)
++typeattribute obtainium_applist netdomain;
++++allow obtainium_applist shell_exec:file rx_file_perms;+allow obtainium_applist toolbox_exec:file rx_file_perms;+allow obtainium_applist system_file:dir r_dir_perms;+allow obtainium_applist system_file:file rx_file_perms;++allow obtainium_applist system_data_file:dir search;+allow obtainium_applist packages_list_file:file r_file_perms;++allow obtainium_applist media_rw_data_file:dir create_dir_perms;+allow obtainium_applist media_rw_data_file:file create_file_perms;+allow obtainium_applist self:capability chown;+
 diff --git a/private/domain.te b/private/domain.te
 index 7d5869e..817230e 100644
 --- a/private/domain.te
@@ -113,3 +133,13 @@ index 0a40afd..86a8ba0 100644
    -installd
    -mediaprovider_app
 
+diff --git a/private/file_contexts b/private/file_contexts
+index 56977a1..574887b 100644
+--- a/private/file_contexts
++++ b/private/file_contexts
+@@ -1001,3 +1001,5 @@
+ #############################
+ # For casefolding_remover
+ /system/bin/casefolding_remover u:object_r:casefolding_remover_exec:s0
++/system_ext/bin/obtainium-store u:object_r:obtainium_applist_exec:s0
++/system_ext/bin/obtainium-prefs u:object_r:obtainium_prefs_exec:s0
