@@ -384,7 +384,7 @@ def all_sets(contract, contract_path):
     """The merged patch sets of every module declared by the contract."""
     declared = modules.load(contract_path)
     if not declared:
-        legacy = Path(contract_path).parent / "patches"
+        legacy = ROOT / "patches"
         if legacy.is_dir():
             return load_sets(contract, legacy)
         raise projects.ProjectError(
