@@ -6,7 +6,7 @@
 # PcTerminal's test_profile.c, run by the l6 harness.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
-work=$(mktemp -d container-profile.XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/container-profile.XXXXXX") || exit 2
 trap 'rm -rf "$work"' EXIT
 die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 has() { grep -Fq -- "$2" "$1" || die "$3: missing '$2' in $1"; }
