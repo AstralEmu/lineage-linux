@@ -98,7 +98,7 @@ class ImageWorkflowTest(unittest.TestCase):
     def test_it_assembles_and_publishes_the_image(self):
         self.assertIn("workflow_dispatch:", self.text)
         self.assertIn("schedule:", self.text)
-        self.assertIn("paths: [\"image/**\"", self.text)
+        self.assertIn('paths: ["image/**"', self.text)
         self.assertIn("bash image/build-image.sh", self.text)
         self.assertIn("gh release create pc-image", self.text)
         self.assertIn("gh release upload pc-image", self.text)
