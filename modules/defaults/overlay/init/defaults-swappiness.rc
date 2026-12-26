@@ -4,7 +4,9 @@
 # init.svc.* never dispatch property-trigger actions on this ROM (tk-ef0a60),
 # so the trigger stays on boot_completed and charger, the same triggers the
 # vendor uses for kernel-post-boot (init.qti.kernel.rc), and the helper waits
-# for that oneshot, bounded (defaults-swappiness.sh).
+# for the vendor completion signal vendor.post_boot.parsed, set after the
+# vendor's swappiness and governor writes, with the bounded kernel-post-boot
+# state as the fallback (defaults-swappiness.sh).
 service defaults-swappiness /vendor/bin/sh /vendor/bin/defaults-swappiness.sh
     class core
     user root
