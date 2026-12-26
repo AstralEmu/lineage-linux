@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.lineageos.refreshentry">
+
+    <uses-sdk android:minSdkVersion="31" />
+
+    <!-- The mode key write the service reads (Settings.System). -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+
+    <application
+        android:allowBackup="false"
+        android:label="@string/entry_title">
+
+        <!-- No LAUNCHER intent filter: the only entry point is the Settings
+             homepage tile (category com.android.settings.category.ia.homepage,
+             frameworks/base/packages/SettingsLib/src/com/android/settingslib/
+             drawer/CategoryKey.java). TileUtils queries EXTRA_SETTINGS WITH
+             the category of the tile: the intent filter must declare it too,
+             or Settings draws a section header with no row. -->
+        <activity
+            android:name=".AdaptiveRefreshEntryActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:label="@string/entry_title">
+            <intent-filter>
+                <action android:name="com.android.settings.action.EXTRA_SETTINGS" />
+                <category android:name="com.android.settings.category.ia.homepage" />
+            </intent-filter>
+            <meta-data
+                android:name="com.android.settings.category"
+                android:value="com.android.settings.category.ia.homepage" />
+            <meta-data
+                android:name="com.android.settings.summary"
+                android:resource="@string/tile_summary" />
+        </activity>
+    </application>
+</manifest>
