@@ -1006,12 +1006,16 @@ def generator(selection):
 
 
 def target_abi(tree, option):
-    """The ABI of the {abi} asset placeholder: the caller's option, else the one
-    TARGET_CPU_ABI of the device board files, else the ABI the build derives
-    from the one TARGET_ARCH of those files ("" when the board files say
-    neither)."""
+    """The ABI of the {abi} asset placeholder: the caller's option, else the
+    TARGET_CPU_ABI the build itself exported (the one answer a whole checkout
+    supports), else the one such value of the device board files, else the ABI
+    the build derives from the one TARGET_ARCH of those files ("" when the
+    board files say neither)."""
     if option != "auto":
         return option
+    answer = os.environ.get("TARGET_CPU_ABI", "")
+    if answer:
+        return answer
     boards = sorted(Path(tree).glob("device/*/*/BoardConfig*.mk"))
     found = set(board_value(boards, "TARGET_CPU_ABI"))
     if len(found) == 1:
