@@ -5,7 +5,7 @@
 # proves the takeover check bites, and the compiles of the module's policy
 # against the pinned platform policy. The pins come from the network; the
 # checkpolicy of the compile probes is upstream SELinuxProject (CHECKPOLICY or
-# on PATH, or the local l37 build), without one the test fails.
+# on PATH, or the local l39 build), without one the test fails.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/pc-hid-test.XXXXXX") || exit 2
@@ -184,8 +184,8 @@ lacks "$work/pc_hid.rules" 'neverallow' 'pc_hid.te (it names no neverallow)'
 sep_pin=50f04a0f2c10954c74fb4df1947db338332430d8
 cache=${PC_HID_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lineage-linux/l39}
 checkpolicy=${CHECKPOLICY:-}
-if [ -z "$checkpolicy" ]; then
-    checkpolicy="$(command -v checkpolicy)"
+if [ -z "$checkpolicy" ] && command -v checkpolicy >/dev/null 2>&1; then
+    checkpolicy=$(command -v checkpolicy)
 fi
 [ -n "$checkpolicy" ] || checkpolicy="$cache/selinux/checkpolicy/checkpolicy"
 [ -x "$checkpolicy" ] || die "no checkpolicy at $checkpolicy: install it or set CHECKPOLICY"
