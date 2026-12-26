@@ -604,6 +604,7 @@ class RealDefaultsTest(unittest.TestCase):
                 "dock",
                 "filesystems",
                 "linux",
+                "pc-image",
                 "pixel-shift",
             ],
         )

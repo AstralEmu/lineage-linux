@@ -163,7 +163,10 @@ A module without sources (nothing pinned, no patch set) declares `sources:
 []` only, with no `patches` key and at most an `options` object (one
 `{description, default}` per key): `apply` copies its `modules/<name>/overlay/`
 tree files to `vendor/extra/<name>/` and renders its options into
-`vendor/extra/<name>/options.conf`. The caller fills the values with
+`vendor/extra/<name>/options.conf`. A generator module keeps the same shape
+plus a `generator` key whose supply runs at every apply: `pc-image` resolves
+the container image into the tree (`tools/pc_image.py`), `apps` fetches its
+pinned apps. The caller fills the values with
 `--option KEY=VALUE` (repeatable), or the `module_options` input of the
 action and the workflow; a value already in the conf wins over the declared
 default, so a re-run without `--option` keeps it. The `defaults` module is
@@ -233,9 +236,28 @@ The extra apk repository line is enabled only when its index is reachable and it
     bash image/verify-image.sh <image dir>      # the contract check, also run by the build
     bash tests/l36/test.sh                      # static, unit, red and end-to-end tests
 
-`patches/PcTerminal/0007-pc-containerd-postmarketos-base-packages.patch` teaches the daemon to
-provision the pmOS image like an Alpine one (apk, PipeWire): without it the first start of a
-container would install no sound or graphics stack.
+`modules/linux/patches/PcTerminal/0010-pc-containerd-postmarketos-base-packages.patch`
+teaches the daemon to provision the postmarketOS image like an Alpine one (apk, PipeWire): without
+it a first-boot container would install no sound or graphics stack. The daemon patch set
+(`modules/linux/patches`) is what a ROM build applies to the pinned daemon, so it carries the
+postmarketOS profile and the embedded-image provisioning (0010 and 0009).
+
+## The container shipped in the ROM (L37)
+
+The ROM embeds the image. `.github/workflows/image.yml` assembles it on every channel roll
+(push to flow touching `image/**`, a dispatch, weekly) and publishes it as the `pc-image.zip`
+asset of the `pc-image` release, its sha256 on the release body. At ROM build time the
+`pc-image` module (`tools/pc_image.py`, the module's generator) resolves the youngest release:
+the body digest is verified, the single serial inside is verified against its `SHA256SUMS`, and
+the archive is recompressed xz to zstd streamed, in the format the daemon's provisioner reads.
+It lands in `vendor/extra/pc-image/image` with generated `PRODUCT_COPY_FILES` lines and the
+build installs it at `/system_ext/pc-image`, where the daemon provisions it at first boot: the
+sums verify again, then one container per user named after the index line's distro, and a
+refusal leaves nothing behind. `PC_IMAGE_LOCAL_DIR` points a locally built `out/pc-image`
+instead of the releases. Every owner decision holds: Discover is the app store of the image,
+the steam package comes from the signed apk repository through Discover and installs at the
+user's choice, and the privileged container profile stays a build option of the profile
+ticket (L39).
 
 ## Repository layout
 

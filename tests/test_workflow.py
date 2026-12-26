@@ -88,6 +88,32 @@ class NegativeScanTest(unittest.TestCase):
         self.assertEqual(sorted(matches), sorted(README_EXEMPT))
 
 
+class ImageWorkflowTest(unittest.TestCase):
+    """L37: the image workflow publishes the release the ROM supply resolves."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (ROOT / ".github/workflows/image.yml").read_text(encoding="utf-8")
+
+    def test_it_assembles_and_publishes_the_image(self):
+        self.assertIn("workflow_dispatch:", self.text)
+        self.assertIn("schedule:", self.text)
+        self.assertIn('paths: ["image/**"', self.text)
+        self.assertIn("bash image/build-image.sh", self.text)
+        self.assertIn("gh release create pc-image", self.text)
+        self.assertIn("gh release upload pc-image", self.text)
+
+    def test_the_body_line_carries_the_digest_the_supply_reads(self):
+        self.assertIn("pc-image.zip: sha256:", self.text)
+        note = (ROOT / "tools/pc_image.py").read_text(encoding="utf-8")
+        self.assertIn('ZIP_NOTE = "pc-image.zip: sha256:"', note)
+
+    def test_no_secret_and_no_prerelease_publishing(self):
+        self.assertNotIn("pull_request", self.text)
+        self.assertIn("contents: write", self.text)
+        self.assertNotIn("prerelease", self.text)
+
+
 class BrandingOptionsTest(unittest.TestCase):
     """The asset options of the branding module reach every layer of the run."""
 
