@@ -28,6 +28,10 @@ unchanged.
   daemon and the container kernel fragment name).
 - `overlay/kernel/container.config`: the kernel fragment copied into the kernel
   configs directory before the build.
+- The policy `overlay/sepolicy/pc_wayland.te`: the system_ext grants the
+  compositor's serving side and the catalog's direct icon reads need over the
+  pc-containerd policy the pins ship (L13), installed with the module's
+  SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS line.
 - The product fragment `vendor/extra/linux/product.mk`, generated from the
   Android.bp files of the sources by `tools/integrate.py` (frameworks/base
   contributes none).
@@ -53,6 +57,7 @@ Or from the command line, on a synced tree:
 The module carries its own tests under `tests/`: `tests/kernel/test.sh`
 (kernel fragment and its merge), `tests/l6`, `tests/l7`, `tests/l8`,
 `tests/l9`, `tests/l10`, `tests/l11`, `tests/l13`, `tests/l14`, `tests/l35`, `tests/l44` and the container
- origin/flow
 definitions `tests/Containerfile.l*`. Run one from the repository root, for
-example `bash modules/linux/tests/kernel/test.sh`; CI runs the same scripts.
+example `bash modules/linux/tests/kernel/test.sh`; CI runs the same scripts. The
+launch-chain suite also carries the SELinux test of the compositor grants,
+`tests/l13/policy.sh`.

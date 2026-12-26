@@ -60,6 +60,7 @@ jobs:
         run: L11_CACHE="$RUNNER_TEMP/l11-pins" bash modules/linux/tests/l11/test.sh
       - name: a Linux app starts from its launcher icon (L13)
         run: L13_CACHE="$RUNNER_TEMP/l13-pins" bash modules/linux/tests/l13/test.sh
+bash modules/linux/tests/l13/policy.sh
       - name: the Adreno importer of the compositor (L14)
         run: bash modules/linux/tests/l14/test.sh
       - name: the Linux app launcher slots (L35)
