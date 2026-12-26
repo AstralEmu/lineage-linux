@@ -21,6 +21,7 @@ CHECKS: list[tuple[str, str, Callable[..., list[str] | None]]] = []
 
 
 def check(ident, what):
+
     def register(fn):
         CHECKS.append((ident, what, fn))
         return fn
@@ -58,6 +59,7 @@ HUB = WAYLAND + "/WindowHub.kt"
 INSTALLER = "src/org/lineageos/pcterminal/Installer.kt"
 ARCH = "core/src/org/lineageos/pcterminal/core/DeviceArch.kt"
 RUNTIME = "containerd/src/runtime.c"
+SYSOPS = "containerd/src/sysops_linux.c"
 TERM_MANIFEST = "AndroidManifest.xml"
 
 
@@ -191,6 +193,23 @@ def d6(w, t):
         missing.append(
             ".RunActivity is not an exported alias behind the RUN permission"
         )
+    return missing
+
+
+@check(
+    "D7",
+    "the tap's exec runs the app on the container's own pty, its master kept by the daemon",
+)
+def d7(w, t):
+    _, missing = t.need(
+        SYSOPS,
+        "long command_start_time(const char *proc, int pid)",
+        "static void keep_pty(const char *proc, int master, int answer)",
+        "tail += 3;",
+        "while (command_start_time(proc, pid) == start)",
+        "run_entering_child(env, spec, slave, keep, answer[0], answer[1], status[1], report[1])",
+        "keep = *pty;",
+    )
     return missing
 
 
