@@ -164,7 +164,6 @@
         "modules/apps/overlay/shizuku/Android.bp",
         "modules/apps/overlay/shizuku/Shizuku-API-LICENSE.txt",
         "modules/apps/overlay/shizuku/Shizuku-NOTICE",
-        "modules/apps/overlay/sepolicy/obtainium_applist.te",
         "modules/apps/overlay/sepolicy-neverallows.patch"
       ]
     },
@@ -198,7 +197,8 @@
         "modules/pixel-shift/overlay/res/values/config.xml",
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftPath.java",
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftSchedule.java",
-        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"      ]
+        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"
+      ]
     }
   ],
   "interfaces": [
