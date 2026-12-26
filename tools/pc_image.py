@@ -202,7 +202,9 @@ def installed_paths(image: Path) -> list[str]:
     """The product-out paths of the placed image: the copy products of image.mk."""
     archive = verify_image(image)
     if archive is None:
-        raise PcImageError(f"{image}: no {ARCHIVE} placed (run integrate.py apply again)")
+        raise PcImageError(
+            f"{image}: no {ARCHIVE} placed (run integrate.py apply again)"
+        )
     rel = archive.relative_to(image).as_posix()
     return [
         "system_ext/pc-image/" + path

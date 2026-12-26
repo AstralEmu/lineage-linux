@@ -903,7 +903,10 @@ class CheckOutputTest(IntegrateWireTest):
             str(self.tree), str(out), integrate.CONTRACT, selection
         )
         self.assertTrue(
-            any(f"system_ext/pc-image/{pi.INDEX}: missing from the build" in p for p in problems),
+            any(
+                f"system_ext/pc-image/{pi.INDEX}: missing from the build" in p
+                for p in problems
+            ),
             problems,
         )
 
