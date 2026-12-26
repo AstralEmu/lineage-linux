@@ -348,16 +348,42 @@ class Forgejo:
 
     def list(self, show_done=False):
         state = "all" if show_done else "open"
-        return [self._view(i) for i in self.call(
-            "GET", self.base + "/issues?state=%s&type=issues&limit=50" % state) or []]
+        out, seen, page = [], set(), 1
+        # The server caps /issues at 50 per page, so an unpaginated list showed
+        # 50 of ~350 open tickets: a worker picking from it worked on 14 % of
+        # the board. Walk every page, dedupe by id, and stop when a page brings
+        # nothing new (a deployment that ignores `page` would otherwise spin).
+        while page <= 200:
+            chunk = self.call("GET", self.base + "/issues?state=%s&type=issues&limit=50&page=%d"
+                              % (state, page)) or []
+            fresh = [i for i in chunk if i.get("number") not in seen]
+            if not fresh:
+                break
+            seen.update(i.get("number") for i in fresh)
+            out += [self._view(i) for i in fresh]
+            if len(chunk) < 50:
+                break
+            page += 1
+        return out
 
     def read(self, tid):
         i = self.call("GET", "%s/issues/%s" % (self.base, tid))
-        notes, page = [], 1
-        while True:
-            chunk = self.call("GET", "%s/issues/%s/comments?limit=50&page=%d" % (self.base, tid, page)) or []
-            notes += [c.get("body") or "" for c in chunk]
-            if len(chunk) < 50:
+        notes, seen, page, step = [], set(), 1, 50
+        # Not every Forgejo deployment honours the page parameter: asking for
+        # page=2 can answer the first page again, and the old unbounded walk
+        # then spun forever on any issue with >= step comments. Stop as soon as
+        # a page brings no new comment id, and bound the walk at 200 pages
+        # (10 000 comments, far above any board ticket) so a server that keeps
+        # inventing ids can never hang the CLI again.
+        while page <= 200:
+            chunk = self.call("GET", "%s/issues/%s/comments?limit=%d&page=%d"
+                              % (self.base, tid, step, page)) or []
+            fresh = [c for c in chunk if c.get("id") not in seen]
+            if not fresh:
+                break
+            seen.update(c.get("id") for c in fresh)
+            notes += [c.get("body") or "" for c in fresh]
+            if len(chunk) < step:
                 break
             page += 1
         v = self._view(i)
@@ -573,18 +599,17 @@ class GitHub:
             st["gh_project"] = self.pid
             self.ctx.save(st)
         st = self.ctx.state()
-        if not (st.get("gh_field") and st.get("gh_options")):
-            f = self.gql('query($p:ID!){node(id:$p){... on ProjectV2{fields(first:30){nodes{... on ProjectV2SingleSelectField{id name options{id name}}}}}}}',
-                         p=self.pid)
-            nodes = ((f.get("node") or {}).get("fields") or {}).get("nodes") or []
-            sf = next((n for n in nodes if n and n.get("name") == "Status"), None)
-            if not sf:
-                raise BackendError("github project %s has no Status field" % self.pid)
+        if self._stale(st):
+            sf = self._status_field()
             opts = {o["name"].lower(): o["id"] for o in sf.get("options") or []}
+            if not (opts.get("in review") or opts.get("review")):
+                self._add_review_option(sf)
+                sf = self._status_field()
+                opts = {o["name"].lower(): o["id"] for o in sf.get("options") or []}
             pick = {
                 "todo": opts.get("todo") or opts.get("backlog"),
                 "in-progress": opts.get("in progress"),
-                "review": opts.get("in review") or opts.get("review") or opts.get("in progress"),
+                "review": opts.get("in review") or opts.get("review"),
                 "done": opts.get("done"),
             }
             if not all(pick.values()):
@@ -594,9 +619,34 @@ class GitHub:
             self.ctx.save(st)
         return "private project %s (%s)" % (title, self.pid)
 
+    @staticmethod
+    def _stale(st):
+        """No cached ids, or a cache written when review was an alias of in progress."""
+        opts = st.get("gh_options")
+        return not (st.get("gh_field") and opts) or opts.get("review") == opts.get("in-progress")
+
+    def _status_field(self):
+        f = self.gql('query($p:ID!){node(id:$p){... on ProjectV2{fields(first:30){nodes{... on ProjectV2SingleSelectField{id name options{id name color description}}}}}}}',
+                     p=self.pid)
+        nodes = ((f.get("node") or {}).get("fields") or {}).get("nodes") or []
+        sf = next((n for n in nodes if n and n.get("name") == "Status"), None)
+        if not sf:
+            raise BackendError("github project %s has no Status field" % self.pid)
+        return sf
+
+    def _add_review_option(self, sf):
+        """GitHub's default Status field has no review column. The update replaces the
+        whole option list: every existing option keeps its id, or items lose their value."""
+        opts = [{k: o[k] for k in ("id", "name", "color", "description")} for o in sf.get("options") or []]
+        at = next((i for i, o in enumerate(opts) if o["name"].lower() == "done"), len(opts))
+        opts.insert(at, {"name": "In Review", "color": "PURPLE",
+                         "description": "Work done, waiting for verification"})
+        self.gql("mutation($f:ID!,$o:[ProjectV2SingleSelectFieldOptionInput!]){updateProjectV2Field(input:{fieldId:$f,singleSelectOptions:$o}){clientMutationId}}",
+                 f=sf["id"], o=opts)
+
     def _meta(self):
         st = self.ctx.state()
-        if not (st.get("gh_field") and st.get("gh_options")):
+        if self._stale(st):
             self.ensure()
             st = self.ctx.state()
         return st
@@ -794,16 +844,49 @@ def backend_try(ctx, kind):
 
 
 def cmd_new(ctx, a):
+    """A ticket the gantt can launch: estimate and sub-agent brief required (owner 2026-12-20)."""
+    USAGE = ('usage: tk new "<title: the owner request, verbatim>" [<body>] '
+             '--minutes <positive number> --prompt "<sub-agent brief>" [--start]')
     start = "--start" in a
-    a = [x for x in a if x != "--start"]
-    if not a:
-        die('usage: tk new "<title: the owner request, verbatim>" [--start]')
-    if len(a) > 2 or any(x.startswith("--") for x in a):
-        die('usage: tk new "<title>" ["<body>"] [--start] (unknown option or extra argument: no ticket created)')
+    rest = [x for x in a if x != "--start"]
+
+    def take(name):
+        if name not in rest:
+            return None
+        i = rest.index(name)
+        if i + 1 >= len(rest) or not rest[i + 1]:
+            die("%s (%s needs a value: no ticket created)" % (USAGE, name))
+        v = rest[i + 1]
+        del rest[i:i + 2]
+        return v
+
+    minutes_raw = take("--minutes")
+    prompt = take("--prompt")
+    if any(x.startswith("--") for x in rest):
+        die("%s (unknown option: no ticket created)" % USAGE)
+    if not rest or len(rest) > 2:
+        die(USAGE)
+    if minutes_raw is None:
+        die("%s (--minutes <positive number> is required: no ticket created)" % USAGE)
+    try:
+        minutes = float(minutes_raw)
+    except ValueError:
+        die("%s (--minutes needs a number, got %r: no ticket created)" % (USAGE, minutes_raw))
+    if minutes <= 0:
+        die("%s (--minutes must be positive, got %r: no ticket created)" % (USAGE, minutes_raw))
+    if prompt is None or not prompt.strip():
+        die("%s (--prompt <sub-agent brief> is required: no ticket created)" % USAGE)
     init(ctx)
     b = backend(ctx)
-    tid = b.new(a[0], a[1] if len(a) > 1 else "")
+    tid = b.new(rest[0], rest[1] if len(rest) > 1 else "")
     print(tid)
+    sys.path.insert(0, os.path.join(tk_home(), "sched"))
+    import store as sched_store
+    try:
+        sched_store.estimate(ctx.top, [{"key": tid, "minutes": minutes, "prompt": prompt}])
+    except Exception as e:  # loud: a created ticket without its estimate would block the board
+        die("ticket %s was created but its estimate was refused (%s); "
+            "save it with tk/sched/cli.py estimate before launching" % (tid, e))
     if start:
         cmd_status(ctx, tid, "in-progress", b)
 
@@ -865,7 +948,27 @@ def cmd_handover(ctx, tid, why=""):
     print("%s handed over: shown to this repository's session until 'tk start %s'" % (tid, tid))
 
 
+BLOCKER_SHAPE = ("a blocker note must have these lines:\n"
+                 "  kind: command\n  claim: <what is blocked>\n  cmd: <command that still fails>\n"
+                 "or\n  kind: decision\n  claim: <what is blocked>\n  ref: <where the decision is asked>\n"
+                 "lift it later with a note: kind: unblocked")
+
+
+def malformed_blocker(text):
+    """True when a note announces a blocker the planner cannot read (owner 2026-12-20: blocked
+    tickets written as "kind: blocked-*" were never held and were relaunched in a loop)."""
+    if not re.search(r"(?im)^\s*(?:blocker\s+)?kind\s*[:=]\s*(block|command\b|decision\b)", text):
+        return False
+    fields = {}
+    for m in re.finditer(r"(?m)^\s*([A-Za-z]+)\s*:[ \t]*(.*?)\s*$", text):
+        fields.setdefault(m.group(1).lower(), m.group(2))
+    need = {"command": "cmd", "decision": "ref"}.get(fields.get("kind", "").lower())
+    return not (need and fields.get("claim") and fields.get(need))
+
+
 def cmd_note(ctx, tid, text):
+    if malformed_blocker(text):
+        die("note refused, ticket %s: %s" % (tid, BLOCKER_SHAPE))
     if frozen(backend(ctx).get(tid)):
         die("ticket %s is validated: frozen, no note. Open a new ticket for the follow-up." % tid)
     backend(ctx).note(tid, text)
@@ -980,7 +1083,7 @@ def forge_call(flavor, api, tok, method, path, body=None):
     return json.loads(raw) if raw else {}
 
 
-SELF_JOB = re.compile(r"^auto-merge\b")  # the merging job, named "auto-merge (...)" in every CI template
+SELF_JOB = re.compile(r"^auto-merge [(]")  # the merging job, named "auto-merge (...)" in every CI template
 
 
 def require_green(ctx, sha, call, target):
@@ -1012,11 +1115,25 @@ def require_green(ctx, sha, call, target):
 WORK_BRANCH = "flow"  # the only branch autonomous work merges into; develop and the default branch are the owner's
 
 
+def delete_merged_branch(flavor, api, tok, base, branch):
+    """The merged branch has no purpose left; a refused delete (a protected name)
+    only warns: the merge itself carries the proof."""
+    try:
+        forge_call(flavor, api, tok, "DELETE", "%s/git/refs/heads/%s" % (base, branch))
+    except BackendError as e:
+        sys.stderr.write("::warning::could not delete the merged branch %s: %s\n" % (branch, e))
+
+
 def pr_merge(ctx, branch, sha="", tid=""):
-    """Open a PR from branch into the work branch and merge it. Idempotent:
-    reuses an open PR of this repository into it; a long-lived or vanished
-    branch is a no-op, and a missing work branch refuses without any fallback.
-    Never echoes the token. Returns (merged, one-line verdict)."""
+    """Merge a tested branch into the work branch. On GitHub no pull request is
+    opened any more (owner order 2026-12-24: never an approval click; a pull
+    request authored by github-actions[bot] leaves its pull_request runs waiting
+    for one): the tested sha goes into the work branch through the merges API,
+    the merge commit message cites the branch and the ticket, and the merged
+    branch is deleted. A 204 (the work branch already contains the sha) is a
+    no-op; a 409 divergence or a 403 protection refusal fails loud. Forgejo keeps
+    its pull-request flow, unchanged. Long-lived, vanished and moved branches are
+    refused as before. Never echoes the token. Returns (merged, one-line verdict)."""
     flavor, api, slug, tok = forge_target(ctx)
     base = "/repos/" + slug
     info = forge_call(flavor, api, tok, "GET", base) or {}
@@ -1025,7 +1142,7 @@ def pr_merge(ctx, branch, sha="", tid=""):
         raise BackendError("default branch of %s unknown" % slug)
     if branch in (default, "develop", WORK_BRANCH):
         return False, "%s is a long-lived branch: nothing to merge" % branch
-    if not tid:  # before any PR is opened or merged
+    if not tid:  # before anything is merged
         return False, "::warning::no ticket id in %r: refusing to merge, work must be tracked" % branch
     if sha:
         try:
@@ -1044,39 +1161,45 @@ def pr_merge(ctx, branch, sha="", tid=""):
         if not sha:
             raise BackendError("tip of %s unknown: nothing proves it is green" % branch)
     require_green(ctx, sha, lambda path: forge_call(flavor, api, tok, "GET", path), (flavor, slug))
-    pulls = forge_call(flavor, api, tok, "GET", base + "/pulls?state=open&limit=50") or []
-    pr = next((p for p in pulls if (p.get("head") or {}).get("ref") == branch
-               and (((p.get("head") or {}).get("repo") or {}).get("full_name") or slug).lower() == slug.lower()
-               and (p.get("base") or {}).get("ref") == WORK_BRANCH), None)
     try:
         forge_call(flavor, api, tok, "GET", "%s/branches/%s" % (base, WORK_BRANCH))
     except BackendError as e:
         if "HTTP 404" in str(e):
             return False, "%s has no %s branch (create it from develop): nothing merged" % (slug, WORK_BRANCH)
         raise
-    if pr is None:
-        try:
-            pr = forge_call(flavor, api, tok, "POST", base + "/pulls",
-                            {"title": branch, "head": branch, "base": WORK_BRANCH})
-        except BackendError as e:
-            if "not permitted to create or approve pull requests" in str(e):
-                raise BackendError("%s. The job token may not open pull requests on this repository: give the job a "
-                                   "GitHub App token in TK_FORGE_TOKEN (see APP_SETUP.md of tk), the owner's choice. "
-                                   "The branch stays unmerged; never merge by hand over a red check." % e)
-            raise
-    num = pr.get("number")
-    # unverified AI code never merges itself where strangers can download it; unknown visibility counts as public
-    if flavor == "github" and info.get("private") is not True:
-        return False, "PR #%s (%s -> %s) is open: public GitHub repository or unknown visibility, merge left to a human" % (
-            num, branch, WORK_BRANCH)
     if flavor == "github":
-        forge_call(flavor, api, tok, "PUT", "%s/pulls/%s/merge" % (base, num),
-                   dict({"merge_method": "merge"}, **({"sha": sha} if sha else {})))
-    else:
-        forge_call(flavor, api, tok, "POST", "%s/pulls/%s/merge" % (base, num),
-                   dict({"Do": "merge"}, **({"head_commit_id": sha} if sha else {})))
+        # fail closed when the API does not even state the visibility: it never hides it on github.com
+        if "private" not in info:
+            return False, "%s visibility is unknown: merge left to a human, nothing opened" % slug
+        try:
+            r = forge_call(flavor, api, tok, "POST", base + "/merges",
+                           {"base": WORK_BRANCH, "head": sha,
+                            "commit_message": "Merge %s into %s (Ticket: %s)" % (branch, WORK_BRANCH, tid)})
+        except BackendError as e:
+            if "HTTP 409" in str(e):
+                raise BackendError("%s and %s have diverged, no merge: %s (branch from the current %s)"
+                                   % (sha[:8], WORK_BRANCH, e, WORK_BRANCH))
+            if "HTTP 403" in str(e):
+                raise BackendError("%s. The job token may not update the %s branch on this repository: give the job a "
+                                   "GitHub App token in TK_FORGE_TOKEN (see APP_SETUP.md of tk), the owner's choice. "
+                                   "The branch stays unmerged; never merge by hand over a red check." % (e, WORK_BRANCH))
+            raise
+        delete_merged_branch(flavor, api, tok, base, branch)
+        if not r:  # HTTP 204 without a body: the work branch already contains the tested sha
+            return True, "%s is already contained in %s: nothing to merge" % (sha[:8], WORK_BRANCH)
+        return True, "merged %s into %s with commit %s (no pull request)" % (
+            branch, WORK_BRANCH, (r.get("sha") or "?")[:8])
+    pulls = forge_call(flavor, api, tok, "GET", base + "/pulls?state=open&limit=50") or []
+    pr = next((p for p in pulls if (p.get("head") or {}).get("ref") == branch
+               and (((p.get("head") or {}).get("repo") or {}).get("full_name") or slug).lower() == slug.lower()
+               and (p.get("base") or {}).get("ref") == WORK_BRANCH), None)
+    if pr is None:
+        pr = forge_call(flavor, api, tok, "POST", base + "/pulls",
+                        {"title": branch, "head": branch, "base": WORK_BRANCH})
+    num = pr.get("number")
+    forge_call(flavor, api, tok, "POST", "%s/pulls/%s/merge" % (base, num),
+               dict({"Do": "merge"}, **({"head_commit_id": sha} if sha else {})))
     return True, "merged PR #%s (%s -> %s)" % (num, branch, WORK_BRANCH)
-
 
 CI_OK, CI_FAILED, CI_NOVERDICT, CI_NORUN, CI_UNREADABLE = 0, 1, 2, 3, 4
 
@@ -1473,10 +1596,9 @@ def cmd_ci(ctx, ref, result, jobs=None, sha=""):
     ref = branch name or ticket id; result = start|success|failure|review|
     merge|merged: start -> in-progress, success -> review, failure -> todo,
     review (with --jobs "a=success,b=failure") -> review plus a note naming
-    each job that did not succeed, nothing when all succeeded; merge opens a
-    PR into the default branch, merges it and only then moves to done
-    (merged -> done directly, kept for older pipelines).
-    """
+        each job that did not succeed, nothing when all succeeded; merge merges the
+    branch into the work branch (GitHub: the merges API, no pull request) and
+    only then moves to done (merged -> done directly, kept for older pipelines).    """
     m = re.match(r"(tk-[0-9a-f]+|L\d+|\d+)(?:-|$)", ref.rsplit("/", 1)[-1])
     # an id written in the name (or given as such) wins; a descriptive name is read from the trailer
     tid = m.group(1) if m else trailer_ticket(ctx, ref, sha)
@@ -2102,8 +2224,8 @@ def main(argv):
     elif c == "ci-status":
         sys.exit(cmd_ci_status(ctx, a))
     elif c == "new":
-        if any(x in ("-h", "--help") for x in a) or (a and a[0].startswith("-")):
-            die('usage: tk new "<title>" [options] (no ticket created)')
+        if any(x in ("-h", "--help") for x in a):
+            die('usage: tk new "<title>" [<body>] --minutes <positive number> --prompt "<brief>" [--start]')
         with_fallback(ctx, lambda: cmd_new(ctx, a))
     elif c in ("start", "review", "done"):
         if not a:

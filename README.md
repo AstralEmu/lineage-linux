@@ -9,8 +9,9 @@ module, [modules/linux](modules/linux/README.md), is a Linux application stack:
 - **PcTerminal / pc-containerd**: the container daemon and its terminal front end
   ([modules/linux/patches/PcTerminal](modules/linux/patches/PcTerminal)).
 - **zstd**: exposed to the container daemon ([modules/linux/patches/zstd](modules/linux/patches/zstd)).
-- **Kernel fragment**: the namespace, cgroup, Landlock and SysV IPC options the
-  container daemon needs ([modules/linux/overlay/kernel/container.config](modules/linux/overlay/kernel/container.config)).
+- **Kernel fragment**: the namespace, cgroup, Landlock and IPC-namespace
+  options the container daemon needs, through the POSIX message queues and
+  never the System V IPC the kernel requirement of the build forbids ([modules/linux/overlay/kernel/container.config](modules/linux/overlay/kernel/container.config)).
 - **Integration tools** under [tools/](tools): the local manifest of the pinned
   sources, the patch applier, the product/board/sepolicy wiring and the checks
   that verify a tree and its built product.
@@ -18,7 +19,7 @@ module, [modules/linux](modules/linux/README.md), is a Linux application stack:
 The [filesystems module](modules/filesystems/README.md) is the removable-volume
 half: btrfs and NTFS3 in the device kernel, the vold mounts (a volume blkid
 reports as "ntfs" goes through the in-kernel driver) and the sepolicy type the
-NTFS3 superblock is labelled with, applied the same way with `module:
+NTFS3 superblock is labelled with, applied the same way with `modules:
 filesystems`.
 
 Everything is applied into an existing LineageOS tree by the tooling in this
@@ -42,7 +43,7 @@ appends a marked block with
 `$(call inherit-product-if-exists, vendor/extra/product.mk)` to that device
 product makefile, leaving the rest of the file and of the tree untouched. When a
 tree carries several devices, pass `--device <codename>` to `apply` and
-`verify` (or set `ASTRALOID_DEVICE`); when no device product makefile is found,
+`verify` (or set `DEVICE`); when no device product makefile is found,
 the command stops and asks for the inherit line to be added by hand.
 
 Requirements on the runner: `repo`, `git` and `python3`. The sync of the
@@ -67,8 +68,10 @@ product/board/sepolicy wiring, and verifies the tree. Inputs:
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `tree` | (required) | Path of your synced LineageOS tree (it must hold `.repo`) |
-| `module` | `linux` | Extension module to install (declared under `modules` in `contract/interfaces.json`) |
-| `sources` | (the module's sources) | Contract sources to integrate; names a subset of the module's sources |
+| `modules` | every declared module | Space-separated extension modules to install; empty installs every module declared in `contract/interfaces.json` |
+| `manifest_only` | `false` | Only write the local manifests of the modules and export `LINUX_ANDROID_STACK` and `LINUX_ANDROID_MODULES`; no sync, apply or verify runs |
+| `apps` | | JSON object of the store: `sources` (Obtainium export URLs), `apps` (additional apps) and `shizuku` ([modules/apps/README.md](modules/apps/README.md)) |
+| `sources` | (the module's sources) | Contract sources to integrate; only with a single module named by `modules` |
 | `engine` | `host` | `host` runs on the runner; `podman` or `docker` runs inside a container from `image` (for a build done in a container) |
 | `image` | `python:3.12` | Container image for `engine` `podman` or `docker` |
 | `sync` | `true` | Run `repo sync` for the selected projects; `false` when your tree already has them |
@@ -76,6 +79,10 @@ product/board/sepolicy wiring, and verifies the tree. Inputs:
 | `local_path` | | Existing checkout of this repository on the runner instead of the action's own checkout |
 | `repository` | the action's repository | Another fork of this repository |
 | `ref` | the action's ref | Another branch, tag or commit of this repository |
+| `bootanimation` |  | Optional file of a boot animation (a zip with a `desc.txt`) to install as `TARGET_BOOTANIMATION`; empty adds none |
+| `recovery-images` |  | Optional directory of recovery pictures (`res-<density>/<picture>.png`) replacing the upstream ones; empty keeps the upstream pictures |
+| `recovery-colors` |  | Optional colours of the recovery UI, `NAME=RRGGBB` pairs (NAME is a `UIElement` case of `SetColor`); empty keeps the upstream colours |
+| `diagnostics` |  | Optional directory of the caller's diagnostics patches, one subdirectory per tree-relative repository path each holding `.patch` files; a patch that no longer applies stops the apply; empty patches nothing |
 
 ### Full job (reusable workflow)
 
@@ -96,10 +103,12 @@ jobs:
       build: true
 ```
 
-Inputs: `device` (required), `branch`, `variant`, `module`, `sources`, `manifest_url`,
+Inputs: `device` (required), `branch`, `variant`, `modules`, `sources`, `manifest_url`,
 `tree` (path of the tree, default `lineage`), `build` (default `false`),
 `runs_on` (JSON list of runner labels, default `["self-hosted","linux","x64"]`),
-`stack_repository` and `stack_ref` (where this repository is taken from).
+`stack_repository` and `stack_ref` (where this repository is taken from). The optional
+`bootanimation`, `recovery-images` and `recovery-colors` brand the boot animation and
+the recovery of the tree (the asset modules, such as `branding`); the `diagnostics` input takes a directory of the caller's patches, one subdirectory per tree-relative repository path each holding `.patch` files
 
 ### From the command line
 
@@ -111,8 +120,8 @@ python3 tools/use_linux_android.py --tree /path/to/lineage --stack .
 
 It restores earlier patches of the selected sources, writes the local manifest,
 syncs those projects, runs `tools/integrate.py apply` and then
-`tools/integrate.py verify`. Without `--module`, the default module `linux` is
-installed; `--sources` restricts the module to some of its sources. See
+`tools/integrate.py verify`. Without `--modules`, every declared module is
+installed; `--sources` restricts a single module to some of its sources. See
 `tools/use_linux_android.py --help` and `tools/integrate.py --help`.
 
 ## Extension modules
@@ -147,7 +156,7 @@ Adding a module for a maintainer:
    --module <name>`), `patches/<source>/` for the sources it patches,
    `overlay/`, `tests/` and a `README.md`.
 2. Declare it in the `modules` list of `contract/interfaces.json` with its
-   name, description, sources, `modules/<name>/patches` directory and files.
+   name, description, sources, `modules/<name>/patches` directory and files (an asset module declares an empty `sources` and carries no `patches`)
 3. Run `python3 tools/module_registry.py check` and the module tests.
 
 A module without sources (nothing pinned, no patch set) declares `sources:
@@ -159,8 +168,10 @@ tree files to `vendor/extra/<name>/` and renders its options into
 action and the workflow; a value already in the conf wins over the declared
 default, so a re-run without `--option` keeps it. The `defaults` module is
 one of these: first-boot defaults through standard Android settings keys.
+The `dock` module is another one: a Quick Settings tile choosing between the
+desktop windowing profile and the plain console behaviour of a docked device.
 
-One step per module in a caller's workflow: the `module` input picks the module
+One step per module in a caller's workflow: the `modules` input picks the modules
 the action or workflow installs. Only that module's manifest, patches, product
 fragment, board block and kernel fragment are written.
 
@@ -168,27 +179,60 @@ fragment, board block and kernel fragment are written.
       - name: Add the linux extension module
         uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
         with:
-          module: linux
+          modules: linux
           tree: ${{ github.workspace }}/lineage
 ```
 
-With `module` left out, `linux` is installed, as before.
+With `modules` left out, every declared module is installed.
+
+An asset module (empty `sources`) pins no project and carries no patch set:
+`branding` installs only what the caller gives it - the optional boot
+animation, the optional recovery pictures and the recovery colour codes:
+
+```yaml
+      - name: Add the branding
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: branding
+          tree: ${{ github.workspace }}/lineage
+          bootanimation: ${{ github.workspace }}/branding/bootanimation.zip
+          recovery-images: ${{ github.workspace }}/branding/recovery
+          recovery-colors: HEADER=#f2d974, MENU_BG=#141c45
+```
+
+Whatever is left out (or dropped from a later call) leaves the upstream files
+of the tree in place. `modules/branding/README.md` holds the formats and the
+list of the colour cases.
 
 ## Repository layout
 
 - `contract/interfaces.json`: the pinned sources, the declared modules and the
   interfaces checked between them.
 - `modules/`: one directory per extension module; `modules/linux/` is the
-  Linux application stack and `modules/defaults/` sets the first-boot defaults
-  over standard Android settings keys, values chosen by the caller;
-  `modules/pixel-shift/` shifts the content of OLED panels against burn-in.
+  Linux application stack, [`modules/apps/`](modules/apps/README.md) preinstalls
+  a preconfigured Obtainium store (export URLs, additional apps, Shizuku optional), `modules/defaults/` sets the first-boot defaults
+  over standard Android settings keys, values chosen by the caller,
+  `modules/pixel-shift/` shifts the content of OLED panels against burn-in, and
+  `modules/dock/` is the tile choosing desktop windowing or the plain console
+  over a docked device, and [`modules/branding/`](modules/branding/README.md) is
+  the branding template: the caller gives a boot animation, recovery pictures
+  and recovery colours, and nothing of them is baked in.
+- `apk-repo/`: the signed rolling apk repository, built by
+  `.github/workflows/apk-repo.yml` and published on GitHub Pages as the
+  package source the container image is meant to add: `fex-emu` (the FEX
+  Steam compatibility tool, built like the upstream SteamRT4 job, plus the
+  `fex-compat-tool` entry point the depot toolmanifest names and upstream
+  FEX does not build), `steam-runtime-arm64` (Valve's Steam Linux Runtime 4
+  arm64 compatibility tool) and `steam` (a wrapper that downloads the Valve
+  client at install time and starts it through FEX; nothing of the client
+  itself is redistributed).
 - `manifests/device.xml`: the Thor device manifest.
 - `tools/`: the module and manifest generators, the patch applier, the
-  integration tool, the pure-tree restore, the cleanup helper and the checks.
+  integration tool and the checks.
 - `.github/actions/linux-android/`: the composite action for an existing
   workflow.
 - `.github/workflows/integrate.yml`: the reusable workflow; `build.yml` builds
-  the ROM of this repository (standalone or with the Astraloid overlay).
+  the ROM of this repository on a one-shot dispatch.
 - `tests/`: offline unit tests run by `python3 -m unittest discover -s tests -p 'test_*.py'`.
 
 ## License

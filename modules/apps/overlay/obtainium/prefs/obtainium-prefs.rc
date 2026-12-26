@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MPL-2.0
+# Obtainium's settings live in its private shared_prefs, which the platform
+# neverallows reserve to app domains. This helper runs at Obtainium's own UID,
+# takes the data directory's SELinux context and creates the file with it, so
+# the app's later writes are not denied by MLS. The build exempts the
+# mlstrustedsubject class from those neverallows
+# (modules/apps/overlay/sepolicy-neverallows.patch); modules/apps/README.md
+# records the security compromise.
+service obtainium-prefs /system_ext/bin/obtainium-prefs /product/etc/obtainium/obtainium-prefs.xml dev.imranr.obtainium
+    class late_start
+    user media_rw
+    group media_rw package_info
+    capabilities SETUID SETGID
+    seclabel u:r:obtainium_prefs:s0
+

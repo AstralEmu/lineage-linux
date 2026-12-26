@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: MPL-2.0
+// Obtainium's defaults, merged at boot as the ROM service of the sibling
+// project proved them: the list is grouped by category, checks daily, and
+// the first-run screens are already seen. The installer-identity keys are
+// not shipped: with no root and, without the shizuku flag, no Shizuku,
+// Obtainium keeps its default installer.
+
+cc_binary {
+    name: "obtainium-prefs",
+    srcs: [
+        "obtainium-prefs.c",
+        "prefs-merge.c",
+    ],
+    cflags: ["-DOBTAINIUM_ANDROID=1", "-Wall", "-Wextra", "-Werror"],
+    shared_libs: ["libselinux"],
+    init_rc: ["obtainium-prefs.rc"],
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "obtainium-prefs-defaults",
+    src: "obtainium-prefs.xml",
+    filename_from_src: true,
+    sub_dir: "obtainium",
+    product_specific: true,
+}
+

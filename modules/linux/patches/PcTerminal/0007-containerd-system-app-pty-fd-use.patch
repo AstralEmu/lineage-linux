@@ -1,0 +1,17 @@
+diff --git a/containerd/sepolicy/private/pc_containerd.te b/containerd/sepolicy/private/pc_containerd.te
+index 88e1df5..aa80267 100644
+--- a/containerd/sepolicy/private/pc_containerd.te
++++ b/containerd/sepolicy/private/pc_containerd.te
+@@ -12,6 +12,11 @@
+ # The system app (PcTerminal, the compositor) of any user talks to the socket.
+ unix_socket_connect(system_app, pc_containerd, pc_containerd)
+ 
++# The exec reply hands the pty master fd (devpts) to the system app by SCM_RIGHTS: the
++# kernel truncates the control message without the fd use grant, and PcTerminal then
++# reports the container service as not running (truncated when receiving file descriptors).
++allow system_app devpts:fd use;
++
+ # The compositor's sound pipes (PcWayland's AudioHub, AudioOut, MicIn; Fifos.open): it lists
+ # /data/misc/pc-wayland/<user>/audio and watches it and its parent with inotify for pipes coming and going, then
+ # opens each <container>.out and .in for reading and writing (FIONREAD on the microphone's), making one again
+

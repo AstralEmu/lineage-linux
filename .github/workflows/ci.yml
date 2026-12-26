@@ -39,7 +39,7 @@ jobs:
   pins:
     name: patch sets and local manifest against the pins
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
@@ -62,6 +62,12 @@ jobs:
         run: L13_CACHE="$RUNNER_TEMP/l13-pins" bash modules/linux/tests/l13/test.sh
       - name: the Adreno importer of the compositor (L14)
         run: bash modules/linux/tests/l14/test.sh
+      - name: the Linux app launcher slots (L35)
+        run: L35_CACHE="$RUNNER_TEMP/l35-pins" bash modules/linux/tests/l35/test.sh
+      - name: the Linux app launcher entries of the framework (L48)
+        run: L48_CACHE="$RUNNER_TEMP/l48-pins" bash modules/linux/tests/l48/test.sh
+      - name: the pty fd of the exec reply reaches the terminal app (L40)
+        run: L40_CACHE="$RUNNER_TEMP/l40-pins" bash modules/linux/tests/l40/test.sh
       - name: the host tools of the input suite (wayland headers, C compiler)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libwayland-bin libxkbcommon-dev
       - name: touch, keyboard, gamepad and the second screen reach the container (L9)

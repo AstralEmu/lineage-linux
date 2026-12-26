@@ -5,7 +5,7 @@
 # host replays the vold patch against its checkout.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
-TMPDIR=${TMPDIR:-$HOME/.cache/astraloid/tmp}
+TMPDIR=${TMPDIR:-$HOME/.cache/linux-android/tmp}
 mkdir -p "$TMPDIR"
 export TMPDIR
 work=$(mktemp -d "$TMPDIR/filesystems-test.XXXXXX")
@@ -36,11 +36,11 @@ if grep -Eq '^CONFIG_[A-Z0-9_]+=m$' "$fragment"; then
 fi
 
 # The sepolicy type and the genfscon label the build compiles (tk-dd0d7d design).
-te=$root/modules/filesystems/overlay/sepolicy/astraloid_filesystems.te
-has "$te" 'type astraloid_ntfs3, sdcard_type, fs_type, mlstrustedobject;' 'astraloid_filesystems.te'
-has "$root/modules/filesystems/overlay/sepolicy/genfs_contexts" 'genfscon ntfs3 / u:object_r:astraloid_ntfs3:s0' 'genfs_contexts'
+te=$root/modules/filesystems/overlay/sepolicy/filesystems_ntfs3.te
+has "$te" 'type filesystems_ntfs3, sdcard_type, fs_type, mlstrustedobject;' 'filesystems_ntfs3.te'
+has "$root/modules/filesystems/overlay/sepolicy/genfs_contexts" 'genfscon ntfs3 / u:object_r:filesystems_ntfs3:s0' 'genfs_contexts'
 
-# The vold patch: the content the Astraloid ROM build ran (tk-dd0d7d).
+# The vold patch: the content the ROM build ran (tk-dd0d7d).
 patch=$root/modules/filesystems/patches/vold/0001-mount-btrfs-and-ntfs3-volumes.patch
 [ -s "$patch" ] || die "the vold patch is missing"
 for file in fs/Btrfs.cpp fs/Btrfs.h fs/Ntfs.cpp model/PublicVolume.cpp Utils.cpp Android.bp; do
@@ -66,7 +66,7 @@ grep -Fq "\"commit\": \"$vold_pin\"" "$root/contract/interfaces.json" \
 has "$root/modules/filesystems/README.md" 'kernel sources are required' 'README.md'
 
 # With the synced tree of a build on this host: the vold checkout takes the patch.
-tree=${ASTRALOID_HOME:-$HOME/.cache/astraloid}/tree
+tree=${LINUX_ANDROID_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/linux-android}/tree
 if [ -e "$tree/system/vold/.git" ]; then
     if git -C "$tree/system/vold" apply --check "$patch" 2>/dev/null; then
         :

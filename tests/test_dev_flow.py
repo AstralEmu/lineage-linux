@@ -87,12 +87,9 @@ class ConcurrencyTest(unittest.TestCase):
     def test_two_literal_groups_collide(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            (base / "a.yml").write_text(
-                "concurrency:\n  group: ci-x\n", encoding="utf-8"
-            )
-            (base / "b.yml").write_text(
-                "concurrency:\n  group: ci-x\n", encoding="utf-8"
-            )
+            text = "concurrency:\n  group: ci-x\n"
+            for name in ("a.yml", "b.yml"):
+                (base / name).write_text(text, encoding="utf-8")
             (base / "c.yml").write_text(
                 "concurrency:\n  group: ${{ github.workflow }}-ci-x\n",
                 encoding="utf-8",
@@ -135,19 +132,23 @@ class TkWorkflowTest(unittest.TestCase):
         self.assertIn("TK_FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}", self.auto)
 
     def test_auto_merge_merges_the_tested_commit_pinned(self):
-        self.assertIn(r"\"sha\":\"$SHA\"", self.auto)
-        self.assertIn("merge_method", self.auto)
-        self.assertIn('"$api/pulls/$number/merge"', self.auto)
-        self.assertIn('.get("merged")', self.auto)
-        self.assertIn("curl -fsSL -X DELETE", self.auto)
-        self.assertIn('"$api/git/refs/heads/$REF"', self.auto)
-        self.assertIn('[ "$code" = 409 ]', self.auto)
-        self.assertIn('if [ "$code" != 200 ]', self.auto)
+        # owner 2026-12-24 (tk-50528d): no pull request any more; the vendored tk
+        # merges the tested sha straight into flow through the merges API, cites the
+        # branch and the ticket in the merge commit, and deletes the branch.
+        tk = (ROOT / ".tk/bin/tk").read_text(encoding="utf-8")
+        self.assertIn('"/merges"', tk)
+        self.assertIn('"commit_message": "Merge %s into %s (Ticket: %s)"', tk)
+        self.assertIn('"base": WORK_BRANCH', tk)
+        self.assertIn("git/refs/heads/", tk)
+        self.assertIn("HTTP 409", tk)
+        self.assertIn("APP_SETUP.md", tk)
+        self.assertIn("delete_merged_branch", tk)
+        self.assertIn("already contained in %s: nothing to merge", tk)
 
     def test_the_job_token_stays_read_only_outside_auto_merge(self):
         self.assertIn("permissions:\n  contents: read\n", self.text)
         self.assertIn("contents: write", self.auto)
-        self.assertIn("pull-requests: write", self.auto)
+        self.assertNotIn("pull-requests: write", self.auto)
 
 
 class AlignedRepositoryTest(unittest.TestCase):

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -375,10 +376,13 @@ class IntegrateTest(Fixture):
                 out=lambda _l: None,
             )
         lines = log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(lines), 2, lines)
+        self.assertEqual(len(lines), 3, lines)
         self.assertIn("/stack/tools/local_manifest.py", lines[0])
         self.assertIn(
-            "/stack/tools/integrate.py apply /tree --source NoPatch", lines[1]
+            "/stack/tools/apps_module.py sepolicy-restore --tree /tree", lines[1]
+        )
+        self.assertIn(
+            "/stack/tools/integrate.py apply /tree --source NoPatch", lines[2]
         )
 
     def test_unknown_sources_and_bad_engine_are_refused(self):
@@ -425,7 +429,7 @@ class IntegrateTest(Fixture):
             self.assertIn("exit 4", str(raised.exception))
             calls = log.read_text(encoding="utf-8").splitlines()
             joined = "\n".join(calls)
-            self.assertEqual(len(calls), 4, joined)
+            self.assertEqual(len(calls), 5, joined)
             self.assertIn("myimage", calls[0])
             self.assertIn(f"{self.tree.resolve()}:/tree", calls[0])
             self.assertIn(
@@ -434,12 +438,15 @@ class IntegrateTest(Fixture):
             )
             self.assertIn("/stack/tools/local_manifest.py", calls[1])
             self.assertIn(
+                "/stack/tools/apps_module.py sepolicy-restore --tree /tree", calls[2]
+            )
+            self.assertIn(
                 "/stack/tools/integrate.py apply /tree --source App --source Daemon",
-                calls[2],
+                calls[3],
             )
             self.assertIn(
                 "/stack/tools/integrate.py verify /tree --source App --source Daemon",
-                calls[3],
+                calls[4],
             )
             log.write_text("", encoding="utf-8")
             use_linux_android.run(
@@ -516,3 +523,408 @@ class MainTest(Fixture):
                 str(ROOT / "tools/use_linux_android.py"), run_name="__main__"
             )
         self.assertEqual(exited.exception.code, 0)
+
+
+class AssetModuleTest(Fixture):
+    """The asset module of the contract: no manifest, no sync, the options go through."""
+
+    def setUp(self):
+        super().setUp()
+        contract_file = self.stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        contract["modules"] = [
+            {
+                "name": "branding",
+                "description": "the caller's own branding",
+                "sources": [],
+                "files": ["modules/branding/README.md"],
+            }
+        ]
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+        (self.stack / "modules/branding").mkdir(parents=True)
+        (self.stack / "modules/branding/README.md").write_text(
+            "# branding\n", encoding="utf-8"
+        )
+        self.recovery = self.tree / "bootable/recovery"
+        (self.recovery / "recovery_ui").mkdir(parents=True)
+        (self.recovery / "recovery_ui/screen_ui.cpp").write_text(
+            "void ScreenRecoveryUI::SetColor(UIElement e) const {\n}\n",
+            encoding="utf-8",
+        )
+        git("init", "-q", ".", cwd=self.recovery)
+        git("add", "-A", cwd=self.recovery)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+            cwd=self.recovery,
+        )
+
+    def run_asset(self, **kwargs):
+        out = io.StringIO()
+        options = {
+            "engine": "host",
+            "sync": False,
+            "module": "branding",
+            "out": out.write,
+        }
+        options.update(kwargs)
+        use_linux_android.run(self.tree, self.stack, **options)
+        return out.getvalue()
+
+    def test_an_asset_module_runs_without_a_manifest_or_a_sync(self):
+        out = self.run_asset()
+        self.assertEqual(
+            sorted(p.name for p in (self.tree / ".repo/local_manifests").iterdir()),
+            ["branding.xml", "caller.xml"],
+        )
+        self.assertIn("use_linux_android: ", out)
+        self.assertIn(": branding", out)
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("branding", board)
+        self.assertNotIn("TARGET_BOOTANIMATION", board)
+
+    def test_the_options_reach_the_tree(self):
+        anim = self.tmp / "bootanimation.zip"
+        with zipfile.ZipFile(anim, "w") as archive:
+            archive.writestr("desc.txt", "10 10 1\np 0 0 p0\n")
+        self.run_asset(bootanimation=str(anim))
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "TARGET_BOOTANIMATION := vendor/extra/branding/bootanimation.zip",
+            board,
+        )
+        self.assertEqual(
+            (self.tree / "vendor/extra/branding/bootanimation.zip").read_bytes(),
+            anim.read_bytes(),
+        )
+
+    def test_a_container_sees_the_assets_of_the_caller(self):
+        anim = self.tmp / "outside" / "bootanimation.zip"
+        art = self.tmp / "outside" / "art"
+        art.mkdir(parents=True)
+        anim.write_bytes(b"zip")
+        calls = []
+        with mock.patch.object(
+            use_linux_android.subprocess,
+            "run",
+            lambda argv, **_: calls.append(argv) or mock.Mock(returncode=0),
+        ):
+            self.run_asset(
+                engine="podman",
+                bootanimation=os.path.relpath(anim),
+                recovery_images=str(art),
+            )
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
+        self.assertEqual(len(calls), 4)
+        for argv in tools:
+            self.assertIn(f"{anim.resolve()}:/assets/0:ro", argv)
+            self.assertIn(f"{art.resolve()}:/assets/1:ro", argv)
+            self.assertEqual(argv[argv.index("--bootanimation") + 1], "/assets/0")
+            self.assertEqual(argv[argv.index("--recovery-images") + 1], "/assets/1")
+
+    def test_a_missing_asset_is_refused_before_the_engine_runs(self):
+        for name in ("bootanimation", "recovery_images"):
+            with self.assertRaises(use_linux_android.StackError) as raised:
+                self.run_asset(**{name: str(self.tmp / "absent")})
+            self.assertIn("no such file or directory", str(raised.exception))
+
+    def test_the_picture_and_colour_options_reach_the_tools(self):
+        art = self.tmp / "art"
+        art.mkdir()
+        calls = []
+        with mock.patch.object(
+            use_linux_android.subprocess,
+            "run",
+            lambda argv, **_: calls.append(argv) or mock.Mock(returncode=0),
+        ):
+            self.run_asset(recovery_images=str(art), recovery_colors="HEADER=#111111")
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
+        for argv in tools:
+            self.assertEqual(argv[argv.index("--recovery-images") + 1], str(art))
+            self.assertEqual(
+                argv[argv.index("--recovery-colors") + 1], "HEADER=#111111"
+            )
+
+    def test_the_diagnostics_directory_reaches_the_tools(self):
+        root = self.tmp / "diag"
+        (root / "packages/apps/SetupWizard").mkdir(parents=True)
+        calls = []
+        with mock.patch.object(
+            use_linux_android.subprocess,
+            "run",
+            lambda argv, **_: calls.append(argv) or mock.Mock(returncode=0),
+        ):
+            self.run_asset(diagnostics=str(root))
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
+        self.assertTrue(tools, calls)
+        for argv in tools:
+            self.assertEqual(argv[argv.index("--diagnostics") + 1], str(root))
+
+    def test_the_sources_of_an_asset_module_are_refused(self):
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            self.run_asset(sources="App")
+        self.assertIn("has no sources", str(raised.exception))
+
+
+class ModulesPlanTest(unittest.TestCase):
+    """The --modules plan: every declared module, or the named ones (L31)."""
+
+    def build_stack(self, contract):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stack = Path(tmp.name)
+        (stack / "contract").mkdir()
+        (stack / "contract/interfaces.json").write_text(
+            json.dumps(contract), encoding="utf-8"
+        )
+        return stack
+
+    def modules_stack(self):
+        stack = self.build_stack(
+            {
+                "sources": {
+                    "App": {"url": "u", "commit": "0" * 40, "path": "apps/App"}
+                },
+                "modules": [
+                    {
+                        "name": "alpha",
+                        "description": "a",
+                        "sources": ["App"],
+                        "patches": "modules/alpha/patches",
+                        "files": ["modules/alpha/README.md"],
+                    },
+                    {
+                        "name": "beta",
+                        "description": "b",
+                        "sources": [],
+                        "files": ["modules/beta/README.md"],
+                    },
+                ],
+            }
+        )
+        (stack / "modules/alpha/patches").mkdir(parents=True)
+        (stack / "modules/beta").mkdir()
+        (stack / "modules/alpha/README.md").write_text("x\n", encoding="utf-8")
+        (stack / "modules/beta/README.md").write_text("x\n", encoding="utf-8")
+        return stack
+
+    def test_empty_modules_picks_every_declared_module(self):
+        stack = self.modules_stack()
+        self.assertEqual(
+            use_linux_android.plan_modules(stack, "alpha", "", ""),
+            [
+                ("alpha", stack / "modules/alpha/patches", ["App"], True),
+                ("beta", None, [], True),
+            ],
+        )
+
+    def test_named_modules_keep_their_order(self):
+        stack = self.modules_stack()
+        self.assertEqual(
+            use_linux_android.plan_modules(stack, "alpha", "", "beta alpha"),
+            [
+                ("beta", None, [], True),
+                ("alpha", stack / "modules/alpha/patches", ["App"], True),
+            ],
+        )
+
+    def test_unknown_module_is_refused(self):
+        stack = self.modules_stack()
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.plan_modules(stack, "alpha", "", "gamma")
+        self.assertIn("no module named gamma", str(raised.exception))
+
+    def test_sources_with_modules_are_refused(self):
+        stack = self.modules_stack()
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.plan_modules(stack, "alpha", "App", "alpha")
+        self.assertIn("--sources restricts one module", str(raised.exception))
+
+    def test_a_broken_contract_is_refused(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stack = Path(tmp.name)
+        (stack / "contract").mkdir()
+        (stack / "contract/interfaces.json").write_text("{", encoding="utf-8")
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.plan_modules(stack, "alpha", "", "alpha")
+        self.assertIn("interfaces.json:", str(raised.exception))
+
+    def test_modules_on_a_contract_without_modules_are_refused(self):
+        stack = self.build_stack({"sources": {}})
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            use_linux_android.plan_modules(stack, "linux", "", "alpha")
+        self.assertIn("declares no module", str(raised.exception))
+
+    def test_sources_only_contract_stays_a_single_unnamed_entry(self):
+        stack = self.build_stack(
+            {"sources": {"App": {"url": "u", "commit": "0" * 40, "path": "apps/App"}}}
+        )
+        self.assertEqual(
+            use_linux_android.plan_modules(stack, "linux", "App"),
+            [("linux", None, ["App"], False)],
+        )
+
+
+class ModulesRunTest(Fixture):
+    """A contract that declares modules: the run integrates them per module."""
+
+    def setUp(self):
+        super().setUp()
+        stack = self.stack
+        (stack / "modules/both/patches/App").mkdir(parents=True)
+        shutil.copy(
+            stack / "patches/App/0001-app-readme.patch",
+            stack / "modules/both/patches/App/0001-app-readme.patch",
+        )
+        (stack / "modules/both/README.md").write_text("both\n", encoding="utf-8")
+        (stack / "modules/both/manifest.xml").write_text(
+            "<manifest />\n", encoding="utf-8"
+        )
+        contract_file = stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        contract["modules"] = [
+            {
+                "name": "both",
+                "description": "App and Daemon",
+                "sources": ["App", "Daemon"],
+                "patches": "modules/both/patches",
+                "files": [
+                    "modules/both/README.md",
+                    "modules/both/manifest.xml",
+                ],
+            }
+        ]
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+
+    def run_tool(self, **kwargs):
+        out = io.StringIO()
+        options = {"sync": False, "out": out.write}
+        options.update(kwargs)
+        use_linux_android.run(self.tree, self.stack, "", **options)
+        return out.getvalue()
+
+    def test_the_assets_apply_to_a_single_module_only(self):
+        """The caller's asset options cannot mix into several modules."""
+        stack = self.stack
+        (stack / "modules/also/patches/App").mkdir(parents=True)
+        shutil.copy(
+            stack / "modules/both/patches/App/0001-app-readme.patch",
+            stack / "modules/also/patches/App/0001-app-readme.patch",
+        )
+        shutil.copy(stack / "modules/both/README.md", stack / "modules/also/README.md")
+        shutil.copy(
+            stack / "modules/both/manifest.xml", stack / "modules/also/manifest.xml"
+        )
+        contract_file = stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        also = dict(contract["modules"][0])
+        also["name"] = "also"
+        also["files"] = [
+            relative.replace("modules/both", "modules/also")
+            for relative in also["files"]
+        ]
+        also["patches"] = also["patches"].replace("modules/both", "modules/also")
+        contract["modules"].append(also)
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+        anim = self.tmp / "bootanimation.zip"
+        anim.write_bytes(b"zip")
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            self.run_tool(modules_text="both also", bootanimation=str(anim))
+        self.assertIn("the caller's assets apply to one module", str(raised.exception))
+
+    def test_modules_run_writes_the_module_manifest_and_the_patch(self):
+        out = self.run_tool(modules_text="both")
+        manifest = self.tree / ".repo/local_manifests/both.xml"
+        self.assertTrue(manifest.exists(), list(manifest.parent.iterdir()))
+        self.assertEqual(
+            (self.tree / "apps/App/README.md").read_text(encoding="utf-8"),
+            "app\npatched\n",
+        )
+        self.assertIn("both: App, Daemon", out)
+
+    def test_manifest_only_runs_the_manifest_and_nothing_else(self):
+        log = self.tmp / "manifest-only.log"
+        bindir = self.tmp / "bin-manifest"
+        bindir.mkdir()
+        engine = bindir / "podman"
+        engine.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\nexit 0\n",
+            encoding="utf-8",
+        )
+        engine.chmod(0o755)
+        env = {"PATH": str(bindir) + os.pathsep + os.environ["PATH"]}
+        with mock.patch.dict(os.environ, env):
+            self.run_tool(modules_text="both", manifest_only=True, engine="podman")
+        calls = log.read_text(encoding="utf-8").splitlines()
+        joined = "\n".join(calls)
+        self.assertIn("local_manifest.py", joined)
+        self.assertIn("patchset.py restore", joined)
+        self.assertNotIn("integrate.py", joined)
+
+    def test_manifest_only_on_the_host_does_not_apply(self):
+        out = self.run_tool(modules_text="both", manifest_only=True)
+        self.assertTrue((self.tree / ".repo/local_manifests/both.xml").exists())
+        self.assertEqual(
+            (self.tree / "apps/App/README.md").read_text(encoding="utf-8"),
+            "app\n",
+        )
+        self.assertIn("both: App, Daemon", out)
+
+    def call(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = use_linux_android.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_modules_flag_of_the_cli(self):
+        code, out, err = self.call(
+            "--tree",
+            str(self.tree),
+            "--stack",
+            str(self.stack),
+            "--modules",
+            "both",
+            "--no-sync",
+            "--no-verify",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("both: App, Daemon", out)
+
+    def test_manifest_only_flag_of_the_cli(self):
+        code, _out, err = self.call(
+            "--tree",
+            str(self.tree),
+            "--stack",
+            str(self.stack),
+            "--modules",
+            "both",
+            "--manifest-only",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.tree / ".repo/local_manifests/both.xml").exists())
+        self.assertEqual(
+            (self.tree / "apps/App/README.md").read_text(encoding="utf-8"),
+            "app\n",
+        )

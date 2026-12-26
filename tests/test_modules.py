@@ -60,7 +60,7 @@ FRAGMENT = "".join(
     for option in (
         "CONFIG_USER_NS",
         "CONFIG_PID_NS",
-        "CONFIG_SYSVIPC",
+        "CONFIG_POSIX_MQUEUE",
         "CONFIG_IPC_NS",
         "CONFIG_CGROUP_PIDS",
         "CONFIG_SECURITY_LANDLOCK",
@@ -235,6 +235,10 @@ class DeclarationTest(FakeRepo):
             (lambda c: c["modules"][0]["sources"].append("App"), "listed twice"),
             (lambda c: c["modules"][0]["sources"].append("Nope"), "unknown source"),
             (
+                lambda c: c["modules"][0].__setitem__("sources", "App"),
+                "sources must be a list of source names",
+            ),
+            (
                 lambda c: c["modules"][0].__setitem__("sources", []),
                 "without sources declares no patches",
             ),
@@ -243,6 +247,10 @@ class DeclarationTest(FakeRepo):
                 "patches must be",
             ),
             (lambda c: c["modules"][0].__setitem__("patches", "../x"), "relative path"),
+            (
+                lambda c: c["modules"][1].pop("patches"),
+                "must declare exactly",
+            ),
             (
                 lambda c: c["modules"][0].__setitem__("files", "x"),
                 "files must be a list",
@@ -648,6 +656,11 @@ class RealLinuxModuleTest(unittest.TestCase):
         shutil.copytree(ROOT / "modules", self.stack / "modules")
         shutil.rmtree(self.stack / "modules/linux/patches")
         (self.stack / "modules/linux/patches").mkdir()
+        shutil.copytree(
+            ROOT / "modules/branding",
+            self.stack / "modules/branding",
+            dirs_exist_ok=True,
+        )
         self.tree = self.tmp / "tree"
         (self.tree / ".repo").mkdir(parents=True)
         device = self.tree / "device/vendor/board"
@@ -678,6 +691,10 @@ class RealLinuxModuleTest(unittest.TestCase):
             "zstd": (
                 "external/zstd/Android.bp",
                 'cc_library {\n    name: "libzstd",\n}\n',
+            ),
+            "frameworks": (
+                "frameworks/base/README.txt",
+                "frameworks/base is a patch-only source: no product module.\n",
             ),
         }
         for name, (rel, text) in blueprints.items():
@@ -730,6 +747,7 @@ class RealLinuxModuleTest(unittest.TestCase):
             "packages/apps/PcWayland",
             "packages/apps/PcTerminal",
             "external/zstd",
+            "frameworks/base",
         ):
             self.assertIn(f'path="{path}"', manifest)
         product = (self.tree / "vendor/extra/linux/product.mk").read_text(
@@ -795,17 +813,28 @@ class RealLinuxModuleTest(unittest.TestCase):
         code, _, err = self.call_integrate("apply", str(self.tree), "--module", "nope")
         self.assertEqual(code, 2)
         self.assertIn(
-            "no module named nope in the contract (declared: defaults, filesystems, linux, pixel-shift)",
+            "no module named nope in the contract "
+            "(declared: apps, branding, defaults, dock, filesystems, linux, pixel-shift)",
             err,
         )
 
     def test_real_contract_declares_linux_and_its_manifest_matches(self):
         declared = modules.load(ROOT / "contract/interfaces.json")
         self.assertEqual(
-            sorted(declared), ["defaults", "filesystems", "linux", "pixel-shift"]
+            sorted(declared),
+            [
+                "apps",
+                "branding",
+                "defaults",
+                "dock",
+                "filesystems",
+                "linux",
+                "pixel-shift",
+            ],
         )
         self.assertEqual(
-            declared["linux"]["sources"], ["PcWayland", "PcTerminal", "zstd"]
+            declared["linux"]["sources"],
+            ["PcWayland", "PcTerminal", "zstd", "frameworks"],
         )
         self.assertEqual(declared["filesystems"]["sources"], ["vold"])
         code, out, err = run_tool(local_manifest, ["--module", "linux", "--check"])
@@ -932,13 +961,13 @@ class RealFilesystemsModuleTest(unittest.TestCase):
         )
         sep = self.tree / "vendor/extra/filesystems/sepolicy"
         self.assertEqual(
-            (sep / "astraloid_filesystems.te").read_text(encoding="utf-8"),
+            (sep / "filesystems_ntfs3.te").read_text(encoding="utf-8"),
             (
-                ROOT / "modules/filesystems/overlay/sepolicy/astraloid_filesystems.te"
+                ROOT / "modules/filesystems/overlay/sepolicy/filesystems_ntfs3.te"
             ).read_text(encoding="utf-8"),
         )
         self.assertIn(
-            "genfscon ntfs3 / u:object_r:astraloid_ntfs3:s0",
+            "genfscon ntfs3 / u:object_r:filesystems_ntfs3:s0",
             (sep / "genfs_contexts").read_text(encoding="utf-8"),
         )
         self.assertFalse((self.tree / "vendor/extra/filesystems/product.mk").exists())
@@ -981,9 +1010,7 @@ class RealFilesystemsModuleTest(unittest.TestCase):
 
     def test_verify_reports_a_changed_sepolicy_file(self):
         self.call_integrate("apply", str(self.tree), "--module", "filesystems")
-        changed = (
-            self.tree / "vendor/extra/filesystems/sepolicy/astraloid_filesystems.te"
-        )
+        changed = self.tree / "vendor/extra/filesystems/sepolicy/filesystems_ntfs3.te"
         changed.write_text("# changed\n", encoding="utf-8")
         code, _, err = self.call_integrate(
             "verify", str(self.tree), "--module", "filesystems"

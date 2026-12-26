@@ -6,6 +6,18 @@ It publishes no binder interface, asks for no permission and shows no
 notification. The module is opt-in: nothing detects the panel technology, so
 install it on devices with OLED panels.
 
+One step in a caller's workflow:
+
+```yaml
+      - name: Add the pixel-shift extension module
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: pixel-shift
+          tree: ${{ github.workspace }}/lineage
+```
+
+Or from the command line:
+
 ```sh
 python3 tools/integrate.py apply /path/to/tree --module pixel-shift
 ```
