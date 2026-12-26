@@ -103,13 +103,75 @@ class PatchsetTest(unittest.TestCase):
     def cached_file(self):
         return self.tmp / "cache" / "Demo" / "change.txt"
 
-    def test_legacy_contract_reads_the_tree_top_patches_directory(self):
+    def run_any_tool(self, command, contract, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = patchset.main([command, "--contract", str(contract), *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def add_patch_at(self, base, name, target, old, new, directory="Demo"):
+        body = (
+            f"diff --git a/{target} b/{target}\n--- a/{target}\n+++ b/{target}\n"
+            f"@@ -1 +1 @@\n-{old}\n+{new}\n"
+        )
+        destination = base / directory / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(body, encoding="utf-8")
+
+    def test_a_legacy_contract_reads_the_patches_of_its_own_repository(self):
         saved = patchset.ROOT
         self.addCleanup(setattr, patchset, "ROOT", saved)
         patchset.ROOT = self.tmp
-        contract = projects.load(self.contract)
-        sets, problems = patchset.all_sets(contract, self.contract)
-        self.assertEqual((sorted(sets), problems), (["Demo"], []))
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        sources = json.loads(self.contract.read_text(encoding="utf-8"))["sources"]
+        contract = repo / "contract.json"
+        contract.write_text(json.dumps({"sources": sources}), encoding="utf-8")
+        self.add_patch_at(
+            repo / "patches", "0002-from-the-repo.patch", "change.txt", "one", "two"
+        )
+        sets, problems = patchset.all_sets(projects.load(str(contract)), contract)
+        self.assertEqual(
+            [patch.name for patch in sets["Demo"]], ["0002-from-the-repo.patch"]
+        )
+        self.assertEqual(problems, [])
+
+    def test_a_contract_in_the_contract_directory_reads_the_top_patches(self):
+        saved = patchset.ROOT
+        self.addCleanup(setattr, patchset, "ROOT", saved)
+        patchset.ROOT = self.tmp
+        repo = self.tmp / "contract-top"
+        (repo / "contract").mkdir(parents=True)
+        sources = json.loads(self.contract.read_text(encoding="utf-8"))["sources"]
+        contract = repo / "contract" / "interfaces.json"
+        contract.write_text(json.dumps({"sources": sources}), encoding="utf-8")
+        self.add_patch_at(
+            repo / "patches",
+            "0003-from-the-contract-top.patch",
+            "change.txt",
+            "one",
+            "two",
+        )
+        sets, problems = patchset.all_sets(projects.load(str(contract)), contract)
+        self.assertEqual(
+            [patch.name for patch in sets["Demo"]],
+            ["0003-from-the-contract-top.patch"],
+        )
+        self.assertEqual(problems, [])
+
+    def test_a_legacy_contract_is_refused_without_patches_of_its_repository(self):
+        saved = patchset.ROOT
+        self.addCleanup(setattr, patchset, "ROOT", saved)
+        patchset.ROOT = self.tmp
+        self.add_patch("0001-odd.patch", "change.txt", "one", "two", directory="Odd")
+        repo = self.tmp / "foreign"
+        repo.mkdir()
+        sources = json.loads(self.contract.read_text(encoding="utf-8"))["sources"]
+        contract = repo / "contract.json"
+        contract.write_text(json.dumps({"sources": sources}), encoding="utf-8")
+        code, _, err = self.run_any_tool("check", contract)
+        self.assertEqual(code, 2)
+        self.assertIn("no modules declared; pass --patches DIR", err)
 
     # -- check -----------------------------------------------------------------
     def test_check_accepts_a_valid_set(self):
