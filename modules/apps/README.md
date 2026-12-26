@@ -82,7 +82,12 @@ what the app or the user set always wins).
 and its init service as the shell user, the API MIT licence text and a
 notice. The Shizuku APK, its three extracted native libraries and the
 `API_V23` default grant to Obtainium (revocable, that package only) are
-generated beside them.
+generated beside them. The APK installs on the system partition
+(`/system/priv-app`; its Soong import carries no partition flag) beside the
+script that reads it there, and its `privapp` whitelist follows it to
+`/system/etc/permissions`: the server JVM is an `app_process` whose linker
+namespace searches `/system/lib64` only, and a `/product` classloader cannot
+load the extracted libraries (ROM run 51902064519).
 
 The `abi` option (`module_options: abi=arm64-v8a`) sets `{abi}`; the default
 `auto` reads `TARGET_CPU_ABI` from the device board files and fails when they
