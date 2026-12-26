@@ -72,10 +72,12 @@ PY
     fi
     grep -Fq -- 'Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {' "$app/ui/TerminalApp.kt" \
         || { printf "FAIL S2 the window keeps drawing under the status bar and the taskbar (no safeDrawing pad on the root column)\n"; failed=1; }
-    grep -Fq -- 'import androidx.compose.foundation.layout.safeDrawing' "$app/ui/TerminalApp.kt" \
-        && grep -Fq -- 'import androidx.compose.foundation.layout.windowInsetsPadding' "$app/ui/TerminalApp.kt" \
-        && grep -Fq -- 'import androidx.compose.foundation.layout.WindowInsets' "$app/ui/TerminalApp.kt" \
-        || { printf "FAIL S3 the safeDrawing pad is not wired (the WindowInsets, safeDrawing and windowInsetsPadding imports are missing)\n"; failed=1; }
+    if ! grep -Fq -- 'import androidx.compose.foundation.layout.safeDrawing' "$app/ui/TerminalApp.kt" \
+        || ! grep -Fq -- 'import androidx.compose.foundation.layout.windowInsetsPadding' "$app/ui/TerminalApp.kt" \
+        || ! grep -Fq -- 'import androidx.compose.foundation.layout.WindowInsets' "$app/ui/TerminalApp.kt"; then
+        printf "FAIL S3 the safeDrawing pad is not wired (the WindowInsets, safeDrawing and windowInsetsPadding imports are missing)\n"
+        failed=1
+    fi
     [ "$failed" = 0 ] || return 1
     printf "%s\n" "ok S1 the picker actions wrap, the last button keeps its width (FlowRow)"
     printf "%s\n" "ok S2 the root column pads off the status bar, the taskbar and the keyboard (safeDrawing)"
@@ -96,7 +98,7 @@ red() { # <label> <expected id> <file> <sed script>
     local label=$1 want=$2 file=$3 expression=$4 copy out status=0
     copy="$work/$label"
     prepare "$copy"
-    sed -i "$expression" "$copy/$3"
+    sed -i "$expression" "$copy/$file"
     out=$(checks "$copy") 2>/dev/null || status=$?
     [ "$status" -ne 0 ] || die "$label: every check still passes with the $want anchor changed"
     grep -q "^FAIL $want " <<< "$out" || die "$label: $want did not go red: $(printf "%s\n" "$out" | grep '^FAIL' | head -n 3)"
