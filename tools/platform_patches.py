@@ -65,9 +65,7 @@ def patch_files(directory: Path) -> list[Path]:
     if not files:
         problems.append("the platform patch set is empty")
     if problems:
-        raise patchset.CheckError(
-            f"{directory}: " + "; ".join(problems)
-        )
+        raise patchset.CheckError(f"{directory}: " + "; ".join(problems))
     return files
 
 
@@ -110,9 +108,7 @@ def checkout(dest: Path) -> None:
         raise patchset.CheckError(f"{dest}: not a git checkout of system/sepolicy")
 
 
-def states(
-    stack: Path, tree: str, names: list[str] | None = None
-) -> dict[str, str]:
+def states(stack: Path, tree: str, names: list[str] | None = None) -> dict[str, str]:
     """{module: applied|off|moved} of the sets, for the tools and tests."""
     sets = selected(stack, names)
     if not sets:
@@ -195,9 +191,7 @@ def verify(
     for name, files in sets:
         state = patchset.whole_set(dest, files)
         if state != "applied":
-            problems.append(
-                f"{name}: platform patches {state} in {dest}: re-run apply"
-            )
+            problems.append(f"{name}: platform patches {state} in {dest}: re-run apply")
 
 
 def check(stack: Path, names: list[str] | None = None, out=print) -> None:

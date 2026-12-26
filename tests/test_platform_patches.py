@@ -71,7 +71,9 @@ class PlatformPatchesTest(unittest.TestCase):
         subprocess.run(["git", "init", "-q"], check=False, cwd=policy)
         (policy / "private/a.te").write_text("first\nlast2\n", encoding="utf-8")
         (policy / "private/c.te").write_text("old\n", encoding="utf-8")
-        subprocess.run(["git", "add", "-A"], check=True, capture_output=True, cwd=policy)
+        subprocess.run(
+            ["git", "add", "-A"], check=True, capture_output=True, cwd=policy
+        )
         subprocess.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@l", "commit", "-qm", "x"],
             check=True,
@@ -87,12 +89,11 @@ class PlatformPatchesTest(unittest.TestCase):
         """(stdout, stderr, code) of one run; an argparse refusal is code 2."""
         out = io.StringIO()
         err = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            with contextlib.redirect_stderr(err):
-                try:
-                    code = self.pp.main(list(argv))
-                except SystemExit as stop:
-                    code = stop.code
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = self.pp.main(list(argv))
+            except SystemExit as stop:
+                code = stop.code
         return out.getvalue(), err.getvalue(), int(code or 0)
 
     def run_tool_here(self, *argv):
@@ -109,7 +110,9 @@ class PlatformPatchesTest(unittest.TestCase):
         """stdout of one stack call on the fixture set, and its return."""
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = getattr(self.pp, what)(self.root, str(self.tree), ["pc"], out=out.write)
+            code = getattr(self.pp, what)(
+                self.root, str(self.tree), ["pc"], out=out.write
+            )
         return out.getvalue(), code
 
     def test_check_reads_the_layout(self):
@@ -137,7 +140,9 @@ class PlatformPatchesTest(unittest.TestCase):
             (policy / "private/a.te").read_text(encoding="utf-8"), "first\nlast2\n"
         )
         self.assertFalse((policy / "private/b.te").exists())
-        self.assertEqual(self.pp.states(self.root, str(self.tree), ["pc"]), {"pc": "off"})
+        self.assertEqual(
+            self.pp.states(self.root, str(self.tree), ["pc"]), {"pc": "off"}
+        )
 
     def test_apply_is_idempotent(self):
         self.stack_run("apply_tree")
@@ -179,7 +184,9 @@ class PlatformPatchesTest(unittest.TestCase):
     def test_a_bad_patch_file_is_refused(self):
         sets = self.root / "modules/pe/platform-patches"
         sets.mkdir(parents=True)
-        (sets / "september.patch").write_text("\n".join(MODIFY) + "\n", encoding="utf-8")
+        (sets / "september.patch").write_text(
+            "\n".join(MODIFY) + "\n", encoding="utf-8"
+        )
         with self.assertRaises(self.pp.patchset.CheckError) as raised:
             self.pp.patch_files(sets)
         self.assertIn("NNNN-", str(raised.exception))
@@ -225,6 +232,7 @@ class PlatformPatchesTest(unittest.TestCase):
 
     def test_verify_refuses_a_policy_that_is_not_a_checkout(self):
         import shutil
+
         shutil.rmtree(self.tree / "system/sepolicy/.git")
         problems = []
         self.pp.verify(self.root, str(self.tree), ["pc"], problems)
@@ -249,9 +257,7 @@ class PlatformPatchesTest(unittest.TestCase):
 
     def test_states_without_a_filter_read_every_set(self):
         self.stack_run("apply_tree")
-        self.assertEqual(
-            self.pp.states(self.root, str(self.tree)), {"pc": "applied"}
-        )
+        self.assertEqual(self.pp.states(self.root, str(self.tree)), {"pc": "applied"})
 
     def test_an_argument_refusal_without_a_code_scores_zero(self):
         with mock.patch.object(self.pp, "main", side_effect=SystemExit(None)):
@@ -261,6 +267,7 @@ class PlatformPatchesTest(unittest.TestCase):
     def test_the_cli_paths_of_apply_restore_and_status(self):
         """The CLI dispatch of every command, on a tree built afresh."""
         import subprocess
+
         fresh = self.root / "tree-cli"
         policy = fresh / "system/sepolicy"
         policy.mkdir(parents=True)
@@ -268,7 +275,9 @@ class PlatformPatchesTest(unittest.TestCase):
         subprocess.run(["git", "init", "-q"], check=False, cwd=policy)
         (policy / "private/a.te").write_text("first\nlast2\n", encoding="utf-8")
         (policy / "private/c.te").write_text("old\n", encoding="utf-8")
-        subprocess.run(["git", "add", "-A"], check=True, capture_output=True, cwd=policy)
+        subprocess.run(
+            ["git", "add", "-A"], check=True, capture_output=True, cwd=policy
+        )
         subprocess.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@l", "commit", "-qm", "x"],
             check=True,
@@ -292,7 +301,7 @@ class PlatformPatchesTest(unittest.TestCase):
     def test_a_stack_without_the_set_is_empty_for_every_command(self):
         quiet = self.root / "modules/quiet"
         quiet.mkdir(parents=True, exist_ok=True)
-        (quiet / "README.md").write_text("\n".join(["x"]) + "\n", encoding="utf-8")
+        (quiet / "README.md").write_text("x\n", encoding="utf-8")
         self.assertEqual(self.pp.states(self.root, str(self.tree), ["quiet"]), {})
         self.pp.restore_tree(self.root, str(self.root / "tree2a"), ["quiet"])
         self.pp.apply_tree(self.root, str(self.root / "tree3a"), ["quiet"])
@@ -317,11 +326,11 @@ class PlatformPatchesTest(unittest.TestCase):
         """__main__ dispatches to main and exits with its status."""
         argv = ["platform_patches.py", "check"]
         out = io.StringIO()
-        with mock.patch.object(sys, "argv", argv):
-            with contextlib.redirect_stdout(out):
-                with self.assertRaises(SystemExit) as exited:
-                    runpy.run_path(
-                        str(ROOT / "tools/platform_patches.py"), run_name="__main__"
-                    )
+        with (
+            mock.patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(out),
+            self.assertRaises(SystemExit) as exited,
+        ):
+            runpy.run_path(str(ROOT / "tools/platform_patches.py"), run_name="__main__")
         self.assertEqual(exited.exception.code, 0)
         self.assertIn("linux: 1 platform patch(es)", out.getvalue())
