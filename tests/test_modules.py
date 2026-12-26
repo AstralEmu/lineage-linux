@@ -523,6 +523,9 @@ class ManifestPatchsetTest(FakeRepo):
         legacy.write_text(
             json.dumps({"sources": self.contract["sources"]}), encoding="utf-8"
         )
+        saved = patchset.ROOT
+        self.addCleanup(setattr, patchset, "ROOT", saved)
+        patchset.ROOT = self.tmp
         code, _, err = run_tool(patchset, ["check", "--contract", str(legacy)])
         self.assertEqual(code, 2)
         self.assertIn("no modules declared; pass --patches DIR", err)

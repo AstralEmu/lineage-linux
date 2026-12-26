@@ -104,5 +104,9 @@ red foreign-image PcTerminal D5 's*"arm64-v8a" to "arm64"*"arm64-v8a" to "amd64"
     core/src/org/lineageos/pcterminal/core/DeviceArch.kt
 red no-argv PcWayland D6 '/.putExtra(EXTRA_ARGV, argv.toTypedArray())/d' \
     src/org/lineageos/pcwayland/LaunchActivity.kt
+red no-own-pty PcTerminal D7 '/static void keep_pty(const char \*proc, int master, int answer)/d' \
+    containerd/src/sysops_linux.c
+red bad-start-time PcTerminal D7 's*tail += 3;*tail += 2;*' \
+    containerd/src/sysops_linux.c
 
 echo 'l13 tests passed'
