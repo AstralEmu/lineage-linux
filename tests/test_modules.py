@@ -1029,11 +1029,16 @@ class RealFilesystemsModuleTest(unittest.TestCase):
             (self.tree / "vendor/extra/filesystems/sepolicy/vendor/files.te").is_file()
         )
         self.assertTrue(
-            (self.tree / "vendor/extra/filesystems/sepolicy/vendor/public/types.te").is_file()
+            (
+                self.tree / "vendor/extra/filesystems/sepolicy/vendor/public/types.te"
+            ).is_file()
         )
-        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(encoding="utf-8")
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
         self.assertIn(
-            "BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/filesystems/sepolicy/vendor", board
+            "BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/filesystems/sepolicy/vendor",
+            board,
         )
         code, out, err = self.call_integrate(
             "verify", str(self.tree), "--module", "filesystems"

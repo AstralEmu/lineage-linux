@@ -15,7 +15,7 @@ lacks() { ! grep -Fq -- "$2" "$1" || die "$3: unexpected '$2' in $1"; }
 # The product fragment: the one copy, the path the daemon reads, no other wiring.
 mk=$root/modules/container-profile/overlay/product.mk
 has "$mk" 'PRODUCT_COPY_FILES +=' 'product.mk (copy)'
-has "$mk" 'options.conf:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/container-profile/options.conf' \
+has "$mk" "options.conf:\$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/container-profile/options.conf" \
     'product.mk (the conf path the daemon reads)'
 lacks "$mk" 'PRODUCT_SYSTEM_EXT_PROPERTIES' 'product.mk (no property wiring)'
 lacks "$mk" 'SOONG_CONFIG' 'product.mk (no Soong configuration)'
@@ -53,6 +53,7 @@ PY
 # prints that and nothing more.
 if [ "$(id -u)" = 0 ]; then
     cc -O1 -Wall -Wextra -Werror -std=gnu11 -o "$work/privileged-probe" -x c - <<'C'
+#define _GNU_SOURCE
 #include <sched.h>
 #include <stdio.h>
 #include <unistd.h>
