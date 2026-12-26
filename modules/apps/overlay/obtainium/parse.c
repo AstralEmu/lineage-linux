@@ -16,7 +16,7 @@
  * key with the standard JSON escapes decoded. The store service uses it to
  * tell a user edit apart from Obtainium's own refresh of an entry.
  *
- * Refused: an input larger than MAX_INPUT, a non-JSON document, an entry
+ * Refused: an input larger than MAX_LIST_BYTES, a non-JSON document, an entry
  * without a safe id or without its url, an id that uses a JSON escape or
  * appears twice in one list, and lists with more than MAX_ENTRIES entries.
  */
@@ -28,7 +28,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define MAX_INPUT (16u * 1024u * 1024u)
+#define MAX_LIST_BYTES (16u * 1024u * 1024u)
 #define MAX_ENTRIES 16384u
 #define MAX_ID 128u
 
@@ -266,7 +266,7 @@ static char *read_file(const char *path)
 
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
         return NULL;
-    if (st.st_size < 0 || (unsigned long long)st.st_size > MAX_INPUT) {
+    if (st.st_size < 0 || (unsigned long long)st.st_size > MAX_LIST_BYTES) {
         errno = EFBIG;
         return NULL;
     }
