@@ -53,6 +53,16 @@ panel, 60/120 Hz or otherwise.
 The conf is generated, never hand-edited (`verify` flags a hand edit); the
 caller sets values with `--option`, repeatable:
 
+```yaml
+      - name: Add the adaptive-refresh extension module
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: adaptive-refresh
+          tree: ${{ github.workspace }}/lineage
+```
+
+Or from the command line:
+
 ```sh
 python3 tools/integrate.py apply /path/to/tree --module adaptive-refresh \
     --option mode=120
