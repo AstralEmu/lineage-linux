@@ -52,6 +52,6 @@ Or from the command line, on a synced tree:
 
 The module carries its own tests under `tests/`: `tests/kernel/test.sh`
 (kernel fragment and its merge), `tests/l6`, `tests/l7`, `tests/l8`,
-`tests/l9`, `tests/l10`, `tests/l11`, `tests/l14`, `tests/l35`, `tests/l44` and the container
+`tests/l9`, `tests/l10`, `tests/l11`, `tests/l14`, `tests/l35` and the container
 definitions `tests/Containerfile.l*`. Run one from the repository root, for
 example `bash modules/linux/tests/kernel/test.sh`; CI runs the same scripts.
