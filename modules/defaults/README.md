@@ -23,8 +23,11 @@ debloat list (not a settings key, no caller-configurable value).
   service, run as `shell` (the platform shell domain already holds the
   permissions of these commands, like the parity service of the ROM);
 - `defaults-swappiness` (`vendor` init files copied by the product fragment):
-  writes `vm.swappiness` as root once the kernel post-boot oneshot stopped and
-  once on `boot_completed` for a tree with no post-boot script.
+  writes `vm.swappiness` as root, triggered on `boot_completed` and in charger
+  mode (the triggers of the vendor kernel-post-boot). An `init.svc.*` property
+  change never dispatches property-trigger actions on this ROM (tk-ef0a60), so
+  the helper waits for the vendor script itself, bounded at 120 s, and leaves
+  the swappiness untouched when it never stops.
 
 ## The keys
 
