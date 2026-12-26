@@ -364,6 +364,48 @@ class ApplyTest(Temp):
         self.assertFalse((self.dest / "privapp-permissions-shizuku.xml").exists())
         self.assertEqual(apps.verify(self.dest), [])
 
+    def test_shizuku_installs_on_the_system_partition(self):
+        # The server JVM that shizuku.sh starts from the APK is an app_process
+        # whose linker namespace searches /system/lib64 only: from /product it
+        # cannot load the extracted libraries (ROM run 51902064519). The APK
+        # and its privapp whitelist install on the system partition, beside
+        # the script that reads them there.
+        self.apply(decl(shizuku=True))
+        blueprint = self.read("Android.bp")
+
+        def block(kind, name):
+            at = blueprint.index(f'name: "{name}"')
+            return blueprint[
+                blueprint.rfind(kind + " {", 0, at) : blueprint.index("\n}\n", at)
+            ]
+
+        paths = apps.installed_paths(self.dest)
+        self.assertEqual(
+            paths,
+            [
+                "product/app/Obtainium/Obtainium.apk",
+                "system/priv-app/moe.shizuku.privileged.api/Shizuku.apk",
+            ],
+        )
+        script = ROOT / "modules/apps/overlay/shizuku/shizuku.sh"
+        apk_line = next(
+            line
+            for line in script.read_text(encoding="utf-8").splitlines()
+            if line.startswith("apk=")
+        )
+        self.assertEqual(apk_line, f"apk=/{paths[1]}")
+        self.assertNotIn(
+            "product_specific",
+            block("android_app_import", "moe.shizuku.privileged.api"),
+        )
+        self.assertNotIn(
+            "product_specific", block("prebuilt_etc", "privapp-permissions-shizuku")
+        )
+        self.assertIn("product_specific", block("android_app_import", "Obtainium"))
+        self.assertIn(
+            "product_specific", block("prebuilt_etc", "default-permissions-shizuku")
+        )
+
     def test_the_sources_and_the_entries_are_rendered(self):
         sources = [
             "https://e.test/a.json",
