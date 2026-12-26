@@ -4,7 +4,7 @@
 # (platform-patches/0001) applies to the pinned platform policy and the patched
 # policy compiles with its neverallows on; the pin patch 0007 empties the
 # system_ext declaration that the platform can no longer carry. The same
-# compile keeps refusing every shape the stack does not use, and the five
+# compile keeps refusing every shape the stack does not use, and the six
 # neverallow exemptions stay named on the one domain alone. The pins come from
 # the network. Needs an upstream SELinuxProject checkpolicy (CHECKPOLICY or on
 # the PATH); without one the test fails.
@@ -67,14 +67,19 @@ done
 
 te=$work/sepolicy/private/pc_containerd.te
 # The static contract of the domain: nothing the platform would refuse beyond
-# the five named lines, and every refused route still untouched.
+# the six named lines, and every refused route still untouched.
 rules=$(grep -v '^[[:space:]]*#' "$te")
 absent() { if grep -Eq -- "$1" <<<"$rules"; then die "$2"; fi; }
 present() { grep -Fq -- "$1" <<<"$rules" || die "$2"; }
 absent '^[[:space:]]*permissive[[:space:]]' 'the policy declares a permissive domain'
 absent 'entrypoint' 'the policy asks for an entrypoint'
 absent 'relabelto\|relabelfrom' 'the policy asks for a superblock relabel'
-absent 'dac_override' 'the policy bypasses DAC by force'
+# dac_override: the booted container asks for it (cfaedd4, 2026-12-26: its
+# capability denied in every fresh window once a container runs, the daemon's
+# own "tmpmounts: permission denied" mkdir among them); dac_read_search alone
+# misses its writes and removes.
+present 'self:capability { chown dac_override dac_read_search fowner setuid setgid sys_ptrace };' \
+    'the policy lost the evidence-backed dac_override'
 absent 'setfscreate\|setcurrent\|dyntransition\|type_transition' \
     'the policy asks for a domain change the stack does not use'
 present 'init_daemon_domain(pc_containerd)' 'the daemon is not an init daemon domain'
@@ -88,16 +93,16 @@ present 'usb_device:chr_file getattr;' \
 [ "$(grep -c 'blk_file' "$te")" = 1 ] \
     || die 'the policy grants more than getattr on block devices'
 
-# The five neverallow exemptions name the one domain only, at the indent
+# The six neverallow exemptions name the one domain only, at the indent
 # each set uses.
 [ "$(grep -c '^    -pc_containerd' "$work/sepolicy/private/domain.te")" = 2 ] \
     || die 'the four-space neverallow exemptions are not two'
 [ "$(grep -c '^  -pc_containerd' "$work/sepolicy/private/domain.te")" = 2 ] \
     || die 'the two-space neverallow exemptions are not two'
-[ "$(grep -c '^  pc_containerd #' "$work/sepolicy/private/domain.te")" = 1 ] \
-    || die 'the dac_read_search complement is missing'
-[ "$(grep -c 'pc_containerd' "$work/sepolicy/private/domain.te")" = 5 ] \
-    || die 'domain.te names the domain outside the five exemption lines'
+[ "$(grep -c '^  pc_containerd #' "$work/sepolicy/private/domain.te")" = 2 ] \
+    || die 'the two DAC complements are missing'
+[ "$(grep -c 'pc_containerd' "$work/sepolicy/private/domain.te")" = 6 ] \
+    || die 'domain.te names the domain outside the six exemption lines'
 
 # The layout of every platform patch set, through the tool itself (it imports
 # its siblings from its directory, so no isolated interpreter here).
@@ -111,7 +116,7 @@ compile() {
 }
 
 # nominal: the enforced policy compiles against the platform, every neverallow
-# on and none of them lifted but the five lines.
+# on and none of them lifted but the six lines.
 compile "$work/sepolicy" final \
     || { tail -20 "$work/final.log" >&2; die 'the enforcing policy does not compile'; }
 
@@ -140,6 +145,7 @@ refused 'pc_probe_kvm kvm_device:chr_file { getattr };' private/crosvm.te
 refused 'pc_probe_kvm block_device:blk_file' private/domain.te
 refused 'pc_probe_ptr pc_probe_ptr:capability { sys_ptrace };' private/domain.te
 refused 'pc_probe_dac pc_probe_dac:capability { dac_read_search };' private/domain.te
+refused 'pc_probe_daco pc_probe_daco:capability { dac_override };' private/domain.te
 
 # edge: the zygote-entry shape the platform still allows keeps compiling (the
 # retained lead of the refusals work, untouched by the patch).

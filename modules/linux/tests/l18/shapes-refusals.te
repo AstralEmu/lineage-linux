@@ -56,3 +56,6 @@ allow app_zygote pc_probe_rootless_zyg_exec:file { open read getattr map execute
 allow app_zygote pc_probe_rootless_zyg:process transition;
 # The shell domain is entered only by adbd, init, runas and zygote (private/domain.te:1461).
 allow pc_containerd shell:process transition;
+# the dac_override neverallow names only pc_containerd in the platform patch
+type pc_probe_daco, domain;
+allow pc_probe_daco pc_probe_daco:capability { dac_override };

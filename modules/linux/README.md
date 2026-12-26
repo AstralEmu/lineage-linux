@@ -19,7 +19,7 @@ unchanged.
 - `platform-patches/`: the patches applied to the tree's `system/sepolicy` by
   `tools/platform_patches.py` (applied at integration, undone before every
   sync). `0001-pc-containerd-enforcing-policy.patch` declares the runtime
-  domain of pc-containerd in platform private policy and carries the five
+  domain of pc-containerd in platform private policy and carries the six
   targeted neverallow lines of the enforcing policy (L18); raw block device
   access stays refused and every allow rule names its evidence in a comment.
 - `patches/Launcher3`: the patch set binding the fork's quickstep to lineage-24.0's
@@ -58,7 +58,7 @@ Or from the command line, on a synced tree:
 The module carries its own tests under `tests/`: `tests/kernel/test.sh`
 (kernel fragment and its merge), `tests/l6`, `tests/l7`, `tests/l8`,
 `tests/l9`, `tests/l10`, `tests/l11`, `tests/l14`, `tests/l35`,
-`tests/l18` (SELinux: the enforcing policy of pc-containerd, its five targeted
+`tests/l18` (SELinux: the enforcing policy of pc-containerd, its six targeted
 neverallow exemptions on the platform and the refusal regressions), `tests/l44`
 and the container
 definitions `tests/Containerfile.l*`. Run one from the repository root, for
