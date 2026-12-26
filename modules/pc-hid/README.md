@@ -11,6 +11,22 @@ init and system_server, and the gadget HAL (`hal_usb_gadget_server`) is the one
 domain the platform grants it to. The helper copies that shape instead of
 weakening any neverallow.
 
+One step in a caller's workflow:
+
+```yaml
+      - name: Add the pc-hid extension module
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: pc-hid
+          tree: ${{ github.workspace }}/lineage
+```
+
+Or from the command line:
+
+```sh
+python3 tools/integrate.py apply /path/to/tree --module pc-hid
+```
+
 ## What it adds to a tree
 
 - `pc-hid` (`overlay/pc-hid.c`): a vendor daemon with four commands.
