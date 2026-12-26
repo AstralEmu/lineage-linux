@@ -232,6 +232,7 @@ The extra apk repository line is enabled only when its index is reachable and it
     bash image/build-image.sh                   # newest channel that answers (floor v25.06)
     bash image/verify-image.sh <image dir>      # the contract check, also run by the build
     bash tests/l36/test.sh                      # static, unit, red and end-to-end tests
+    bash tests/l38/test.sh                      # the app store guard: discover, its apk backend, no flatpak, no steam
 
 `patches/PcTerminal/0007-pc-containerd-postmarketos-base-packages.patch` teaches the daemon to
 provision the pmOS image like an Alpine one (apk, PipeWire): without it the first start of a
