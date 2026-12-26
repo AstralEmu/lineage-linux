@@ -1655,10 +1655,13 @@ class NativeCompileTest(Temp):
     macros the file declares (ROM run 51897033810 died on exactly that)."""
 
     def compile_c(self, sources, cflags=(), include=(), forced=()):
+        # clang: the compiler the soong compile uses; CC overrides it. A
+        # missing compiler fails the test, it is never skipped.
         cc = os.environ.get("CC", "clang")
-        if shutil.which(cc) is None:
-            cc = "cc"
-        self.assertTrue(shutil.which(cc), "no host compiler found")
+        self.assertTrue(
+            shutil.which(cc),
+            "no " + cc + " found: set CC to the host compiler",
+        )
         command = [
             cc,
             "-Wall",
