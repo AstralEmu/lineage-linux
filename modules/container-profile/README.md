@@ -14,6 +14,24 @@ pc-containerd, and the daemon runs in its own dedicated domain (pc_containerd,
 today permissive). The privileged profile widens what the containers can do
 inside the runtime, not what the platform policy allows.
 
+One step in a caller's workflow:
+
+```yaml
+      - name: Add the container-profile extension module
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: container-profile
+          tree: ${{ github.workspace }}/lineage
+          module_options: 'container_profile=privileged'
+```
+
+Or from the command line:
+
+```sh
+python3 tools/integrate.py apply /path/to/tree --module container-profile \
+    --option container_profile=privileged
+```
+
 ## What it adds to a tree
 
 - `overlay/product.mk`: copies the rendered `options.conf` into the image at
