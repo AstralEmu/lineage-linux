@@ -312,6 +312,15 @@ class ApplyTest(Temp):
     def lock(self):
         return json.loads(self.read(apps.LOCK))
 
+    def test_the_lock_records_the_resolved_abi_and_the_rerun_reuses_it(self):
+        self.assertEqual(self.apply(decl()), ["Obtainium"])
+        lock = json.loads((self.dest / apps.LOCK).read_text(encoding="utf-8"))
+        self.assertEqual(lock.get("abi"), "arm64-v8a")
+        self.assertEqual(apps.recorded_abi(self.dest), "arm64-v8a")
+        # A rerun without a declaration keeps the store and the record.
+        self.assertEqual(self.apply(None), ["Obtainium"])
+        self.assertEqual(apps.recorded_abi(self.dest), "arm64-v8a")
+
     def test_the_store_is_always_obtainium(self):
         self.assertEqual(self.apply(decl()), ["Obtainium"])
         self.assertIn("android_app_import {", self.read("Android.bp"))
@@ -573,7 +582,10 @@ class IntegrateTest(Temp):
         self.assertEqual(code, 1)
         self.assertIn("no app applied", text)
 
-    def test_the_board_exports_the_module_policy(self):
+    def test_the_board_carries_no_module_policy_export(self):
+        # The store's domain rides the platform-private neverallows patch (its
+        # exec labels of the cfaedd4 fix); the module exports no sepolicy dir
+        # any more, so the board block names no policy directory.
         tree = str(self.tree)
         declared = decl(sources=["https://e.test/a.json"], entries=[entry()])
         code, text = self.run_tool(
@@ -581,10 +593,7 @@ class IntegrateTest(Temp):
         )
         self.assertEqual(code, 0, text)
         board = (self.tree / integrate.BOARD).read_text(encoding="utf-8")
-        self.assertIn(
-            "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/extra/apps/sepolicy",
-            board,
-        )
+        self.assertNotIn("SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS", board)
         code, text = self.run_tool("verify", tree, "--module", "apps")
         self.assertEqual(code, 0, text)
 
@@ -779,6 +788,14 @@ class PatchTest(Temp):
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         (repo / "private/domain.te").write_text(domain, encoding="utf-8")
         (repo / "private/mlstrustedsubject.te").write_text(mls, encoding="utf-8")
+        # The private/file_contexts tail the patch's labels sit on.
+        (repo / "private/file_contexts").write_text(
+            "#############################\n"
+            "# For casefolding_remover\n"
+            "/system/bin/casefolding_remover"
+            " u:object_r:casefolding_remover_exec:s0\n",
+            encoding="utf-8",
+        )
         git = ["git", "-C", str(repo)]
         subprocess.run(
             [
@@ -1540,6 +1557,16 @@ class StorePatchTest(Temp):
         sep = root / "system/sepolicy"
         (sep / "private").mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(sep)], check=True, capture_output=True)
+        # the private/file_contexts tail the patch's labels sit on
+        (sep / "private/file_contexts").write_text(
+            "#############################\n"
+            "# For casefolding_remover\n"
+            "/system/bin/casefolding_remover"
+            " u:object_r:casefolding_remover_exec:s0\n",
+            encoding="utf-8",
+        )
+        (sep / "contexts").mkdir(parents=True)
+        (sep / "contexts/file_contexts_test_data").write_text("", encoding="utf-8")
         (sep / "private/domain.te").write_text(
             self.fixture(
                 [
@@ -1715,6 +1742,41 @@ class NativeCompileTest(Temp):
             text=True,
         )
 
+    def test_every_module_init_service_has_its_exec_label(self):
+        # The ROM on cfaedd4 (156ea02): init could not execv
+        # /system_ext/bin/obtainium-store (avc denied the transition init ->
+        # obtainium_applist, the binary labelled system_file, no
+        # file_contexts entry) and could not setexeccon u:r:obtainium_prefs:s0
+        # (the transition init -> obtainium_prefs unpermitted). Every init
+        # seclabel domain of the module therefore carries its exec type in
+        # the patch its module applies, and the patch labels each module
+        # binary and its test-data entry.
+        patch = (ROOT / "modules/apps/overlay/sepolicy-neverallows.patch").read_text(
+            encoding="utf-8"
+        )
+        for domain, binary, exec_type, service in (
+            (
+                "obtainium_applist",
+                "/system_ext/bin/obtainium-store",
+                "obtainium_applist_exec",
+                (ROOT / "modules/apps/overlay/obtainium/store.rc"),
+            ),
+            (
+                "obtainium_prefs",
+                "/system_ext/bin/obtainium-prefs",
+                "obtainium_prefs_exec",
+                (ROOT / "modules/apps/overlay/obtainium/prefs/obtainium-prefs.rc"),
+            ),
+        ):
+            self.assertIn(
+                "seclabel u:r:" + domain + ":s0", service.read_text(encoding="utf-8")
+            )
+            self.assertIn(
+                f"type {exec_type}, exec_type, file_type, system_file_type;", patch
+            )
+            self.assertIn(f"init_daemon_domain({domain})", patch)
+            self.assertIn(binary + " u:object_r:" + exec_type + ":s0", patch)
+
     def test_the_parser_compiles_with_the_posix_limits_present(self):
         done = self.compile_c(["obtainium/parse.c"], forced=("limits.h",))
         self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
@@ -1734,18 +1796,6 @@ class NativeCompileTest(Temp):
             ),
         )
         self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
-
-    def test_the_lock_records_the_resolved_abi_and_the_rerun_reuses_it(self):
-        self.assertEqual(
-            apps.apply(self.dest, decl(), "arm64-v8a"),
-            ["Obtainium"],
-        )
-        lock = json.loads((self.dest / apps.LOCK).read_text(encoding="utf-8"))
-        self.assertEqual(lock.get("abi"), "arm64-v8a")
-        self.assertEqual(apps.recorded_abi(self.dest), "arm64-v8a")
-        # A rerun without a declaration keeps the store and the record.
-        self.assertEqual(apps.apply(self.dest, "", "arm64-v8a"), ["Obtainium"])
-        self.assertEqual(apps.recorded_abi(self.dest), "arm64-v8a")
 
     def test_the_recorded_abi_of_a_fresh_destination_is_empty(self):
         self.assertEqual(apps.recorded_abi(self.dest), "")
