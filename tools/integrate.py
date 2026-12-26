@@ -1523,7 +1523,7 @@ def main(argv=None):
         sub.add_argument(
             "--apps",
             default="",
-            help="JSON array of the apps of the apps module (see its README)",
+            help="JSON object of the apps module: sources, apps and shizuku (see its README)",
         )
         sub.add_argument(
             "--device",
