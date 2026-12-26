@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import runpy
 import shutil
 import subprocess
@@ -1645,3 +1646,65 @@ class StorePatchTest(Temp):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeCompileTest(Temp):
+    """Every C source the module adds compiles with the flags its Blueprint
+    names: -Wall -Wextra -Werror, plus a forced <limits.h> include for the
+    parser, since a toolchain that exposes the POSIX limits defines the
+    macros the file declares (ROM run 51897033810 died on exactly that)."""
+
+    def compile_c(self, sources, cflags=(), include=(), forced=()):
+        # clang: the compiler the soong compile uses; CC overrides it. A
+        # missing compiler fails the test, it is never skipped.
+        cc = os.environ.get("CC", "clang")
+        self.assertTrue(
+            shutil.which(cc),
+            "no " + cc + " found: set CC to the host compiler",
+        )
+        command = [
+            cc,
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            *(cflags or ()),
+            *(f"-I{item}" for item in include),
+            *(f"-include{item}" for item in forced),
+            "-fsyntax-only",
+            *sources,
+        ]
+        return subprocess.run(
+            command,
+            cwd=str(ROOT / "modules/apps/overlay"),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_the_parser_compiles_with_the_posix_limits_present(self):
+        done = self.compile_c(["obtainium/parse.c"], forced=("limits.h",))
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
+        self.assertNotIn("macro redefined", done.stderr)
+
+    def test_the_parser_compiles_without_any_forced_header(self):
+        done = self.compile_c(["obtainium/parse.c"])
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
+
+    def test_the_prefs_helper_compiles_against_the_stub(self):
+        done = self.compile_c(
+            ["obtainium/prefs/obtainium-prefs.c"],
+            cflags=("-DOBTAINIUM_ANDROID=1",),
+            include=(
+                "obtainium/prefs",
+                str(ROOT / "modules/apps/tests/stub"),
+            ),
+        )
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
+
+    def test_the_merge_helper_compiles_standalone(self):
+        done = self.compile_c(
+            ["obtainium/prefs/prefs-merge.c", "obtainium/prefs/obtainium-prefs.c"],
+            cflags=("-DOBTAINIUM_ANDROID=1",),
+            include=("obtainium/prefs", str(ROOT / "modules/apps/tests/stub")),
+        )
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
