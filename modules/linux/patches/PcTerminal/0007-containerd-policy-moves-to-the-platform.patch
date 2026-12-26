@@ -6,6 +6,7 @@
 # whole domain moved to the platform patch of the linux module; the
 # file_contexts of the daemon stay in this directory.
 
+diff --git a/containerd/sepolicy/private/pc_containerd.te b/containerd/sepolicy/private/pc_containerd.te
 --- a/containerd/sepolicy/private/pc_containerd.te
 +++ b/containerd/sepolicy/private/pc_containerd.te
 @@ -1,56 +1,7 @@
