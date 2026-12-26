@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# pc-hid: the ROM helper of the containers for USB HID (ticket L39). Disabled at
+# boot: persist.pc_hid.enabled starts and stops it. While it runs it owns the
+# USB controller (adb over USB stops with it); the stop gives it back.
+service pc-hid /vendor/bin/pc-hid relay
+    class main
+    user root
+    group root
+    socket pc-hid stream 0666 root system
+    disabled
+
+on property:persist.pc_hid.enabled=1
+    start pc-hid
+
+on property:persist.pc_hid.enabled=0
+    stop pc-hid

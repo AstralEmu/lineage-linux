@@ -199,6 +199,36 @@
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftPath.java",
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftSchedule.java",
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"      ]
+    },
+    {
+      "name": "container-profile",
+      "description": "The container profile choice: confined by default, privileged (real root, the daemon's user namespace and capabilities kept) as a build option the caller picks, carried by the conf pc-containerd reads",
+      "sources": [],
+      "options": {
+        "container_profile": {
+          "description": "confined (the default) or privileged: how pc-containerd runs the containers",
+          "default": "confined"
+        }
+      },
+      "files": [
+        "modules/container-profile/README.md",
+        "modules/container-profile/overlay/product.mk"
+      ]
+    },
+    {
+      "name": "pc-hid",
+      "description": "The ROM helper of the containers for USB HID: a vendor daemon that builds the HID gadget in configfs, binds it on the USB controller on demand and relays to /dev/hidg the reports the containers send on the pc-hid socket",
+      "sources": [],
+      "files": [
+        "modules/pc-hid/README.md",
+        "modules/pc-hid/overlay/Android.bp",
+        "modules/pc-hid/overlay/pc-hid.c",
+        "modules/pc-hid/overlay/pc-hid.rc",
+        "modules/pc-hid/overlay/product.mk",
+        "modules/pc-hid/overlay/sepolicy/vendor/public/pc_hid_types.te",
+        "modules/pc-hid/overlay/sepolicy/vendor/file_contexts",
+        "modules/pc-hid/overlay/sepolicy/vendor/pc_hid.te"
+      ]
     }
   ],
   "interfaces": [

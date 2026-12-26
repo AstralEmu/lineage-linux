@@ -814,8 +814,8 @@ class RealLinuxModuleTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn(
             "no module named nope in the contract "
-            "(declared: adaptive-refresh, apps, branding, defaults, dock, "
-            "filesystems, linux, pixel-shift)",
+            "(declared: adaptive-refresh, apps, branding, container-profile, "
+            "defaults, dock, filesystems, linux, pc-hid, pixel-shift)",
             err,
         )
 
@@ -827,10 +827,12 @@ class RealLinuxModuleTest(unittest.TestCase):
                 "adaptive-refresh",
                 "apps",
                 "branding",
+                "container-profile",
                 "defaults",
                 "dock",
                 "filesystems",
                 "linux",
+                "pc-hid",
                 "pixel-shift",
             ],
         )
@@ -996,7 +998,7 @@ class RealFilesystemsModuleTest(unittest.TestCase):
         self.assertEqual(before, self.tree_bytes())
 
     def test_a_sepolicy_subdirectory_is_refused(self):
-        self.stack_mkdir = self.stack / "modules/filesystems/overlay/sepolicy/vendor"
+        self.stack_mkdir = self.stack / "modules/filesystems/overlay/sepolicy/stray"
         self.stack_mkdir.mkdir(parents=True)
         (self.stack_mkdir / "stray.te").write_text("x\n", encoding="utf-8")
         code, _, err = self.call_integrate(
@@ -1009,6 +1011,37 @@ class RealFilesystemsModuleTest(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("a sepolicy subdirectory of module filesystems", err)
+
+    def test_the_vendor_subdirectory_installs_and_applies(self):
+        self.stack_mkdir = self.stack / "modules/filesystems/overlay/sepolicy/vendor"
+        self.stack_mkdir.mkdir(parents=True)
+        (self.stack_mkdir / "files.te").write_text("x\n", encoding="utf-8")
+        (self.stack_mkdir / "public").mkdir()
+        (self.stack_mkdir / "public" / "types.te").write_text("y\n", encoding="utf-8")
+        code, _, err = self.call_integrate(
+            "apply", str(self.tree), "--module", "filesystems"
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertTrue(
+            (self.tree / "vendor/extra/filesystems/sepolicy/vendor/files.te").is_file()
+        )
+        self.assertTrue(
+            (
+                self.tree / "vendor/extra/filesystems/sepolicy/vendor/public/types.te"
+            ).is_file()
+        )
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/filesystems/sepolicy/vendor",
+            board,
+        )
+        code, out, err = self.call_integrate(
+            "verify", str(self.tree), "--module", "filesystems"
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("matches this repository", out)
 
     def test_verify_reports_a_changed_sepolicy_file(self):
         self.call_integrate("apply", str(self.tree), "--module", "filesystems")
