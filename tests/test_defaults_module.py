@@ -600,10 +600,12 @@ class RealDefaultsTest(unittest.TestCase):
                 "adaptive-refresh",
                 "apps",
                 "branding",
+                "container-profile",
                 "defaults",
                 "dock",
                 "filesystems",
                 "linux",
+                "pc-hid",
                 "pixel-shift",
             ],
         )

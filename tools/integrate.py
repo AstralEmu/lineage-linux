@@ -454,17 +454,45 @@ def overlay_files(tree, selection):
         return []
     module = directory / "overlay" / "sepolicy"
     target = tree / EXTRA / selection.module / "sepolicy"
+    vendor = None
     for path in sorted(module.iterdir()):
         if path.is_dir():
+            if path.name == "vendor":
+                vendor = path
+                continue
             raise IntegrationError(
                 f"{path}: a sepolicy subdirectory is not installed: put the policy "
-                "files in overlay/sepolicy/"
+                "files in overlay/sepolicy/ (vendor/ is the one exception)"
             )
         ensure(
             target / path.relative_to(module),
             path.read_text(encoding="utf-8"),
         )
-    return [f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"]
+    lines = []
+    if any(path.is_file() for path in module.iterdir()):
+        lines = [
+            f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"
+        ]
+    if vendor:
+        # A module may also carry vendor policy, the shape the platform itself
+        # gives the USB gadget HAL (the one domain allowed to configure the
+        # gadget in configfs): files under overlay/sepolicy/vendor/, the
+        # directory exported with one BOARD_VENDOR_SEPOLICY_DIRS line.
+        for source in sorted(vendor.rglob("*")):
+            if source.is_file():
+                ensure(
+                    tree
+                    / EXTRA
+                    / selection.module
+                    / "sepolicy"
+                    / "vendor"
+                    / source.relative_to(vendor),
+                    source.read_text(encoding="utf-8"),
+                )
+        lines.append(
+            f"BOARD_VENDOR_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy/vendor"
+        )
+    return lines
 
 
 def ensure(path, text):
@@ -1400,6 +1428,10 @@ def verify(tree, contract, selection, device=None, options=None):
             copy_dir = tree / EXTRA / selection.module / "sepolicy"
             for path in sorted(module_sep.iterdir()):
                 if path.is_dir():
+                    if path.name == "vendor":
+                        # The vendor policy of the module, exported by its own
+                        # BOARD line; the tree copy below carries it.
+                        continue
                     problems.append(
                         f"{path.name}: a sepolicy subdirectory of module "
                         f"{selection.module} is not installed"
