@@ -72,6 +72,8 @@ jobs:
         run: L48_CACHE="$RUNNER_TEMP/l48-pins" bash modules/linux/tests/l48/test.sh
       - name: the pty fd of the exec reply reaches the terminal app (L40)
         run: L40_CACHE="$RUNNER_TEMP/l40-pins" bash modules/linux/tests/l40/test.sh
+      - name: the terminal app fits the Thor bottom panel (L53)
+        run: L53_CACHE="$RUNNER_TEMP/l53-pins" bash modules/linux/tests/l53/test.sh
       - name: the host tools of the input suite (wayland headers, C compiler)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libwayland-bin libxkbcommon-dev
       - name: touch, keyboard, gamepad and the second screen reach the container (L9)
