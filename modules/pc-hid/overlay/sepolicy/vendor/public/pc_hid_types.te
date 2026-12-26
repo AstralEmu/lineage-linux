@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# The public vocabulary of the pc-hid helper (modules/pc-hid/README.md). The
+# containers reach it through the socket and, with the privileged profile, the
+# device files: pc_containerd's targeted rules (PcTerminal, L18) can name these
+# two public types, the only vendor API of the module.
+type pc_hid_socket, file_type;
+type pc_hid_device, dev_type;

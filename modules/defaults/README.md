@@ -25,9 +25,13 @@ debloat list (not a settings key, no caller-configurable value).
 - `defaults-swappiness` (`vendor` init files copied by the product fragment):
   writes `vm.swappiness` as root, triggered on `boot_completed` and in charger
   mode (the triggers of the vendor kernel-post-boot). An `init.svc.*` property
-  change never dispatches property-trigger actions on this ROM (tk-ef0a60), so
-  the helper waits for the vendor script itself, bounded at 120 s, and leaves
-  the swappiness untouched when it never stops.
+  change never dispatches property-trigger actions, and the service status is
+  a platform-private type the helper's domain is refused to read, so the
+  helper polls the vendor's completion signal `vendor.post_boot.parsed` (set
+  after the vendor script's own swappiness and governor writes) first and
+  keeps the bounded 120 s wait on the kernel-post-boot state as the fallback
+  for trees without that property: on time out the value stays untouched
+  (tk-ef0a60).
 
 ## The keys
 
@@ -108,7 +112,9 @@ A ROM build with this module and its boot. The apply/verify side is proven
 against a fake tree, the runtime side against the command shims and by running
 the two scripts by hand on an AYN Thor (Android 17, 2026-12-20): the six
 settings steps applied, a second run kept a user choice and the swappiness
-helper wrote its value. The init triggers are not proven: on that device an
-existing `init.svc.kernel-post-boot=stopped` service of the same form never
-started at boot, and the `boot_completed` trigger of the swappiness helper can
-lose the race against the vendor post-boot script.
+helper wrote its value. On ROM cfaedd4 the helper's read of
+`init.svc.kernel-post-boot` was refused by the enforcing policy (avc,
+permissive=0, tk-ef0a60) and the write was skipped; the helper now polls
+`vendor.post_boot.parsed` first, which its domain reads (runcon-proven on
+cfaedd4). A boot run through the new signal is not proven yet: it needs a
+ROM build.

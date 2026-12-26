@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+// The pc-hid helper of the containers for USB HID (modules/pc-hid/README.md).
+// Built from vendor/extra/pc-hid like the rest of the module's files; the
+// module's product fragment adds it to the packages.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_binary {
+    name: "pc-hid",
+    vendor: true,
+    srcs: ["pc-hid.c"],
+    c_std: "gnu11",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    init_rc: ["pc-hid.rc"],
+}

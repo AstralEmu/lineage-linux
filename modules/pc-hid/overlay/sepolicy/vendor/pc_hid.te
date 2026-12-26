@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# pc-hid: the ROM helper of the containers for USB HID (ticket L39). A vendor
+# init daemon, the shape the platform itself gives the USB gadget HAL
+# (hal_usb_gadget_server, the one domain coredomain.te does not refuse configfs
+# to): a dedicated domain with targeted rules only, nothing permissive, and no
+# neverallow of the platform is touched (L18 owns the enforcing work). The
+# socket and the device types are the module's public vendor API (public/), so
+# PcTerminal's daemon policy can grant its containers the same access when the
+# enforcing route is the owner's call.
+type pc_hid, domain;
+type pc_hid_exec, vendor_file_type, exec_type, file_type;
+type pc_hid_data_file, file_type, data_file_type;
+init_daemon_domain(pc_hid)
+
+# The gadget lives in configfs (genfscon configfs / -> configfs): its directory
+# tree, its value files and the link that puts the HID function in the config.
+allow pc_hid configfs:dir { search create add_name write open read };
+allow pc_hid configfs:file { create open read write getattr append };
+allow pc_hid configfs:lnk_file { create unlink };
+
+# The reports leave through the char devices the HID function exposes.
+allow pc_hid pc_hid_device:chr_file { open write getattr ioctl };
+
+# Where the binding taken over is remembered between an enable and a disable.
+allow pc_hid pc_hid_data_file:dir { search write add_name open getattr };
+allow pc_hid pc_hid_data_file:file { create open read write getattr unlink };
+
+# The listening socket init created, and the accepted connection.
+allow pc_hid pc_hid_socket:sock_file rw_file_perms;
+allow pc_hid pc_hid_socket:unix_stream_socket { create bind read write getattr setattr lock append getopt listen accept };
