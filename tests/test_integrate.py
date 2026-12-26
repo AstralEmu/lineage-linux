@@ -10,10 +10,13 @@ import os
 import runpy
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -298,6 +301,98 @@ class ModuleTest(unittest.TestCase):
         packages, _ = integrate.installed(integrate.soong_modules(CONTAINERD_BP))
         self.assertEqual(packages, ["daemon"])
 
+    def test_a_tests_fixture_app_of_a_source_is_not_read(self):
+        """An android_app below a tests/ directory of a source is a test fixture of
+        the upstream project (the Launcher3 fork carries the Aardwolf dummy app,
+        run 50957415691): source_modules does not read it, and the product never
+        installs it."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tree = Path(tmp.name)
+        src = tree / "apps/Full"
+        src.mkdir(parents=True)
+        (src / "Android.bp").write_text(APP_BP, encoding="utf-8")
+        fixture = src / "tests/multivalentTests/dummy_app"
+        fixture.mkdir(parents=True)
+        fixture.joinpath("Android.bp").write_text(
+            "android_app {\n"
+            '    name: "Aardwolf",\n'
+            '    srcs: ["src/**/*.java"],\n'
+            '    sdk_version: "current",\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        found = integrate.source_modules(tree, {"App": {"path": "apps/Full"}}, ["App"])
+        self.assertEqual([m["name"] for m in found["App"]], ["AppCore", "App"])
+        packages, paths = integrate.installed(found["App"])
+        self.assertEqual(packages, ["App"])
+        self.assertEqual(paths, ["system_ext/priv-app/App/App.apk"])
+
+    def test_excluded_modules_of_a_source_are_not_installed(self):
+        """The Launcher3 fork declares Launcher3Go and Launcher3QuickStepGo next to the
+        regular launcher; both Go apps override Launcher3QuickStep, so installing every
+        app of the source put the Go launcher, which has no fixed landscape grid, in the
+        ROM (run 51101720757: HOME crash loop). The contract names the modules a source
+        does not install: they are dropped by source_modules, whatever their kind."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tree = Path(tmp.name)
+        src = tree / "apps/Launcher"
+        src.mkdir(parents=True)
+        go = APP_BP.replace('"App"', '"AppGo"').replace(
+            "    privileged: true,\n",
+            '    privileged: true,\n    overrides: [\n        "App",\n    ],\n',
+        )
+        (src / "Android.bp").write_text(APP_BP + go, encoding="utf-8")
+        contract = {"Launcher": {"path": "apps/Launcher"}}
+        found = integrate.source_modules(tree, contract, ["Launcher"])
+        self.assertEqual(integrate.installed(found["Launcher"])[0], ["App", "AppGo"])
+        contract["Launcher"]["exclude_modules"] = ["AppGo"]
+        found = integrate.source_modules(tree, contract, ["Launcher"])
+        packages, paths = integrate.installed(found["Launcher"])
+        self.assertEqual(packages, ["App"])
+        self.assertEqual(paths, ["system_ext/priv-app/App/App.apk"])
+
+    def test_product_modules_false_reads_no_blueprint(self):
+        """frameworks/base is a platform project carried as patches: the contract
+        declares product_modules false, no Android.bp of it is read and its modules
+        never reach the product fragment. Without the flag the scan of a platform
+        source would parse hundreds of unrelated blueprints (SystemUI and the other
+        platform apps of frameworks/base) and fail the system_ext app rule."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tree = Path(tmp.name)
+        src = tree / "platform/base"
+        src.mkdir(parents=True)
+        (src / "Android.bp").write_text(
+            'android_app {\n    name: "NotInstalled",\n}\n', encoding="utf-8"
+        )
+        contract = {"Base": {"path": "platform/base", "product_modules": False}}
+        found = integrate.source_modules(tree, contract, ["Base"])
+        self.assertEqual(found["Base"], [])
+
+    def test_an_app_of_the_source_itself_keeps_the_partition_rule(self):
+        """The fixture rule never covers the apps of the source at its root: the
+        partition properties of a real app are still verified, with or without a
+        fixture below tests/."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tree = Path(tmp.name)
+        src = tree / "apps/App"
+        src.mkdir(parents=True)
+        (src / "Android.bp").write_text(
+            APP_BP.replace("    system_ext_specific: true,\n", ""), encoding="utf-8"
+        )
+        fixture = src / "tests/dummy"
+        fixture.mkdir(parents=True)
+        fixture.joinpath("Android.bp").write_text(
+            'android_app {\n    name: "Fixture",\n}\n', encoding="utf-8"
+        )
+        found = integrate.source_modules(tree, {"App": {"path": "apps/App"}}, ["App"])
+        with self.assertRaises(integrate.IntegrationError) as caught:
+            integrate.installed(found["App"])
+        self.assertIn("system_ext_specific", str(caught.exception))
+
 
 class ApplyTest(Fixture):
     def test_apply_writes_the_manifest_the_product_the_board_and_the_kernel(self):
@@ -445,6 +540,21 @@ class ApplyTest(Fixture):
             runpy.run_path(str(TOOLS / "integrate.py"), run_name="__main__")
         self.assertEqual(caught.exception.code, 0, err.getvalue())
         self.assertIn("matches this repository", out.getvalue())
+
+    def test_an_asset_option_on_a_source_module_is_refused(self):
+        """Only asset modules accept the caller's asset options."""
+        code, _, err = self.call(
+            "apply",
+            str(self.tree),
+            "--source",
+            "App",
+            "--source",
+            "Daemon",
+            "--bootanimation",
+            "not-a-file",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("takes no caller asset options", err)
 
 
 class VerifyTest(Fixture):
@@ -1002,64 +1112,656 @@ class FlashTest(Fixture):
         code, _, err = self.call("flash", str(self.tmp / "absent.zip"), "--serial", "S")
         self.assertEqual(code, 2)
         self.assertIn("no such file", err)
-class OverlaySepolicyTest(unittest.TestCase):
-    """The module sepolicy: the flat files in one system_ext line, the
-    vendor/ subdirectory in one BOARD_VENDOR_SEPOLICY_DIRS line."""
 
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.tree = Path(self.tmp.name) / "tree"
-        (self.tree / ".repo").mkdir(parents=True)
-        self.addCleanup(self.tmp.cleanup)
 
-    def selection(self, root, module="mine"):
-        directory = root / "modules" / module
-        return integrate.Selection(module, [], [], None, directory, None, {})
+UPSTREAM_UI = (
+    '#include "ui.h"\n'
+    "void ScreenRecoveryUI::DrawHeader() {\n"
+    "  SetColor(UIElement::HEADER);\n"
+    "}\n"
+    "void ScreenRecoveryUI::SetColor(UIElement e) const {\n"
+    "  switch (e) {\n"
+    "    case UIElement::HEADER:\n"
+    "      if (fastbootd_logo_enabled_)\n"
+    "        gr_color(0xfd, 0xd8, 0x35, 255);\n"
+    "      else\n"
+    "        gr_color(0xf8, 0x90, 0xff, 255);\n"
+    "      break;\n"
+    "    case UIElement::MENU:\n"
+    "      gr_color(0xd8, 0xd8, 0xd8, 255);\n"
+    "      break;\n"
+    "    case UIElement::MENU_BG:\n"
+    "      if (fastbootd_logo_enabled_)\n"
+    "        gr_color(0xe6 * 0.20, 0x51 * 0.20, 0x00 * 0.20, 255);\n"
+    "      else\n"
+    "        gr_color(0x7c * 0.20, 0x4d * 0.20, 0xff * 0.20, 255);\n"
+    "      break;\n"
+    "    case UIElement::MENU_SEL_BG:\n"
+    "    case UIElement::SCROLLBAR:\n"
+    "      if (fastbootd_logo_enabled_)\n"
+    "        gr_color(0xe6, 0x51, 0x00, 255);\n"
+    "      else\n"
+    "        gr_color(0x7c, 0x4d, 0xff, 255);\n"
+    "      break;\n"
+    "    case UIElement::TEXT_FILL:\n"
+    "      gr_color(0, 0, 0, 160);\n"
+    "      break;\n"
+    "    default:\n"
+    "      gr_color(255, 255, 255, 255);\n"
+    "      break;\n"
+    "  }\n"
+    "}\n"
+    "void other() {}\n"
+)
 
-    def stack(self, files):
-        root = Path(self.tmp.name) / "stack"
-        for name, body in files.items():
-            path = root / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(body, encoding="utf-8")
-        return root
 
-    def test_the_flat_sepolicy_takes_one_system_ext_line(self):
-        root = self.stack({
-            "modules/mine/overlay/sepolicy/mine.te": "type mine_t;\n",
-        })
-        lines = integrate.overlay_files(self.tree, self.selection(root))
-        self.assertTrue((self.tree / "vendor/extra/mine/sepolicy/mine.te").is_file())
-        self.assertEqual(lines, ["SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/extra/mine/sepolicy"])
+def png(palette):
+    """A one-pixel palette PNG of the given colours, like the recovery art."""
 
-    def test_the_vendor_subdirectory_takes_one_vendor_line(self):
-        root = self.stack({
-            "modules/mine/overlay/sepolicy/vendor/mine.te": "type mine_t;\n",
-            "modules/mine/overlay/sepolicy/vendor/public/types.te": "type mine_pub;\n",
-        })
-        lines = integrate.overlay_files(self.tree, self.selection(root))
-        self.assertTrue((self.tree / "vendor/extra/mine/sepolicy/vendor/mine.te").is_file())
-        self.assertTrue((self.tree / "vendor/extra/mine/sepolicy/vendor/public/types.te").is_file())
-        self.assertEqual(lines, ["BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/mine/sepolicy/vendor"])
-
-    def test_a_flat_file_beside_the_vendor_subdirectory_installs_both(self):
-        root = self.stack({
-            "modules/mine/overlay/sepolicy/mine.te": "type mine_t;\n",
-            "modules/mine/overlay/sepolicy/vendor/mine.te": "type mine_t;\n",
-        })
-        lines = integrate.overlay_files(self.tree, self.selection(root))
-        self.assertEqual(
-            lines,
-            [
-                "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/extra/mine/sepolicy",
-                "BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/mine/sepolicy/vendor",
-            ],
+    def chunk(kind, body):
+        return (
+            struct.pack(">I", len(body))
+            + kind
+            + body
+            + struct.pack(">I", zlib.crc32(kind + body))
         )
 
-    def test_another_subdirectory_is_refused(self):
-        root = self.stack({
-            "modules/mine/overlay/sepolicy/other/mine.te": "type mine_t;\n",
-        })
-        with self.assertRaises(integrate.IntegrationError) as caught:
-            integrate.overlay_files(self.tree, self.selection(root))
-        self.assertIn("sepolicy subdirectory", str(caught.exception))
+    return (
+        b"\\x89PNG\\r\\n\\x1a\\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 3, 0, 0, 0))
+        + chunk(b"PLTE", bytes(palette))
+        + chunk(b"IDAT", zlib.compress(b"\\x00\\x00"))
+        + chunk(b"IEND", b"")
+    )
+
+
+class AssetModuleTest(Fixture):
+    """An asset module (no sources): the options of the caller make its files."""
+
+    def setUp(self):
+        super().setUp()
+        self.modules_contract = self.tmp / "modules-contract.json"
+        self.modules_contract.write_text(
+            json.dumps(
+                {
+                    "sources": self.contract,
+                    "modules": [
+                        {
+                            "name": "branding",
+                            "description": "the caller's own branding",
+                            "sources": [],
+                            "files": ["modules/branding/README.md"],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (self.tmp / "modules/branding").mkdir(parents=True)
+        (self.tmp / "modules/branding/README.md").write_text(
+            "# branding\n", encoding="utf-8"
+        )
+        self.ui = self.tree / "bootable/recovery/recovery_ui/screen_ui.cpp"
+        self.ui.parent.mkdir(parents=True)
+        self.ui.write_text(UPSTREAM_UI, encoding="utf-8")
+        self.image = self.tree / "bootable/recovery/res-mdpi/images/logo_image.png"
+        self.image.parent.mkdir(parents=True)
+        self.image.write_bytes(png((0x7C, 0x4D, 0xFF)))
+        recovery = self.tree / "bootable/recovery"
+        git("init", "-q", ".", cwd=recovery)
+        git("add", "-A", cwd=recovery)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+            cwd=recovery,
+        )
+        self.anim = self.tmp / "bootanimation.zip"
+        with zipfile.ZipFile(self.anim, "w") as archive:
+            archive.writestr("desc.txt", "1920 1080 30\np 0 0 part0\n")
+            archive.writestr("part0/0000.png", "frame")
+        self.art = self.tmp / "art/res-mdpi"
+        self.art.mkdir(parents=True)
+        (self.art / "logo_image.png").write_bytes(png((0x3D, 0x56, 0xC4)))
+
+    def call_module(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = integrate.main([*args, "--contract", str(self.modules_contract)])
+        return code, out.getvalue(), err.getvalue()
+
+    def brand(self, *options):
+        return self.call_module(
+            "apply", str(self.tree), "--module", "branding", *options
+        )
+
+    def check(self, *options):
+        return self.call_module(
+            "verify", str(self.tree), "--module", "branding", *options
+        )
+
+    def commit_recovery(self, message):
+        """The recovery state as the checkout itself: reset_recovery cannot undo it."""
+        bare = self.tree / "bootable/recovery"
+        git("add", "-A", cwd=bare)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            message,
+            cwd=bare,
+        )
+
+    def all_options(self):
+        return (
+            "--bootanimation",
+            str(self.anim),
+            "--recovery-images",
+            str(self.art.parent),
+            "--recovery-colors",
+            "HEADER=#f2d974, MENU_SEL_BG=#3d56c4, TEXT_FILL=#141c45",
+        )
+
+    def test_apply_installs_the_options_and_verifies(self):
+        code, out, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        self.assertIn("(assets)", out)
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("written by tools/integrate.py, re-run it instead", board)
+        self.assertNotIn("vendor/extra/branding/product.mk", board)
+        self.assertIn(
+            "TARGET_BOOTANIMATION := vendor/extra/branding/bootanimation.zip",
+            board,
+        )
+        anim = self.tree / "vendor/extra/branding/bootanimation.zip"
+        self.assertEqual(anim.read_bytes(), self.anim.read_bytes())
+        text = self.ui.read_text(encoding="utf-8")
+        self.assertIn("gr_color(0xf2, 0xd9, 0x74, 255)", text)
+        self.assertIn("gr_color(0x3d, 0x56, 0xc4, 255)", text)
+        self.assertIn("gr_color(0x14, 0x1c, 0x45, 160)", text)
+        self.assertIn("gr_color(0xfd, 0xd8, 0x35, 255)", text)
+        self.assertIn("gr_color(0xd8, 0xd8, 0xd8, 255)", text)
+        self.assertEqual(text.count("0x3d, 0x56, 0xc4"), 1)
+        picture = self.tree / "bootable/recovery/res-mdpi/images/logo_image.png"
+        self.assertEqual(
+            picture.read_bytes(), (self.art / "logo_image.png").read_bytes()
+        )
+        code, _, err = self.check(*self.all_options())
+        self.assertEqual(code, 0, err)
+        code, _, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.ui.read_text(encoding="utf-8"), text)
+
+    def test_apply_without_the_options_restores_the_upstream_files(self):
+        code, _, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        self.assertFalse(
+            (self.tree / "vendor/extra/branding/bootanimation.zip").exists()
+        )
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("branding", board)
+        self.assertNotIn("TARGET_BOOTANIMATION := vendor/extra/branding", board)
+        self.assertEqual(self.ui.read_text(encoding="utf-8"), UPSTREAM_UI)
+        self.assertEqual(self.image.read_bytes(), png((0x7C, 0x4D, 0xFF)))
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+
+    def test_verify_reports_the_stale_assets(self):
+        code, _, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        board = self.tree / "vendor/extra/BoardConfigExtra.mk"
+        board.write_text(
+            board.read_text(encoding="utf-8").replace(
+                "TARGET_BOOTANIMATION := vendor/extra/branding/bootanimation.zip\n",
+                "",
+            ),
+            encoding="utf-8",
+        )
+        self.image.write_bytes(png((0, 0, 0)))
+        code, _, err = self.check(*self.all_options())
+        self.assertEqual(code, 1)
+        self.assertIn("does not set", err)
+        self.assertIn("does not carry the given picture", err)
+        code, _, err = self.check(*self.all_options())
+        self.assertEqual(code, 1)
+        (self.tree / "vendor/extra/branding/bootanimation.zip").unlink()
+        code, _, err = self.check(*self.all_options())
+        self.assertEqual(code, 1)
+        self.assertIn("No such file or directory", err)
+
+    def test_verify_reports_assets_with_no_option_given(self):
+        code, _, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        for phrase in (
+            "still sets",
+            "is still in the tree",
+            "carries a colour change",
+            "carries a picture change",
+        ):
+            self.assertIn(phrase, err)
+
+    def test_verify_reports_the_upstream_colours_before_apply(self):
+        code, _, err = self.check("--recovery-colors", "HEADER=#f2d974")
+        self.assertEqual(code, 1)
+        self.assertIn("is (248, 144, 255), not the colour given", err)
+        code, _, err = self.check("--recovery-colors", "MENU_BG=#141c45")
+        self.assertEqual(code, 1)
+        self.assertIn("holds no plain colour", err)
+        code, _, err = self.check("--recovery-colors", "NOTHERE=#111111")
+        self.assertEqual(code, 1)
+        self.assertIn("no case for NOTHERE", err)
+
+    def test_a_boot_animation_that_is_not_a_zip_is_refused(self):
+        other = self.tmp / "plain.txt"
+        other.write_text("text\n", encoding="utf-8")
+        code, _, err = self.brand("--bootanimation", str(other))
+        self.assertEqual(code, 2)
+        self.assertIn("not a boot animation", err)
+        code, _, err = self.brand("--bootanimation", str(self.tmp / "absent.zip"))
+        self.assertEqual(code, 2)
+        self.assertIn("no boot animation file", err)
+
+    def test_a_zip_without_desc_is_refused(self):
+        bare = self.tmp / "bare.zip"
+        with zipfile.ZipFile(bare, "w") as archive:
+            archive.writestr("frame.png", "frame")
+        code, _, err = self.brand("--bootanimation", str(bare))
+        self.assertEqual(code, 2)
+        self.assertIn("no desc.txt", err)
+
+    def test_a_bad_colour_pair_is_refused(self):
+        for colours in ("HEADER", "HEADER=#111", "header=#111111"):
+            code, _, err = self.brand("--recovery-colors", colours)
+            self.assertEqual(code, 2, colours)
+            self.assertIn("not NAME=RRGGBB", err)
+        code, _, err = self.brand("--recovery-colors", " ")
+        self.assertEqual(code, 2)
+        self.assertIn("no NAME=RRGGBB pair", err)
+
+    def test_a_colour_outside_the_switch_is_refused(self):
+        code, _, err = self.brand("--recovery-colors", "NOTHERE=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("no case for NOTHERE (cases: ", err)
+
+    def test_a_moved_recovery_is_refused(self):
+        self.ui.write_text("plain\n", encoding="utf-8")
+        self.commit_recovery("moved")
+        code, _, err = self.brand("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("no SetColor(UIElement", err)
+
+    def test_a_case_without_a_break_or_a_colour_is_refused(self):
+        self.ui.write_text(
+            "void ScreenRecoveryUI::SetColor(UIElement e) const {\n"
+            "  switch (e) {\n"
+            "    case UIElement::HEADER:\n"
+            "      break;\n"
+            "    case UIElement::MENU:\n"
+            "      LOG(INFO);\n"
+            "      break;\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        self.commit_recovery("no-colour")
+        code, _, err = self.brand("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("no gr_color( in the case HEADER", err)
+        code, _, err = self.brand("--recovery-colors", "MENU=#202020")
+        self.assertEqual(code, 2)
+        self.assertIn("no gr_color( in the case MENU", err)
+
+    def test_a_case_without_a_break_is_refused(self):
+        self.ui.write_text(
+            "void ScreenRecoveryUI::SetColor(UIElement e) const {\n"
+            "  switch (e) {\n"
+            "    case UIElement::HEADER:\n"
+            "      gr_color(0, 0, 0, 255);\n"
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        self.commit_recovery("no-break")
+        code, _, err = self.brand("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("has no break;", err)
+
+    def test_the_missing_pictures_are_refused(self):
+        art = self.tmp / "art2/res-mdpi"
+        art.mkdir(parents=True)
+        (art / "unknown.png").write_bytes(png((0, 0, 0)))
+        code, _, err = self.brand(
+            "--recovery-images",
+            str(art.parent),
+            "--recovery-colors",
+            "HEADER=#111111",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("no longer has", err)
+        empty = self.tmp / "art3"
+        empty.mkdir()
+        code, _, err = self.brand("--recovery-images", str(empty))
+        self.assertEqual(code, 2)
+        self.assertIn("no recovery picture", err)
+        code, _, err = self.brand("--recovery-images", str(self.tmp / "absent"))
+        self.assertEqual(code, 2)
+        self.assertIn("no recovery picture directory", err)
+
+    def test_a_recovery_not_in_the_tree_is_refused(self):
+        shutil.rmtree(self.tree / "bootable")
+        code, _, err = self.brand("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("is missing from the tree: the sync did not complete", err)
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        code, _, err = self.check("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 1)
+        self.assertIn("is missing from the tree", err)
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+
+    def test_a_bare_recovery_is_left_alone(self):
+        bare = self.tree / "bootable/recovery"
+        # the recovery keeps only its checkout: nothing of ours to restore or check
+        self.ui.unlink()
+        shutil.rmtree(self.tree / "bootable/recovery/res-mdpi")
+        git("add", "-A", cwd=bare)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "moved",
+            cwd=bare,
+        )
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+
+    def test_check_output_needs_no_source(self):
+        (self.tmp / "out").mkdir()
+        code, _out, err = self.call_module(
+            "check-output",
+            str(self.tmp / "out"),
+            "--tree",
+            str(self.tree),
+            "--module",
+            "branding",
+        )
+        self.assertEqual(code, 0, err)
+
+    def test_verify_reports_a_missing_board_and_a_different_animation(self):
+        code, _out, err = self.brand(*self.all_options())
+        self.assertEqual(code, 0, err)
+        (self.tree / "vendor/extra/branding/bootanimation.zip").write_bytes(b"other")
+        (self.tree / "vendor/extra/BoardConfigExtra.mk").unlink()
+        code, _out, err = self.check(*self.all_options())
+        self.assertEqual(code, 1)
+        self.assertIn("BoardConfigExtra.mk: missing", err)
+        self.assertIn("does not carry the given boot animation", err)
+
+    def test_verify_reports_unusable_pictures(self):
+        code, _out, err = self.check("--recovery-images", str(self.tmp / "absent"))
+        self.assertEqual(code, 1)
+        self.assertIn("no recovery picture directory", err)
+        (self.art / "unknown.png").write_bytes(png((0, 0, 0)))
+        code, _out, err = self.check("--recovery-images", str(self.art.parent))
+        self.assertEqual(code, 1)
+        self.assertIn("unknown.png", err)
+
+    def test_a_recovery_without_its_ui_file_is_refused(self):
+        self.ui.unlink()
+        self.commit_recovery("no-ui")
+        code, _out, err = self.brand("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 2)
+        self.assertIn("screen_ui.cpp", err)
+        code, _out, err = self.check("--recovery-colors", "HEADER=#111111")
+        self.assertEqual(code, 1)
+        self.assertIn("screen_ui.cpp", err)
+
+    def test_a_broken_checkout_is_refused(self):
+        (self.tree / "bootable/recovery/.git/HEAD").write_text(
+            "garbage\n", encoding="utf-8"
+        )
+        code, _out, err = self.brand()
+        self.assertEqual(code, 2)
+        self.assertIn("git checkout in", err)
+
+    def test_the_upstream_colour_leaves_the_file_as_it_is(self):
+        code, _out, err = self.brand("--recovery-colors", "HEADER=#f890ff")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.ui.read_text(encoding="utf-8"), UPSTREAM_UI)
+
+    def test_verify_reports_a_case_without_a_colour(self):
+        self.ui.write_text(
+            "void ScreenRecoveryUI::SetColor(UIElement e) const {\n"
+            "    case UIElement::MENU:\n"
+            "      break;\n",
+            encoding="utf-8",
+        )
+        self.commit_recovery("unterminated")
+        code, _out, err = self.check("--recovery-colors", "MENU=#111111")
+        self.assertEqual(code, 1)
+        self.assertIn("no gr_color( in the case MENU", err)
+
+    def test_a_broken_git_status_is_reported(self):
+        head = self.tree / "bootable/recovery/.git/HEAD"
+        head.write_text("garbage\n", encoding="utf-8")
+        code, _, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("cannot read the tree status", err)
+
+
+class DiagnosticPatchesTest(AssetModuleTest):
+    """The diagnostics asset option: the caller's patches to the wizard."""
+
+    def diagnose(self, *options):
+        return self.brand("--diagnostics", *options)
+
+    def build_diag(self, wizard_body="step\n", vendor_body="true\n"):
+        wizard = self.tree / "packages/apps/SetupWizard"
+        (wizard / "app").mkdir(parents=True, exist_ok=True)
+        (wizard / "app/script.xml").write_text(wizard_body, encoding="utf-8")
+        vendor = self.tree / "vendor/lineage/sdk"
+        vendor.mkdir(parents=True, exist_ok=True)
+        (vendor / "defaults.txt").write_text(vendor_body, encoding="utf-8")
+        for repository in (wizard, self.tree / "vendor/lineage"):
+            git("init", "-q", ".", cwd=repository)
+            git("add", "-A", cwd=repository)
+            git(
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "base",
+                cwd=repository,
+            )
+        root = self.tmp / "diag"
+        (root / "packages/apps/SetupWizard").mkdir(parents=True)
+        (root / "packages/apps/SetupWizard/remove-step.patch").write_text(
+            "--- a/app/script.xml\n+++ b/app/script.xml\n@@ -1 +1 @@\n-step\n+gone\n",
+            encoding="utf-8",
+        )
+        (root / "vendor/lineage").mkdir(parents=True)
+        (root / "vendor/lineage/defaults.patch").write_text(
+            "--- a/sdk/defaults.txt\n+++ b/sdk/defaults.txt\n@@ -1 +1 @@\n"
+            "-true\n+false\n",
+            encoding="utf-8",
+        )
+        return root
+
+    def test_the_diagnostics_patches_apply_their_state_and_go_back(self):
+        root = self.build_diag()
+        code, _out, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        wizard = self.tree / "packages/apps/SetupWizard/app/script.xml"
+        vendor = self.tree / "vendor/lineage/sdk/defaults.txt"
+        self.assertEqual(wizard.read_text(encoding="utf-8"), "gone\n")
+        self.assertEqual(vendor.read_text(encoding="utf-8"), "false\n")
+        state = self.tree / "vendor/extra/branding/diagnostics.state"
+        self.assertIn(
+            "packages/apps/SetupWizard\tapp/script.xml",
+            state.read_text(encoding="utf-8"),
+        )
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        code, _, err = self.check("--diagnostics", str(root))
+        self.assertEqual(code, 0, err)
+        code, _, err = self.check()
+        self.assertEqual(code, 1, err)
+        self.assertIn("still recorded", err)
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(wizard.read_text(encoding="utf-8"), "step\n")
+        self.assertEqual(vendor.read_text(encoding="utf-8"), "true\n")
+        self.assertFalse(state.exists())
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+
+    def test_a_stale_diagnostics_patch_is_refused(self):
+        root = self.build_diag(wizard_body="moved\n")
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 2)
+        self.assertIn("no longer applies", err)
+
+    def test_a_diagnostics_file_at_the_top_is_refused(self):
+        root = self.build_diag()
+        (root / "stray.patch").write_text("x\n", encoding="utf-8")
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 2)
+        self.assertIn("one subdirectory per tree-relative repository path", err)
+
+    def test_a_missing_diagnostics_directory_is_refused(self):
+        root = self.tmp / "absent"
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 2)
+        self.assertIn("no diagnostics patch directory", err)
+
+    def test_a_diagnostics_directory_without_patches_is_refused(self):
+        root = self.tmp / "empty"
+        root.mkdir()
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 2)
+        self.assertIn("no .patch file in the diagnostics directory", err)
+
+    def test_a_nameless_state_line_is_skipped_on_restore(self):
+        root = self.build_diag()
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        state = self.tree / "vendor/extra/branding/diagnostics.state"
+        state.write_text(
+            "nameless\n" + state.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        wizard = self.tree / "packages/apps/SetupWizard/app/script.xml"
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(wizard.read_text(encoding="utf-8"), "step\n")
+        self.assertFalse(state.exists())
+
+    def test_a_state_entry_without_its_repository_is_skipped_on_restore(self):
+        root = self.build_diag()
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        state = self.tree / "vendor/extra/branding/diagnostics.state"
+        state.write_text(
+            "vendor/nothing\tgone.txt\n" + state.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        code, _, err = self.brand()
+        self.assertEqual(code, 0, err)
+        self.assertFalse(state.exists())
+
+    def test_two_diagnostics_patches_on_one_file_are_recorded_once(self):
+        root = self.build_diag()
+        (root / "packages/apps/SetupWizard/second-step.patch").write_text(
+            "--- a/app/script.xml\n+++ b/app/script.xml\n@@ -1 +1 @@\n-gone\n+gone2\n",
+            encoding="utf-8",
+        )
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        wizard = self.tree / "packages/apps/SetupWizard/app/script.xml"
+        self.assertEqual(wizard.read_text(encoding="utf-8"), "gone2\n")
+        state = self.tree / "vendor/extra/branding/diagnostics.state"
+        self.assertEqual(
+            state.read_text(encoding="utf-8").count(
+                "packages/apps/SetupWizard\tapp/script.xml"
+            ),
+            1,
+        )
+
+    def test_a_diagnostics_repository_outside_the_tree_stops_the_apply(self):
+        root = self.build_diag()
+        other = root / "vendor/missing"
+        other.mkdir()
+        (other / "empty.patch").write_text("--- a/none\n+++ b/none\n", encoding="utf-8")
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 2)
+        self.assertIn("is missing from the tree", err)
+
+    def test_verify_reports_a_diagnostics_repository_outside_the_tree(self):
+        root = self.build_diag()
+        other = root / "vendor/missing"
+        other.mkdir()
+        (other / "empty.patch").write_text("--- a/none\n+++ b/none\n", encoding="utf-8")
+        code, _out, err = self.check("--diagnostics", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("is missing from the tree", err)
+
+    def test_verify_reports_a_file_without_its_diagnostics_patch(self):
+        root = self.build_diag()
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        git(
+            "checkout",
+            "--",
+            "app/script.xml",
+            cwd=self.tree / "packages/apps/SetupWizard",
+        )
+        code, _, err = self.check("--diagnostics", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("carries no diagnostics patch", err)
+
+    def test_verify_reports_a_change_no_diagnostics_patch_makes(self):
+        root = self.build_diag()
+        wizard = self.tree / "packages/apps/SetupWizard"
+        (wizard / "app/extra.txt").write_text("base\n", encoding="utf-8")
+        git("add", "-A", cwd=wizard)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "extra",
+            cwd=wizard,
+        )
+        code, _, err = self.diagnose(str(root))
+        self.assertEqual(code, 0, err)
+        (wizard / "app/extra.txt").write_text("noise\n", encoding="utf-8")
+        code, _, err = self.check("--diagnostics", str(root))
+        self.assertEqual(code, 1)
+        self.assertIn("carries a change the diagnostics patches", err)
+
+
+

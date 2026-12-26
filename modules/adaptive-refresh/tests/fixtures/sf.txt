@@ -1,0 +1,10 @@
+  Layer [229] VRI-com.android.launcher3/com.android.launcher3.secondarydisplay.SecondaryDisplayLauncher#229
+  Layer [67] VRI-Taskbar#67
+  Layer [82] VRI-StatusBar#82
+  Layer [324] VRI-org.lineageos.pcterminal/org.lineageos.pcterminal.MainActivity#324
+  Layer [108] VRI-StatusBar(displayId=1)#108
+  Layer [229] VRI-com.android.launcher3/com.android.launcher3.secondarydisplay.SecondaryDisplayLauncher#229
+  Layer [67] VRI-Taskbar#67
+  Layer [82] VRI-StatusBar#82
+  Layer [324] VRI-org.lineageos.pcterminal/org.lineageos.pcterminal.MainActivity#324
+ │  │  │  │  │           └─ VRI-org.lineageos.pcterminal/org.lineageos.pcterminal.MainActivity#324 requestedFrameRate: {0.00 Hz FrameRateCompatibility::Default FrameRateCategory::Normal} desiredHdrSdrRatio=1 pid=3601 uid=1000

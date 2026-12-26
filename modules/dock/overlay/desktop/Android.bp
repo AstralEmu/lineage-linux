@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// The static resource overlay that makes the device eligible for desktop mode
+// (the bools of frameworks/base/core/res/res/values/config.xml the tile app
+// relies on).
+runtime_resource_overlay {
+    name: "DockDesktopOverlay",
+    system_ext_specific: true,
+    sdk_version: "current",
+}

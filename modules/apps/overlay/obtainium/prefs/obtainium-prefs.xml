@@ -1,0 +1,19 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<!-- The Obtainium defaults of the apps module: the list is grouped by
+     category, checked daily, and the first-run screens are already seen.
+     The service merges only the missing keys (prefs-merge.c), so a value
+     the app or the user set always wins. No category colours are preset:
+     the categories the caller's entries use come through Obtainium itself. -->
+<map>
+    <boolean name="flutter.welcomeShown" value="true" />
+    <boolean name="flutter.firstRun" value="false" />
+    <boolean name="flutter.googleVerificationWarningShown" value="true" />
+    <long name="flutter.updateInterval" value="1440" />
+    <boolean name="flutter.useFGService" value="true" />
+    <boolean name="flutter.checkOnStart" value="true" />
+    <boolean name="flutter.parallelDownloads" value="true" />
+    <string name="flutter.groupBy">category</string>
+    <boolean name="flutter.onlyCheckInstalledOrTrackOnlyApps" value="true" />
+    <boolean name="flutter.buryNonInstalled" value="true" />
+</map>

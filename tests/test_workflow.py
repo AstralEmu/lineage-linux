@@ -86,3 +86,35 @@ class NegativeScanTest(unittest.TestCase):
             if "astraloid" in line.lower()
         ]
         self.assertEqual(sorted(matches), sorted(README_EXEMPT))
+
+
+class BrandingOptionsTest(unittest.TestCase):
+    """The asset options of the branding module reach every layer of the run."""
+
+    def reads(self, relative):
+        return (ROOT / relative).read_text(encoding="utf-8")
+
+    def test_the_branding_options_reach_the_tools(self):
+        action = self.reads(".github/actions/linux-android/action.yml")
+        integrate = self.reads(".github/workflows/integrate.yml")
+        readme = self.reads("README.md")
+        for name in (
+            "bootanimation",
+            "recovery-images",
+            "recovery-colors",
+            "diagnostics",
+        ):
+            self.assertIn("\n  " + name + ":\n", action)
+            self.assertIn("\n      " + name + ":\n", integrate)
+            self.assertIn("`" + name + "`", readme)
+        for env in ("BOOTANIMATION", "RECOVERY_IMAGES", "RECOVERY_COLORS"):
+            self.assertIn("LINUX_ANDROID_" + env, action)
+            self.assertIn("LINUX_ANDROID_" + env, integrate)
+        for option, env in (
+            ("--bootanimation", "BOOTANIMATION"),
+            ("--recovery-images", "RECOVERY_IMAGES"),
+            ("--recovery-colors", "RECOVERY_COLORS"),
+            ("--diagnostics", "DIAGNOSTICS"),
+        ):
+            self.assertIn(option + ' "$LINUX_ANDROID_' + env + '"', integrate)
+        self.assertIn("An asset module (empty `sources`)", readme)

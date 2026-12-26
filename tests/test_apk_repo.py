@@ -745,6 +745,34 @@ class RecipeTest(unittest.TestCase):
             for name in ("null", "zero", "urandom"):
                 self.assertIn(f"{root}/dev/{name}", args)
 
+    def test_fex_depot_ships_the_compat_tool_entry_point(self):
+        text = (REPO_DIR / "fex-emu" / "APKBUILD").read_text()
+        self.assertIn('install -m755 "$startdir/fex-compat-tool"', text)
+        entry = REPO_DIR / "fex-emu" / "fex-compat-tool"
+        content = entry.read_text()
+        self.assertIn("SPDX-License-Identifier: Apache-2.0", content, entry.name)
+        self.assertTrue(all(ord(char) < 128 for char in content), entry.name)
+        # The toolmanifest commandline of the upstream depot names this entry
+        # point; it must run the FEXCompatTool the emulator.json names and
+        # carry Steam's verb and program through untouched.
+        self.assertIn("FEXCompatTool", content)
+        self.assertIn('exec "$here/FEXCompatTool" "$@"', content)
+        result = subprocess.run(
+            ["/bin/sh", "-n", str(entry)], check=False, capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, f"{entry.name}: {result.stderr}")
+
+    def test_steam_wrapper_sets_only_the_fex_environment(self):
+        wrapper = (REPO_DIR / "steam" / "steam.sh").read_text()
+        # The official client launcher (bin_steam.sh 1.0.0.87) sets neither
+        # variable: the client selects its own runtime and platform.
+        for banned in ("STEAMOS=", "STEAM_RUNTIME="):
+            self.assertNotIn(banned, wrapper)
+        # The FEX environment names the FEXCore config options (CONFIG_ROOTFS,
+        # CONFIG_THUNKHOSTLIBS, CONFIG_THUNKGUESTLIBS) that FEX reads.
+        for wanted in ("FEX_ROOTFS=", "FEX_THUNKHOSTLIBS=", "FEX_THUNKGUESTLIBS="):
+            self.assertIn(wanted, wrapper)
+
     def test_steam_recipe_matches_hashes_and_does_not_ship_the_client(self):
         text = (REPO_DIR / "steam" / "APKBUILD").read_text()
         listed = text.split('sha512sums="', 1)[1].split('"', 1)[0].splitlines()
@@ -773,7 +801,6 @@ class RecipeTest(unittest.TestCase):
             "FEX_ROOTFS=",
             "FEX_THUNKHOSTLIBS=",
             "FEX_THUNKGUESTLIBS=",
-            "STEAMOS=1",
             "/usr/lib/steam/valve/bin_steam.sh",
             "Steam Subscriber Agreement",
             self.REPO_URL,
@@ -797,6 +824,7 @@ class RecipeTest(unittest.TestCase):
             REPO_DIR / "steam" / "steam.post-install",
             REPO_DIR / "steam-runtime-arm64" / "steam-runtime-arm64.post-install",
             REPO_DIR / "steam-runtime-arm64" / "steam-runtime-arm64.pre-deinstall",
+            REPO_DIR / "fex-emu" / "fex-compat-tool",
         ]
         for script in scripts:
             data = script.read_text()

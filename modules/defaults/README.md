@@ -23,8 +23,11 @@ debloat list (not a settings key, no caller-configurable value).
   service, run as `shell` (the platform shell domain already holds the
   permissions of these commands, like the parity service of the ROM);
 - `defaults-swappiness` (`vendor` init files copied by the product fragment):
-  writes `vm.swappiness` as root once the kernel post-boot oneshot stopped and
-  once on `boot_completed` for a tree with no post-boot script.
+  writes `vm.swappiness` as root, triggered on `boot_completed` and in charger
+  mode (the triggers of the vendor kernel-post-boot). An `init.svc.*` property
+  change never dispatches property-trigger actions on this ROM (tk-ef0a60), so
+  the helper waits for the vendor script itself, bounded at 120 s, and leaves
+  the swappiness untouched when it never stops.
 
 ## The keys
 
@@ -69,6 +72,25 @@ without `--option` keeps what the caller chose. Through the composite action,
 the space-separated list goes to the `module_options` input; the reusable
 workflow carries the same `module_options` input. Unknown or empty keys are
 refused at `apply` and flagged by `verify`.
+
+## One step in a workflow
+
+The composite action, after `repo sync` and before the build. The value of
+`module_options` below is the space-separated KEY=VALUE list of the contract
+defaults; the two refresh-rate keys are unset by default and the caller adds
+them (`peak_refresh_rate=144 min_refresh_rate=60`) when the panel is known:
+
+```yaml
+      - name: Set the first-boot defaults
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: defaults
+          tree: ${{ github.workspace }}/lineage
+          module_options: 'screen_off_timeout=300000 lockscreen_disabled=true ui_night_mode=yes wifi_scan_throttle_enabled=0 vm_swappiness=0'
+```
+
+The same keys reach the reusable workflow as its `module_options` input, or
+`--option` on the command line as the section below shows.
 
 ## Tests
 
