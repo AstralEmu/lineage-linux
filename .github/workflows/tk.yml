@@ -205,12 +205,13 @@ jobs:
           exit 0
 
   auto-merge:
-    name: "auto-merge (PR into flow when green)"
+    name: "auto-merge (merge into flow when green)"
     needs: [rules, lint, test, audit, e2e]
-    # On by default (owner order: a green branch merges itself); the repository
-    # variable TK_AUTO_MERGE set to "false" is the off switch. tk opens the pull
-    # request, the next step merges it, and the merge is pinned to the tested
-    # commit: a branch that moved is refused and the job fails.
+    # On by default (owner order: a green branch merges itself; TK_AUTO_MERGE=false is
+    # the off switch) and no pull request is opened any more: a pull request authored
+    # by github-actions[bot] leaves its pull_request runs waiting for an approval
+    # click (owner order 2026-12-24). pr_merge merges the tested sha with the merges
+    # API and deletes the branch.
     if: >-
       vars.TK_AUTO_MERGE != 'false' && github.event_name == 'push' && (
       startsWith(github.ref_name, 'feature/') ||
@@ -222,7 +223,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: write
       checks: read
       statuses: read
     steps:
@@ -230,7 +230,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Open the pull request and merge it
+      - name: Merge the tested sha into flow (no pull request)
         env:
           TK_REF: ${{ github.ref_name }}
           TK_SHA: ${{ github.sha }}
@@ -251,41 +251,3 @@ jobs:
           TK="$trusted/.tk/bin/tk"
           [ -x "$TK" ] || { echo "::error::$base has no .tk/bin/tk: run tk align --fix tk on it"; exit 1; }
           "$TK" ci "$TK_REF" merge --sha "$TK_SHA"
-      - name: Merge the pull request once every gate is green
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          OWNER: ${{ github.repository_owner }}
-          REF: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -eu
-          api="https://api.github.com/repos/$REPO"
-          auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
-          # The pull request tk has just opened (or an earlier one for this branch).
-          number=$(curl -fsSL "${auth[@]}" "$api/pulls?state=open&head=$OWNER:$REF&base=flow" \
-              | python3 -c 'import json, sys; print(next((p["number"] for p in json.load(sys.stdin)), ""))')
-          [ -n "$number" ] || { echo "::error::no open pull request for $REF"; exit 1; }
-          # GitHub computes mergeability after the first read: retry while it answers 409.
-          attempt=0
-          while :; do
-              code=$(curl -sS -o "$RUNNER_TEMP/merge.json" -w '%{http_code}' -X PUT "${auth[@]}" \
-                  -H 'Content-Type: application/json' \
-                  --data "{\"sha\":\"$SHA\",\"merge_method\":\"merge\"}" \
-                  "$api/pulls/$number/merge")
-              [ "$code" = 200 ] && break
-              [ "$code" = 409 ] && [ "$attempt" -lt 12 ] || break
-              attempt=$((attempt + 1))
-              sleep 5
-          done
-          if [ "$code" != 200 ]; then
-              echo "::error::merge of #$number refused (HTTP $code): $(cat "$RUNNER_TEMP/merge.json")"
-              exit 1
-          fi
-          python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("merged") else 1)' \
-              "$RUNNER_TEMP/merge.json" \
-              || { echo "::error::pull request #$number was not merged"; exit 1; }
-          echo "merged #$number: $REF -> flow at $SHA"          # A push made with GITHUB_TOKEN starts no workflow, so the cleanup job never sees
-          # this merge: delete the merged branch here (a protected name is refused by GitHub).
-          curl -fsSL -X DELETE "${auth[@]}" "$api/git/refs/heads/$REF" > /dev/null \
-              || { echo "::warning::could not delete the merged branch $REF"; }

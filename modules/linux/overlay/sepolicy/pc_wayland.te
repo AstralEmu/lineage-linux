@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# The serving half of PcWayland, on top of the pc-containerd policy that ships with
+# the pins (packages/apps/PcTerminal/containerd/sepolicy/private/pc_containerd.te
+# grants system_app the wayland directories and the sound fifos only). The
+# compositor (server.c) also keeps wayland-0.lock, a file, and binds wayland-0, a
+# socket file, in the same tree: without these grants it retries forever with
+# "compositor: lock file: Permission denied" and "compositor: bind ...: Permission
+# denied" (ROM f834c35, console 156ea02, 2026-12-26: both lines in logcat, no
+# socket in /data/misc/pc-wayland/0; after the same two grants the socket set
+# appears). The catalog (AppWatch) also reads the containers' .desktop icons
+# directly (foot.svg under a pc_linux_data_file label); without that read the
+# launcher falls back to letter tiles.
+allow system_app pc_wayland_data_file:file { create open read write getattr setattr lock unlink };
+allow system_app pc_wayland_data_file:sock_file { create open read write getattr setattr unlink };
+allow system_app pc_linux_data_file:file { getattr open read };

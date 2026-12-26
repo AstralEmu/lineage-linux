@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// Adaptive refresh: the decision service as a shell binary with its init
+// service, in the platform's shell domain like the defaults module.
+sh_binary {
+    name: "adaptive-refresh-service",
+    src: "adaptive-refresh.sh",
+    filename: "adaptive-refresh",
+    init_rc: ["adaptive-refresh.rc"],
+    system_ext_specific: true,
+}

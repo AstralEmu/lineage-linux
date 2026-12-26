@@ -79,7 +79,7 @@ product/board/sepolicy wiring, and verifies the tree. Inputs:
 | `tree` | (required) | Path of your synced LineageOS tree (it must hold `.repo`) |
 | `modules` | every declared module | Space-separated extension modules to install; empty installs every module declared in `contract/interfaces.json` |
 | `manifest_only` | `false` | Only write the local manifests of the modules and export `LINUX_ANDROID_STACK` and `LINUX_ANDROID_MODULES`; no sync, apply or verify runs |
-| `apps` | | JSON array of the apps of the `apps` module ([modules/apps/README.md](modules/apps/README.md)) |
+| `apps` | | JSON object of the store: `sources` (Obtainium export URLs), `apps` (additional apps) and `shizuku` ([modules/apps/README.md](modules/apps/README.md)) |
 | `sources` | (the module's sources) | Contract sources to integrate; only with a single module named by `modules` |
 | `engine` | `host` | `host` runs on the runner; `podman` or `docker` runs inside a container from `image` (for a build done in a container) |
 | `image` | `python:3.12` | Container image for `engine` `podman` or `docker` |
@@ -88,6 +88,10 @@ product/board/sepolicy wiring, and verifies the tree. Inputs:
 | `local_path` | | Existing checkout of this repository on the runner instead of the action's own checkout |
 | `repository` | the action's repository | Another fork of this repository |
 | `ref` | the action's ref | Another branch, tag or commit of this repository |
+| `bootanimation` |  | Optional file of a boot animation (a zip with a `desc.txt`) to install as `TARGET_BOOTANIMATION`; empty adds none |
+| `recovery-images` |  | Optional directory of recovery pictures (`res-<density>/<picture>.png`) replacing the upstream ones; empty keeps the upstream pictures |
+| `recovery-colors` |  | Optional colours of the recovery UI, `NAME=RRGGBB` pairs (NAME is a `UIElement` case of `SetColor`); empty keeps the upstream colours |
+| `diagnostics` |  | Optional directory of the caller's diagnostics patches, one subdirectory per tree-relative repository path each holding `.patch` files; a patch that no longer applies stops the apply; empty patches nothing |
 
 ### Full job (reusable workflow)
 
@@ -111,7 +115,9 @@ jobs:
 Inputs: `device` (required), `branch`, `variant`, `modules`, `sources`, `manifest_url`,
 `tree` (path of the tree, default `lineage`), `build` (default `false`),
 `runs_on` (JSON list of runner labels, default `["self-hosted","linux","x64"]`),
-`stack_repository` and `stack_ref` (where this repository is taken from).
+`stack_repository` and `stack_ref` (where this repository is taken from). The optional
+`bootanimation`, `recovery-images` and `recovery-colors` brand the boot animation and
+the recovery of the tree (the asset modules, such as `branding`); the `diagnostics` input takes a directory of the caller's patches, one subdirectory per tree-relative repository path each holding `.patch` files
 
 ### From the command line
 
@@ -159,7 +165,7 @@ Adding a module for a maintainer:
    --module <name>`), `patches/<source>/` for the sources it patches,
    `overlay/`, `tests/` and a `README.md`.
 2. Declare it in the `modules` list of `contract/interfaces.json` with its
-   name, description, sources, `modules/<name>/patches` directory and files.
+   name, description, sources, `modules/<name>/patches` directory and files (an asset module declares an empty `sources` and carries no `patches`)
 3. Run `python3 tools/module_registry.py check` and the module tests.
 
 A module without sources (nothing pinned, no patch set) declares `sources:
@@ -171,6 +177,8 @@ tree files to `vendor/extra/<name>/` and renders its options into
 action and the workflow; a value already in the conf wins over the declared
 default, so a re-run without `--option` keeps it. The `defaults` module is
 one of these: first-boot defaults through standard Android settings keys.
+The `dock` module is another one: a Quick Settings tile choosing between the
+desktop windowing profile and the plain console behaviour of a docked device.
 
 One step per module in a caller's workflow: the `modules` input picks the modules
 the action or workflow installs. Only that module's manifest, patches, product
@@ -186,15 +194,74 @@ fragment, board block and kernel fragment are written.
 
 With `modules` left out, every declared module is installed.
 
+An asset module (empty `sources`) pins no project and carries no patch set:
+`branding` installs only what the caller gives it - the optional boot
+animation, the optional recovery pictures and the recovery colour codes:
+
+```yaml
+      - name: Add the branding
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: branding
+          tree: ${{ github.workspace }}/lineage
+          bootanimation: ${{ github.workspace }}/branding/bootanimation.zip
+          recovery-images: ${{ github.workspace }}/branding/recovery
+          recovery-colors: HEADER=#f2d974, MENU_BG=#141c45
+```
+
+Whatever is left out (or dropped from a later call) leaves the upstream files
+of the tree in place. `modules/branding/README.md` holds the formats and the
+list of the colour cases.
+
+## The container image (L36)
+
+`pc-containerd` extracts a rootfs from a `rootfs.tar.xz` (PcTerminal `ImageIndex.kt`), and
+images.linuxcontainers.org serves no postmarketOS, so `image/build-image.sh` assembles the
+image: a postmarketOS/Alpine release channel with systemd as init, musl for aarch64, Discover
+(apk backend) as the Linux app store, and the extra apk repository of this project already in
+`/etc/apk/repositories`. No PackageKit is part of it: no packagekit* package is served
+by pmOS v26.12 or Alpine v3.25 (grepped 2026-12-22), the app store reads apk directly
+through `discover-backend-apk`, and no Flatpak package and no Steam package is
+preinstalled. No Debian image is built and no second distribution is carried:
+this rootfs is the one the container runs.
+
+The assembly runs in a real aarch64 VM (`qemu-system-aarch64`, the Alpine netboot system of the
+paired Alpine release): every package script and systemd preset of the target executes natively,
+and the host needs no binfmt_misc entry and no privileged container. The packages come from the
+pmOS release channel and Alpine mirrors that `pmaports/channels.cfg` pairs; the pmOS key is read
+from the channel branch of pmaports. The host compresses the streamed tar and writes:
+
+    out/pc-image/meta/1.0/index-system          (lines: distro;release;arch;variant;serial;path)
+    out/pc-image/images/postmarketos/<rel>/arm64/default/<serial>/{rootfs.tar.xz,SHA256SUMS}
+    out/pc-image/image-manifest.txt              (channel, Alpine pairing, serial, key, pkgs)
+
+The extra apk repository line is enabled only when its index is reachable and its key was given
+(`--apk-repo-key URL`); otherwise it stays a comment that apk skips, and the manifest records it.
+
+    bash image/build-image.sh                   # newest channel that answers (floor v25.06)
+    bash image/verify-image.sh <image dir>      # the contract check, also run by the build
+    bash tests/l36/test.sh                      # static, unit, red and end-to-end tests
+
+`patches/PcTerminal/0007-pc-containerd-postmarketos-base-packages.patch` teaches the daemon to
+provision the pmOS image like an Alpine one (apk, PipeWire): without it the first start of a
+container would install no sound or graphics stack.
+
 ## Repository layout
 
 - `contract/interfaces.json`: the pinned sources, the declared modules and the
   interfaces checked between them.
 - `modules/`: one directory per extension module; `modules/linux/` is the
   Linux application stack, [`modules/apps/`](modules/apps/README.md) preinstalls
-  the apps a caller declares, `modules/defaults/` sets the first-boot defaults
-  over standard Android settings keys, values chosen by the caller, and
-  `modules/pixel-shift/` shifts the content of OLED panels against burn-in.
+  a preconfigured Obtainium store (export URLs, additional apps, Shizuku optional), `modules/defaults/` sets the first-boot defaults
+  over standard Android settings keys, values chosen by the caller,
+  [`modules/adaptive-refresh/`](modules/adaptive-refresh/README.md) bounds the
+  panel refresh rates from the need of the app in focus, with a Settings
+  homepage entry (automatic or a fixed rate) that overrides the service,
+  `modules/pixel-shift/` shifts the content of OLED panels against burn-in,
+  `modules/dock/` is the tile choosing desktop windowing or the plain console
+  over a docked device, and [`modules/branding/`](modules/branding/README.md) is
+  the branding template: the caller gives a boot animation, recovery pictures
+  and recovery colours, and nothing of them is baked in.
 - `manifests/device.xml`: the Thor device manifest.
 - `tools/`: the module and manifest generators, the patch applier, the
   integration tool and the checks.

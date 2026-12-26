@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// The Settings entry of the adaptive refresh: the same tile pattern the
+// platform's EXTRA_SETTINGS drawer takes from any preinstalled system app
+// (TileUtils keeps only system-app activities). It reads the runtime modes of
+// the panel and writes the mode key the service honours.
+android_app {
+    name: "adaptive-refresh-settings",
+    srcs: ["src/**/*.java"],
+    manifest: "AndroidManifest.xml",
+    resource_dirs: ["res"],
+    platform_apis: true,
+    certificate: "platform",
+    privileged: true,
+    system_ext_specific: true,
+    min_sdk_version: "31",
+    target_sdk_version: "current",
+    java_version: "11",
+}
