@@ -197,10 +197,8 @@
         "modules/pixel-shift/overlay/res/values/config.xml",
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftPath.java",
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftSchedule.java",
-
         "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"
-
-        "modules/pixel-shift/overlay/src/org/lineageos/server/pixelshift/PixelShiftService.java"      ]
+      ]
     },
     {
       "name": "container-profile",
