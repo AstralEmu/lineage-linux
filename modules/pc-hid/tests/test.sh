@@ -8,7 +8,7 @@
 # on PATH, or the local l37 build), without one the test fails.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
-work=$(mktemp -d pc-hid-test.XXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/pc-hid-test.XXXXXX") || exit 2
 trap 'rm -rf "$work"' EXIT
 die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 has() { grep -Fq -- "$2" "$1" || die "$3: missing '$2' in $1"; }
