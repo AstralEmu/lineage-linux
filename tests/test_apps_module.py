@@ -99,6 +99,25 @@ def decl(sources=None, entries=None, shizuku=False, **extra):
     return json.dumps(value)
 
 
+def test_data_excerpt() -> str:
+    """The exact upstream lines 510-515 the test-data hunk of the patch sits on."""
+    nl = chr(10)
+    return (
+        nl.join(
+            [
+                "/system/bin/bert_collector".ljust(66) + "bert_collector_exec",
+                "/system/bin/omapi".ljust(66) + "omapi_exec",
+                "/system/bin/casefolding_remover".ljust(66)
+                + "casefolding_remover_exec",
+                "",
+                "/vendor".ljust(66) + "vendor_file",
+                "/vendor/does_not_exist".ljust(66) + "vendor_file",
+            ]
+        )
+        + nl
+    )
+
+
 class Upstream:
     """The answers of the fake upstream for the redistriburated apps."""
 
@@ -795,6 +814,10 @@ class PatchTest(Temp):
             "/system/bin/casefolding_remover"
             " u:object_r:casefolding_remover_exec:s0\n",
             encoding="utf-8",
+        )
+        (repo / "contexts").mkdir()
+        (repo / "contexts/file_contexts_test_data").write_text(
+            test_data_excerpt(), encoding="utf-8"
         )
         git = ["git", "-C", str(repo)]
         subprocess.run(
@@ -1566,7 +1589,9 @@ class StorePatchTest(Temp):
             encoding="utf-8",
         )
         (sep / "contexts").mkdir(parents=True)
-        (sep / "contexts/file_contexts_test_data").write_text("", encoding="utf-8")
+        (sep / "contexts/file_contexts_test_data").write_text(
+            test_data_excerpt(), encoding="utf-8"
+        )
         (sep / "private/domain.te").write_text(
             self.fixture(
                 [
@@ -1677,7 +1702,9 @@ class StorePatchTest(Temp):
             encoding="utf-8",
         )
         git = ["git", "-C", str(sep)]
-        subprocess.run([*git, "add", "private"], check=True, capture_output=True)
+        subprocess.run(
+            [*git, "add", "private", "contexts"], check=True, capture_output=True
+        )
         subprocess.run(
             [
                 *git,
@@ -1776,6 +1803,10 @@ class NativeCompileTest(Temp):
             )
             self.assertIn(f"init_daemon_domain({domain})", patch)
             self.assertIn(binary + " u:object_r:" + exec_type + ":s0", patch)
+            # plat_file_contexts_data_test checkfc -t's every file_contexts
+            # entry against its line in contexts/file_contexts_test_data
+            # (ROM run 49040989135): the patch must add that line too.
+            self.assertIn(binary.ljust(66) + exec_type, patch)
 
     def test_the_parser_compiles_with_the_posix_limits_present(self):
         done = self.compile_c(["obtainium/parse.c"], forced=("limits.h",))
