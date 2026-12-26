@@ -202,4 +202,45 @@ DEFAULTS_PROC="$work/absent/swappiness" run_swap || fail "swappiness unwritable 
 has "$work/err2" 'not writable' 'swappiness unwritable stderr'
 [ "$(cat "$proc")" = 7 ] || fail "the unwritable run touched the node"
 
+# 10. the boot race (backport of the tk-ef0a60 boot gating): the helper
+# waits for the vendor kernel-post-boot oneshot (bounded 120 s) and the rc
+# triggers only what init dispatches: boot_completed and charger, never an
+# init.svc property.
+printf stopped > "$work/init_svc"
+export DEFAULTS_SVC_FILE="$work/init_svc"
+cat > "$shims/getprop" <<'GPS2EOF'
+#!/bin/sh
+val=$(cat "${DEFAULTS_SVC_FILE:-/dev/null}" 2>/dev/null)
+if [ -n "$val" ]; then printf %s\n "$val"; fi
+GPS2EOF
+chmod +x "$shims/getprop"
+cat > "$shims/sleep" <<'SLEEP2EOF'
+#!/bin/sh
+: >> "$SLEEP_LOG"
+SLEEP2EOF
+chmod +x "$shims/sleep"
+cat > "$shims/log" <<'LOG2EOF'
+#!/bin/sh
+:
+LOG2EOF
+chmod +x "$shims/log"
+: > "$work/sleeps"
+export SLEEP_LOG="$work/sleeps"
+rc_path=$root/modules/defaults/overlay/init/defaults-swappiness.rc
+has "$rc_path" 'on property:sys.boot_completed=1' 'rc (boot_completed trigger)'
+! grep -qE "on property:init.svc" "$rc_path" || fail "rc: an init.svc trigger never acts (tk-ef0a60)"
+has "$rc_path" 'on charger' 'rc (charger trigger)'
+helper=$root/modules/defaults/overlay/init/defaults-swappiness.sh
+has "$helper" 'getprop init.svc.kernel-post-boot' 'helper (waits on the property value)'
+has "$helper" '-ge 120' 'helper (bounded wait)'
+# 11. the vendor post-boot already stopped: the helper writes its value
+DEFAULTS_SVC_FILE_READY=1 run_swap || fail "swappiness post-boot run failed"
+[ "$(cat "$proc")" = 12 ] || fail "swappiness post-boot value"
+# 12. the vendor oneshot never stops: bounded wait, no write, exit 1
+printf running > "$DEFAULTS_SVC_FILE"
+: > "$SLEEP_LOG"
+DEFAULTS_SVC_FILE_READY=1 run_swap && fail "swappiness timeout run must fail"
+has "$work/err2" 'never stopped' 'swappiness timeout stderr'
+[ "$(cat "$proc")" = 12 ] || fail "swappiness timeout kept the value"
+[ "$(wc -l < "$SLEEP_LOG")" -ge 120 ] || fail "the wait is bounded at 120 s"
 echo "defaults tests passed"
