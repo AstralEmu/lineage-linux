@@ -23,6 +23,16 @@ build time like every rolling artifact of the project).
   0008) picks it at first boot: one container per user named after the image's distro,
   extracted after the archive's sums verify, nothing left behind on any refusal.
 
+One step in a caller's workflow:
+
+```yaml
+      - name: Add the pc-image
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: pc-image
+          tree: ${{ github.workspace }}/lineage
+```
+
 ## Options
 
 None. The supply resolves the youngest published image; `PC_IMAGE_LOCAL_DIR` points a

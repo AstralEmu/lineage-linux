@@ -1,0 +1,166 @@
+containerd/src/basepkgs.c        | 15 +++++++++++++-
+ containerd/tests/test_basepkgs.c | 45 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 59 insertions(+), 1 deletion(-)
+
+diff --git a/containerd/src/basepkgs.c b/containerd/src/basepkgs.c
+index e347e55..76eaec8 100644
+--- a/containerd/src/basepkgs.c
++++ b/containerd/src/basepkgs.c
+@@ -58,6 +58,18 @@ static const struct base_profile PACMAN = {
+ 	"intel-media-driver libva-intel-driver",
+ };
+ 
++/* The rootfs image of our repository (L36) is postmarketOS/Alpine with systemd: apk with the
++ * same sound set, found by the distro name the image index carries. */
++static const struct base_profile POSTMARKETOS = {
++	"",
++	"apk update",
++	"apk add",
++	"pipewire pipewire-pulse wireplumber",
++	"pipewire-alsa libpulse mesa-dri-gallium mesa-egl mesa-gbm mesa-gl wayland-libs-egl mesa-vulkan-intel "
++	"mesa-vulkan-ati mesa-vulkan-nouveau mesa-vulkan-swrast mesa-vulkan-virtio mesa-va-gallium intel-media-driver "
++	"libva-intel-driver",
++};
++
+ static const struct base_profile APK = {
+ 	"",
+ 	"apk update",
+@@ -99,7 +111,8 @@ static const struct {
+ 	{ "debian", &APT },       { "ubuntu", &APT },       { "mint", &APT },       { "kali", &APT },
+ 	{ "devuan", &APT },       { "fedora", &DNF },       { "centos", &DNF },     { "almalinux", &DNF },
+ 	{ "rockylinux", &DNF },   { "oracle", &DNF },       { "openeuler", &DNF },  { "amazonlinux", &DNF },
+-	{ "archlinux", &PACMAN }, { "cachyos", &PACMAN },   { "alpine", &APK },     { "opensuse", &ZYPPER },
++	{ "archlinux", &PACMAN }, { "cachyos", &PACMAN },   { "alpine", &APK },     { "postmarketos", &POSTMARKETOS },
++	{ "opensuse", &ZYPPER },
+ 	{ "voidlinux", &XBPS },
+ };
+ 
+diff --git a/containerd/tests/test_basepkgs.c b/containerd/tests/test_basepkgs.c
+new file mode 100644
+index 0000000..38d6a21
+--- /dev/null
++++ b/containerd/tests/test_basepkgs.c
+@@ -0,0 +1,45 @@
++#define _GNU_SOURCE
++#include "check.h"
++
++#include "basepkgs.h"
++
++#include <stdio.h>
++#include <string.h>
++
++/* The profile struct is private to basepkgs.c: the tests go through build_base_script(). */
++static void postmarketos_profile(void)
++{
++	const struct base_profile *p = find_base_profile("postmarketos");
++	const struct base_profile *a = find_base_profile("alpine");
++	CHECK(p != NULL);
++	CHECK(a != NULL);
++	CHECK(a != p);
++	char out[8192];
++	CHECK(!build_base_script(p, 1, out, sizeof out));
++	CHECK(strstr(out, "apk update") != NULL);
++	CHECK(strstr(out, "apk add") != NULL);
++	CHECK(strstr(out, "pipewire-pulse") != NULL);
++}
++
++static void alpine_profile_unchanged(void)
++{
++	char out[8192];
++	CHECK(!build_base_script(find_base_profile("alpine"), 1, out, sizeof out));
++	CHECK(strstr(out, "apk update") != NULL);
++	CHECK(strstr(out, "apk add") != NULL);
++	CHECK(strstr(out, "pipewire-pulse") != NULL);
++}
++
++static void unknown_distro_has_no_profile(void)
++{
++	CHECK(find_base_profile("not-a-distro") == NULL);
++	CHECK(find_base_profile(NULL) == NULL);
++}
++
++int main(void)
++{
++	RUN(postmarketos_profile);
++	RUN(alpine_profile_unchanged);
++	RUN(unknown_distro_has_no_profile);
++	return CHECK_DONE();
++}
+\ No newline at end of file
+
+--- Changes ---
+
+containerd/src/basepkgs.c
+  @@ -58,6 +58,18 @@ static const struct base_profile PACMAN = {
+  +/* The rootfs image of our repository (L36) is postmarketOS/Alpine with systemd: apk with the
+  + * same sound set, found by the distro name the image index carries. */
+  +static const struct base_profile POSTMARKETOS = {
+  +	"",
+  +	"apk update",
+  +	"apk add",
+  +	"pipewire pipewire-pulse wireplumber",
+  +	"pipewire-alsa libpulse mesa-dri-gallium mesa-egl mesa-gbm mesa-gl wayland-libs-egl mesa-vulkan-intel "
+  +	"mesa-vulkan-ati mesa-vulkan-nouveau mesa-vulkan-swrast mesa-vulkan-virtio mesa-va-gallium intel-media-driver "
+  +	"libva-intel-driver",
+  +};
+  +
+   static const struct base_profile APK = {
+   	"",
+   	"apk update",
+  @@ -99,7 +111,8 @@ static const struct {
+  -	{ "archlinux", &PACMAN }, { "cachyos", &PACMAN },   { "alpine", &APK },     { "opensuse", &ZYPPER },
+  +	{ "archlinux", &PACMAN }, { "cachyos", &PACMAN },   { "alpine", &APK },     { "postmarketos", &POSTMARKETOS },
+  +	{ "opensuse", &ZYPPER },
+   	{ "voidlinux", &XBPS },
+   };
+   
+  +14 -1
+
+containerd/tests/test_basepkgs.c
+  @@ -0,0 +1,45 @@
+  +#define _GNU_SOURCE
+  +#include "check.h"
+  +
+  +#include "basepkgs.h"
+  +
+  +#include <stdio.h>
+  +#include <string.h>
+  +
+  +/* The profile struct is private to basepkgs.c: the tests go through build_base_script(). */
+  +static void postmarketos_profile(void)
+  +{
+  +	const struct base_profile *p = find_base_profile("postmarketos");
+  +	const struct base_profile *a = find_base_profile("alpine");
+  +	CHECK(p != NULL);
+  +	CHECK(a != NULL);
+  +	CHECK(a != p);
+  +	char out[8192];
+  +	CHECK(!build_base_script(p, 1, out, sizeof out));
+  +	CHECK(strstr(out, "apk update") != NULL);
+  +	CHECK(strstr(out, "apk add") != NULL);
+  +	CHECK(strstr(out, "pipewire-pulse") != NULL);
+  +}
+  +
+  +static void alpine_profile_unchanged(void)
+  +{
+  +	char out[8192];
+  +	CHECK(!build_base_script(find_base_profile("alpine"), 1, out, sizeof out));
+  +	CHECK(strstr(out, "apk update") != NULL);
+  +	CHECK(strstr(out, "apk add") != NULL);
+  +	CHECK(strstr(out, "pipewire-pulse") != NULL);
+  +}
+  +
+  +static void unknown_distro_has_no_profile(void)
+  +{
+  +	CHECK(find_base_profile("not-a-distro") == NULL);
+  +	CHECK(find_base_profile(NULL) == NULL);
+  +}
+  +
+  +int main(void)
+  +{
+  +	RUN(postmarketos_profile);
+  +	RUN(alpine_profile_unchanged);
+  +	RUN(unknown_distro_has_no_profile);
+  +	return CHECK_DONE();
+  +}
+  +45 -0

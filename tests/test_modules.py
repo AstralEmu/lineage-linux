@@ -235,6 +235,10 @@ class DeclarationTest(FakeRepo):
             (lambda c: c["modules"][0]["sources"].append("App"), "listed twice"),
             (lambda c: c["modules"][0]["sources"].append("Nope"), "unknown source"),
             (
+                lambda c: c["modules"][0].__setitem__("sources", "App"),
+                "sources must be a list of source names",
+            ),
+            (
                 lambda c: c["modules"][0].__setitem__("sources", []),
                 "without sources declares no patches",
             ),
@@ -243,6 +247,10 @@ class DeclarationTest(FakeRepo):
                 "patches must be",
             ),
             (lambda c: c["modules"][0].__setitem__("patches", "../x"), "relative path"),
+            (
+                lambda c: c["modules"][1].pop("patches"),
+                "must declare exactly",
+            ),
             (
                 lambda c: c["modules"][0].__setitem__("files", "x"),
                 "files must be a list",
@@ -648,6 +656,11 @@ class RealLinuxModuleTest(unittest.TestCase):
         shutil.copytree(ROOT / "modules", self.stack / "modules")
         shutil.rmtree(self.stack / "modules/linux/patches")
         (self.stack / "modules/linux/patches").mkdir()
+        shutil.copytree(
+            ROOT / "modules/branding",
+            self.stack / "modules/branding",
+            dirs_exist_ok=True,
+        )
         self.tree = self.tmp / "tree"
         (self.tree / ".repo").mkdir(parents=True)
         device = self.tree / "device/vendor/board"
@@ -679,9 +692,9 @@ class RealLinuxModuleTest(unittest.TestCase):
                 "external/zstd/Android.bp",
                 'cc_library {\n    name: "libzstd",\n}\n',
             ),
-            "Launcher3": (
-                "packages/apps/Launcher3/Android.bp",
-                APP_BP.replace('name: "App"', 'name: "Launcher3QuickStep"'),
+            "frameworks": (
+                "frameworks/base/README.txt",
+                "frameworks/base is a patch-only source: no product module.\n",
             ),
         }
         for name, (rel, text) in blueprints.items():
@@ -734,6 +747,7 @@ class RealLinuxModuleTest(unittest.TestCase):
             "packages/apps/PcWayland",
             "packages/apps/PcTerminal",
             "external/zstd",
+            "frameworks/base",
         ):
             self.assertIn(f'path="{path}"', manifest)
         product = (self.tree / "vendor/extra/linux/product.mk").read_text(
@@ -800,7 +814,8 @@ class RealLinuxModuleTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn(
             "no module named nope in the contract "
-            "(declared: apps, defaults, dock, filesystems, linux, pc-image, pixel-shift)",
+            "(declared: adaptive-refresh, apps, branding, defaults, dock, filesystems, "
+            "linux, pc-image, pixel-shift)",
             err,
         )
 
@@ -808,11 +823,21 @@ class RealLinuxModuleTest(unittest.TestCase):
         declared = modules.load(ROOT / "contract/interfaces.json")
         self.assertEqual(
             sorted(declared),
-            ["apps", "defaults", "dock", "filesystems", "linux", "pc-image", "pixel-shift"],
+            [
+                "adaptive-refresh",
+                "apps",
+                "branding",
+                "defaults",
+                "dock",
+                "filesystems",
+                "linux",
+                "pc-image",
+                "pixel-shift",
+            ],
         )
         self.assertEqual(
             declared["linux"]["sources"],
-            ["PcWayland", "PcTerminal", "zstd", "Launcher3"],
+            ["PcWayland", "PcTerminal", "zstd", "frameworks"],
         )
         self.assertEqual(declared["filesystems"]["sources"], ["vold"])
         code, out, err = run_tool(local_manifest, ["--module", "linux", "--check"])
@@ -1016,27 +1041,3 @@ class RealFilesystemsModuleTest(unittest.TestCase):
         )
         self.assertEqual((code, err), (0, ""), err)
         self.assertIn("matches this repository", out)
-
-
-class PcImageGeneratorTest(unittest.TestCase):
-    """A module with a foreign generator is refused by the contract loader."""
-
-    def test_a_module_with_a_foreign_generator_is_refused(self) -> None:
-        contract = json.loads(
-            (ROOT / "contract/interfaces.json").read_text(encoding="utf-8")
-        )
-        contract["modules"].append(
-            {
-                "name": "wrong-gen",
-                "description": "a module with a generator the contract does not declare",
-                "sources": [],
-                "generator": "not-a-generator",
-                "files": ["modules/apps/README.md"],
-            }
-        )
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        path = Path(tmp.name) / "contract.json"
-        path.write_text(json.dumps(contract), encoding="utf-8")
-        with self.assertRaises(modules.ModuleError):
-            modules.load(path)

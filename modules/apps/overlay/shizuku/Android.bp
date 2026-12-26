@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MPL-2.0
+// The Shizuku server service of the apps module, started as the shell user
+// when the optional shizuku flag is on. The APK itself and its three
+// extracted libraries are generated in vendor/extra/apps/. No Settings tile
+// and no launcher patch ship here: the manager stays in the launcher, and a
+// general module does not hide components of the caller's launcher.
+
+sh_binary {
+    name: "shizuku-server",
+    src: "shizuku.sh",
+    filename: "shizuku-server",
+    init_rc: ["shizuku-server.rc"],
+}
+

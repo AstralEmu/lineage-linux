@@ -7,7 +7,7 @@ published by .github/workflows/image.yml as one pc-image.zip asset of the pc-ima
 release of this repository. Nothing is pinned: every call resolves the latest
 published image against the digest and the SHA256SUMS the release carries, and lands
 it in the tree as one plain zstd archive, the one pc-containerd provisions at first
-boot (patches/PcTerminal 0008). PC_IMAGE_LOCAL_DIR names a locally built out/pc-image
+boot (modules/linux/patches/PcTerminal 0009). PC_IMAGE_LOCAL_DIR names a locally built out/pc-image
 instead of the releases.
 
   pc_image.py install <tree> [--stack DIR] [--module NAME]
@@ -196,6 +196,18 @@ def place(image: Path, raw: Path) -> Path:
     elif not (image / MANIFEST).is_file():
         shutil.copyfile(raw / MANIFEST, image / MANIFEST)
     return archive
+
+
+def installed_paths(image: Path) -> list[str]:
+    """The product-out paths of the placed image: the copy products of image.mk."""
+    archive = verify_image(image)
+    if archive is None:
+        raise PcImageError(f"{image}: no {ARCHIVE} placed (run integrate.py apply again)")
+    rel = archive.relative_to(image).as_posix()
+    return [
+        "system_ext/pc-image/" + path
+        for path in (INDEX, rel, rel.rsplit("/", 1)[0] + "/" + SUMS, MANIFEST)
+    ]
 
 
 def write_sums(archive: Path) -> str:

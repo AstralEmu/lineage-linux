@@ -867,3 +867,69 @@ class HelperBranchTest(SupplyTest):
                 return 0
 
         self.assertEqual(NoStream().wait(), 0)
+
+
+class CheckOutputTest(IntegrateWireTest):
+    """check-output sees the placed image in the product output."""
+
+    def place(self):
+        image = pi.image_of(self.tree, "pc-image")
+        image_mk_of_pi(image, published_image(self.tmp_path / "src"))
+        return image
+
+    def product_out(self, image):
+        out = self.tmp_path / "out"
+        archive = pi.verify_image(image)
+        relative = archive.relative_to(image)
+        for path in (pi.INDEX, relative, relative.parent / pi.SUMS, pi.MANIFEST):
+            copy = out / "system_ext" / "pc-image" / path
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(b"")
+        return out
+
+    def test_the_placed_image_finds_its_build_outputs(self):
+        integrate, selection = self.integrate()
+        out = self.product_out(self.place())
+        problems = integrate.check_output(
+            str(self.tree), str(out), integrate.CONTRACT, selection
+        )
+        self.assertEqual(problems, [])
+
+    def test_a_missing_build_output_is_reported(self):
+        integrate, selection = self.integrate()
+        out = self.product_out(self.place())
+        (out / "system_ext" / "pc-image" / pi.INDEX).unlink()
+        problems = integrate.check_output(
+            str(self.tree), str(out), integrate.CONTRACT, selection
+        )
+        self.assertTrue(
+            any(f"system_ext/pc-image/{pi.INDEX}: missing from the build" in p for p in problems),
+            problems,
+        )
+
+    def test_a_tree_without_a_placed_image_reports_the_supply(self):
+        integrate, selection = self.integrate()
+        (self.tmp_path / "out").mkdir()
+        problems = integrate.check_output(
+            str(self.tree), str(self.tmp_path / "out"), integrate.CONTRACT, selection
+        )
+        self.assertTrue(
+            any("no rootfs.tar.zst placed" in p for p in problems), problems
+        )
+
+    def test_installed_paths_lists_the_four_copy_products(self):
+        image = self.place()
+        relative = pi.verify_image(image).relative_to(image)
+        self.assertEqual(
+            pi.installed_paths(image),
+            [
+                f"system_ext/pc-image/{pi.INDEX}",
+                f"system_ext/pc-image/{relative.as_posix()}",
+                f"system_ext/pc-image/{relative.parent.as_posix()}/{pi.SUMS}",
+                f"system_ext/pc-image/{pi.MANIFEST}",
+            ],
+        )
+
+    def test_installed_paths_refuse_a_tree_without_an_image(self):
+        with self.assertRaises(pi.PcImageError):
+            pi.installed_paths(pi.image_of(self.tree, "pc-image"))
