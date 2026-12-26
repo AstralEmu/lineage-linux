@@ -12,12 +12,20 @@
 CONF=${DEFAULTS_OPTIONS:-/vendor/etc/defaults/options.conf}
 PROC=${DEFAULTS_PROC:-/proc/sys/vm/swappiness}
 
-# kernel-post-boot (the vendor post-boot oneshot) writes swappiness after
-# boot_completed; property changes of init.svc.* never dispatch
-# property-trigger actions (tk-ef0a60), so the state is read directly here,
-# bounded: on time out the value stays untouched.
+# The vendor post-boot chain (init.kernel.post_boot.sh and the per-SoC
+# post_boot scripts it calls) writes swappiness and the CPU governors and sets
+# vendor.post_boot.parsed only after those writes (ROM cfaedd4: the governor
+# writes, then setprop at the end of the script), so the property is the
+# vendor's own completion signal, readable where the init.svc.* status of the
+# same chain is refused (a platform-private type: this helper's domain and
+# astraloid_perfd both got avc denials, permissive=0, tk-ef0a60). The
+# property is polled first and the kernel-post-boot state keeps the same
+# bounded wait as the fallback for trees without it; on time out the value
+# stays untouched.
 slept=0
-while [ "$(getprop init.svc.kernel-post-boot)" != stopped ]; do
+while :; do
+    [ "$(getprop vendor.post_boot.parsed)" = 1 ] && break
+    [ "$(getprop init.svc.kernel-post-boot)" = stopped ] && break
     if [ "$slept" -ge 120 ]; then
         log -t defaults-swappiness "kernel-post-boot never stopped; swappiness left untouched"
         exit 1
