@@ -60,6 +60,11 @@ SHIZUKU = {
     "github": "thedjchi/Shizuku",
     "asset": "shizuku-{tag}.apk",
     "privileged": True,
+    # The server shizuku.sh starts is an app_process JVM whose linker
+    # namespace searches /system/lib64: from /product it cannot load the
+    # extracted libraries (ROM run 51902064519), so the APK installs on
+    # /system, beside the script that reads it there.
+    "system": True,
     "extract_libs": list(SHIZUKU_LIBS),
 }
 
@@ -418,11 +423,14 @@ def _xml(root, body):
     return "\n".join([*lines, f"</{root}>"]) + "\n"
 
 
-def _etc(name, src, sub_dir):
+def _etc(name, src, sub_dir, product=True):
+    # A privileged app's whitelist installs in the app's partition: the
+    # /system priv-app of Shizuku needs its privapp-permissions file in
+    # /system/etc/permissions, not beside the caller's product overlay.
+    partition = "    product_specific: true,\n}\n" if product else "}\n"
     return (
         f'prebuilt_etc {{\n    name: "{name}",\n    src: "{src}",\n'
-        f'    filename_from_src: true,\n    sub_dir: "{sub_dir}",\n'
-        "    product_specific: true,\n}\n"
+        f'    filename_from_src: true,\n    sub_dir: "{sub_dir}",\n' + partition
     )
 
 
@@ -438,7 +446,9 @@ def _permission_file(kind, name, package, values):
 
 
 def _soong_app(record):
-    # The android_app_import of one record; stem renames the installed APK.
+    # The android_app_import of one record; stem renames the installed APK. A
+    # record whose entry installs on /system carries no partition flag (the
+    # Soong default target), the rest product_specific beside the overlay.
     entry = record["declared"]
     stem = record.get("stem", entry["name"])
     flags = {
@@ -446,6 +456,7 @@ def _soong_app(record):
         "privileged": entry.get("privileged", False),
     }
     extra = "".join(f"    {flag}: true,\n" for flag, on in flags.items() if on)
+    partition = "" if entry.get("system") else "    product_specific: true,\n"
     filename = f'    filename: "{stem}.apk",\n' if stem != entry["name"] else ""
     head = (
         f'android_app_import {{\n    name: "{entry["name"]}",\n    apk: "{stem}.apk",\n'
@@ -455,7 +466,8 @@ def _soong_app(record):
         + filename
         + extra
         + "    dex_preopt: {\n        enabled: false,\n    },\n"
-        + "    product_specific: true,\n}\n"
+        + partition
+        + "}\n"
     )
 
 
@@ -540,7 +552,9 @@ def generated(records, declaration):
             ["android.permission.WRITE_SECURE_SETTINGS"],
         )
         files[f"{module}.xml"] = text
-        blueprint.append(_etc(module, f"{module}.xml", "permissions"))
+        blueprint.append(
+            _etc(module, f"{module}.xml", "permissions", product=not SHIZUKU["system"])
+        )
         packages.append(module)
         for src, module in (
             ("Shizuku-LICENSE.txt", "Shizuku-LICENSE"),
@@ -828,7 +842,8 @@ def installed_paths(dest):
         entry = record["declared"]
         stem = record.get("stem", entry["name"])
         folder = "priv-app" if entry.get("privileged") else "app"
-        paths.append(f"product/{folder}/{entry['name']}/{stem}.apk")
+        partition = "system" if entry.get("system") else "product"
+        paths.append(f"{partition}/{folder}/{entry['name']}/{stem}.apk")
     return paths
 
 
