@@ -7,7 +7,8 @@ repository applies to one project of the contract, in file-name order. The
 contract names every module, its patch directory, every project, its pin and,
 for a synced tree, the path it takes there; nothing here knows a device, a tree
 path or a ticket. Without --patches the sets of every declared module are read;
---patches reads one directory instead (legacy layout and tests). check reads the
+--patches reads one directory instead (legacy layout and tests), read from the
+repository that holds the contract. check reads the
 layout offline and refuses a loose patch, a set with no source, an empty set and
 a file that is not a git patch; a patch that no longer applies stops the run,
 names it, and leaves the checkout as it was.
@@ -384,7 +385,7 @@ def all_sets(contract, contract_path):
     """The merged patch sets of every module declared by the contract."""
     declared = modules.load(contract_path)
     if not declared:
-        legacy = ROOT / "patches"
+        legacy = modules.contract_root(contract_path) / "patches"
         if legacy.is_dir():
             return load_sets(contract, legacy)
         raise projects.ProjectError(
