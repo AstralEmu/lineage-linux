@@ -1,0 +1,14 @@
+diff --git a/containerd/sepolicy/private/pc_containerd.te b/containerd/sepolicy/private/pc_containerd.te
+--- a/containerd/sepolicy/private/pc_containerd.te
++++ b/containerd/sepolicy/private/pc_containerd.te
+@@ -18,3 +18,10 @@
+ allow system_app devpts:fd use;
+ 
++# Fds the daemon itself creates (its sockets, its pipes, any fd made in its own domain)
++# carry the pc_containerd type: the kernel truncates the SCM_RIGHTS control message
++# without the grant, exactly as it does for the pty fd (0007). The platform carries
++# the same grant for every daemon-to-receiver fd handover
++# (allow adbd surfaceflinger (fd (use))).
++allow system_app pc_containerd:fd use;
++
+ # The compositor's sound pipes (PcWayland's AudioHub, AudioOut, MicIn; Fifos.open): it lists
