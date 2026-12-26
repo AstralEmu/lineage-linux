@@ -1762,3 +1762,47 @@ class DiagnosticPatchesTest(AssetModuleTest):
         code, _, err = self.check("--diagnostics", str(root))
         self.assertEqual(code, 1)
         self.assertIn("carries a change the diagnostics patches", err)
+
+
+class TargetAbiTest(unittest.TestCase):
+    """The ABI the apps module resolves, the rules the build applies to the
+    same board files: an explicit option wins, a single TARGET_CPU_ABI is
+    used, an ambiguous one refuses, and the ABI the build derives from
+    TARGET_ARCH when no board file sets one."""
+
+    def boards(self, name, text):
+        tree = self.tmp / name
+        (tree / "device/vendor/board").mkdir(parents=True)
+        (tree / "device/vendor/board/BoardConfig.mk").write_text(text, encoding="utf-8")
+        return tree
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def test_the_board_value_of_target_cpu_abi(self):
+        tree = self.boards("single", "TARGET_CPU_ABI := arm64-v8a\n")
+        self.assertEqual(integrate.target_abi(tree, "auto"), "arm64-v8a")
+
+    def test_an_ambiguous_board_value_refuses(self):
+        tree = self.boards(
+            "two", "TARGET_CPU_ABI := arm64-v8a\nTARGET_CPU_ABI := armeabi-v7a\n"
+        )
+        self.assertEqual(integrate.target_abi(tree, "auto"), "")
+
+    def test_the_arch_the_build_derives_the_abi_from(self):
+        tree = self.boards("arch", "TARGET_ARCH := arm64\n")
+        self.assertEqual(integrate.target_abi(tree, "auto"), "arm64-v8a")
+
+    def test_an_arch_the_toolchain_has_no_abi_for_stays_refused(self):
+        tree = self.boards("exotic", "TARGET_ARCH := riscv64\n")
+        self.assertEqual(integrate.target_abi(tree, "auto"), "")
+
+    def test_an_explicit_option_wins_without_board_files(self):
+        tree = self.tmp / "empty"
+        self.assertEqual(integrate.target_abi(tree, "x86"), "x86")
+
+    def test_no_board_words_and_no_explicit_option_stay_refused(self):
+        tree = self.boards("nothing", "# nothing sets the abi\n")
+        self.assertEqual(integrate.target_abi(tree, "auto"), "")
