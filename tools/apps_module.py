@@ -661,21 +661,27 @@ def _apply_sepolicy(tree, dest):
         )
 
 
+def _add_path(names, field):
+    """The diff field (a/X or b/X) appended when it names a new real path."""
+    name = field[2:]
+    if name != "dev/null" and name not in names:
+        names.append(name)
+    return names
+
+
 def _patch_files(patch):
     """The paths a diff names, relative to the root of the diff. A quoted
     path of a header the parser cannot split is skipped, and so is the
     dev/null side of a deletion."""
     names = []
     for line in patch.read_text(encoding="utf-8").splitlines():
-        pieces = line.split()
         if not line.startswith("diff --git "):
             continue
-        if len(pieces) != 4:
+        fields = line.split()
+        if len(fields) != 4:
             continue
-        for piece in pieces[2:]:
-            name = piece[2:]
-            if name != "dev/null" and name not in names:
-                names.append(name)
+        names = _add_path(names, fields[2])
+        names = _add_path(names, fields[3])
     return names
 
 

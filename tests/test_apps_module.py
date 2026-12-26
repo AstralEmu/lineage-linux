@@ -834,6 +834,36 @@ class StorePatchFlowTest(Temp):
         code = apps.main(["sepolicy-restore", "--tree", str(self.root)])
         self.assertEqual(code, 0)
 
+    def test_a_creation_with_foreign_content_restores_by_file(self):
+        # A patch whose only name is a creation, with the file standing at
+        # content no patch wrote: it cannot reverse or reapply, and it has
+        # nothing tracked to check out: the restore removes it and touches
+        # nothing else (the modified unrelated file survives).
+        dir2 = self.root / "vendor/extra/only"
+        dir2.mkdir(parents=True)
+        (dir2 / apps.PATCH).write_text(
+            "diff --git a/private/only.te b/private/only.te\n"
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            "+++ b/private/only.te\n"
+            "@@ -0,0 +1 @@\n"
+            "+type only_t;\n",
+            encoding="utf-8",
+        )
+        (self.sep / "private/only.te").write_text("type foreign_t;\n", encoding="utf-8")
+        (self.sep / "private/domain.te").write_text(
+            (self.sep / "private/domain.te").read_text(encoding="utf-8")
+            + "\n# unrelated\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(apps._patch_state(self.root, dir2 / apps.PATCH), "mixed")
+        self.assertEqual(apps.sepolicy_restore(self.root, dir2), "restored by file")
+        self.assertFalse((self.sep / "private/only.te").exists())
+        self.assertIn(
+            "# unrelated\n",
+            (self.sep / "private/domain.te").read_text(encoding="utf-8"),
+        )
+
     def test_the_by_file_reset_is_verified(self):
         # A hunk the by-file reset does not parse (a path with a space) keeps
         # its content on the tree: the restore must refuse the half state the
