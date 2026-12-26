@@ -418,11 +418,13 @@ def _xml(root, body):
     return "\n".join([*lines, f"</{root}>"]) + "\n"
 
 
-def _etc(name, src, sub_dir):
+def _etc(name, src, sub_dir, partition="product"):
+    # The partition flag of soong installs the file on that partition; a
+    # prebuilt without it lands on the system partition.
+    flag = "    product_specific: true,\n" if partition == "product" else ""
     return (
         f'prebuilt_etc {{\n    name: "{name}",\n    src: "{src}",\n'
-        f'    filename_from_src: true,\n    sub_dir: "{sub_dir}",\n'
-        "    product_specific: true,\n}\n"
+        f'    filename_from_src: true,\n    sub_dir: "{sub_dir}",\n' + flag + "}\n"
     )
 
 
@@ -439,13 +441,20 @@ def _permission_file(kind, name, package, values):
 
 def _soong_app(record):
     # The android_app_import of one record; stem renames the installed APK.
+    # The partition follows the app: the privileged app is the server-carrying
+    # one, whose script loads the /system/lib64 libraries this module installs
+    # beside it - an APK standing in /product would run in a classloader
+    # namespace that cannot reach them (console cfaedd4, UnsatisfiedLinkError).
+    # The store itself stays a product app, as before the module split.
     entry = record["declared"]
     stem = record.get("stem", entry["name"])
     flags = {
         "skip_preprocessed_apk_checks": record["skip_checks"],
         "privileged": entry.get("privileged", False),
     }
-    extra = "".join(f"    {flag}: true,\n" for flag, on in flags.items() if on)
+    partition = "system" if entry.get("privileged") else "product"
+    flag = "    product_specific: true,\n" if partition == "product" else ""
+    extra = "".join(f"    {key}: true,\n" for key, on in flags.items() if on)
     filename = f'    filename: "{stem}.apk",\n' if stem != entry["name"] else ""
     head = (
         f'android_app_import {{\n    name: "{entry["name"]}",\n    apk: "{stem}.apk",\n'
@@ -455,7 +464,8 @@ def _soong_app(record):
         + filename
         + extra
         + "    dex_preopt: {\n        enabled: false,\n    },\n"
-        + "    product_specific: true,\n}\n"
+        + flag
+        + "}\n"
     )
 
 
@@ -504,7 +514,10 @@ def generated(records, declaration):
                 continue
             module, text = _permission_file(kind, name, package, entry[field])
             files[f"{module}.xml"] = text
-            blueprint.append(_etc(module, f"{module}.xml", sub_dir))
+            # A privapp permissions file stands on the partition of the APK
+            # that declares the permission; the server's partition above.
+            partition = "system" if kind == "privapp" else "product"
+            blueprint.append(_etc(module, f"{module}.xml", sub_dir, partition))
             packages.append(module)
     shizuku = next(
         (record for record in records if record["declared"] == SHIZUKU),
@@ -540,7 +553,9 @@ def generated(records, declaration):
             ["android.permission.WRITE_SECURE_SETTINGS"],
         )
         files[f"{module}.xml"] = text
-        blueprint.append(_etc(module, f"{module}.xml", "permissions"))
+        # The privapp permissions stand on the partition of the APK that
+        # declares the permission: the module's server-carrying app above.
+        blueprint.append(_etc(module, f"{module}.xml", "permissions", "system"))
         packages.append(module)
         for src, module in (
             ("Shizuku-LICENSE.txt", "Shizuku-LICENSE"),
@@ -844,12 +859,15 @@ def verify(dest, text=""):
 
 def installed_paths(dest):
     # The APK paths a finished build must carry, relative to the output.
+    # The partition follows the app (the server-carrying privileged one on
+    # the system partition, beside its libraries; the store in product).
     paths = []
     for record in read_lock(dest):
         entry = record["declared"]
         stem = record.get("stem", entry["name"])
         folder = "priv-app" if entry.get("privileged") else "app"
-        paths.append(f"product/{folder}/{entry['name']}/{stem}.apk")
+        partition = "system" if entry.get("privileged") else "product"
+        paths.append(f"{partition}/{folder}/{entry['name']}/{stem}.apk")
     return paths
 
 
