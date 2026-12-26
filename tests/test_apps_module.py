@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import runpy
 import shutil
 import subprocess
@@ -628,6 +629,19 @@ class PatchTest(Temp):
         self.assertIn("typeattribute obtainium_prefs mlstrustedsubject;", self.patch)
         self.assertNotIn("astraloid", self.patch)
 
+    def test_the_paths_of_a_diff_include_its_deletions(self):
+        patch = self.tmp / "paths.patch"
+        patch.write_text(
+            "diff --git a/private/domain.te b/private/domain.te\n"
+            'diff --git "a/quoted path.te" "b/quoted path.te"\n'
+            "diff --git a/private/gone.te b/dev/null\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            apps._patch_files(patch),
+            ["private/domain.te", "private/gone.te"],
+        )
+
     def test_the_patch_applies_to_the_upstream_blocks(self):
         domain = self.fixture(
             [
@@ -790,25 +804,25 @@ class StorePatchFlowTest(Temp):
         self.assertEqual(apps._patch_state(self.root, self.dest / apps.PATCH), "mixed")
         with self.assertRaises(apps.AppsError):
             apps._apply_sepolicy(self.root, self.dest)
-        with self.assertRaises(apps.AppsError):
-            apps.sepolicy_restore(self.root, self.dest)
-        # A pristine checkout applies cleanly; the restore then takes it off.
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                str(self.sep),
-                "checkout",
-                "-q",
-                "HEAD",
-                "--",
-                "private/domain.te",
-                "private/mlstrustedsubject.te",
-            ],
+        # The half state restores itself unattended: the files the patch names
+        # to their checked-out state (the way a by-file restore of another
+        # patch layer on the same files leaves the tree), the file the patch
+        # created removed, and nothing else touched.
+        (self.sep / "private/keep.txt").write_text("untouched\n", encoding="utf-8")
+        self.assertEqual(
+            apps.sepolicy_restore(self.root, self.dest), "restored by file"
+        )
+        self.assertEqual(apps._patch_state(self.root, self.dest / apps.PATCH), "off")
+        self.assertFalse((self.sep / "private/obtainium_prefs.te").exists())
+        self.assertTrue((self.sep / "private/keep.txt").exists())
+        status = subprocess.run(
+            ["git", "-C", str(self.sep), "status", "--porcelain", "-uno"],
             check=True,
             capture_output=True,
-        )
-        (self.sep / "private/obtainium_prefs.te").unlink()
+            text=True,
+        ).stdout
+        self.assertEqual(status.strip(), "", "the restore left tracked residue")
+        # The pristine checkout applies cleanly; the restore then takes it off.
         apps._apply_sepolicy(self.root, self.dest)
         self.assertEqual(
             apps.sepolicy_restore(self.root, self.dest),
@@ -820,6 +834,82 @@ class StorePatchFlowTest(Temp):
         )
         code = apps.main(["sepolicy-restore", "--tree", str(self.root)])
         self.assertEqual(code, 0)
+
+    def test_a_creation_with_foreign_content_restores_by_file(self):
+        # A patch whose only name is a creation, with the file standing at
+        # content no patch wrote: it cannot reverse or reapply, and it has
+        # nothing tracked to check out: the restore removes it and touches
+        # nothing else (the modified unrelated file survives).
+        dir2 = self.root / "vendor/extra/only"
+        dir2.mkdir(parents=True)
+        (dir2 / apps.PATCH).write_text(
+            "diff --git a/private/only.te b/private/only.te\n"
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            "+++ b/private/only.te\n"
+            "@@ -0,0 +1 @@\n"
+            "+type only_t;\n",
+            encoding="utf-8",
+        )
+        (self.sep / "private/only.te").write_text("type foreign_t;\n", encoding="utf-8")
+        (self.sep / "private/domain.te").write_text(
+            (self.sep / "private/domain.te").read_text(encoding="utf-8")
+            + "\n# unrelated\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(apps._patch_state(self.root, dir2 / apps.PATCH), "mixed")
+        self.assertEqual(apps.sepolicy_restore(self.root, dir2), "restored by file")
+        self.assertFalse((self.sep / "private/only.te").exists())
+        self.assertIn(
+            "# unrelated\n",
+            (self.sep / "private/domain.te").read_text(encoding="utf-8"),
+        )
+
+    def test_the_by_file_reset_is_verified(self):
+        # A hunk the by-file reset does not parse (a path with a space) keeps
+        # its content on the tree: the restore must refuse the half state the
+        # reset leaves, instead of claiming it restored.
+        odd = self.sep / "odd name.te"
+        odd.write_text("allow odd one;\n", encoding="utf-8")
+        twin = self.sep / "odd2.te"
+        twin.write_text("allow odd two;\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(self.sep), "add", "-A"], check=True, capture_output=True
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.sep),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-qm",
+                "odd",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        odd.write_text("allow odd one x;\n", encoding="utf-8")
+        twin.write_text("allow odd two x;\n", encoding="utf-8")
+        (self.dest / apps.PATCH).write_text(
+            subprocess.run(
+                ["git", "-C", str(self.sep), "diff", "--", "odd name.te", "odd2.te"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout,
+            encoding="utf-8",
+        )
+        apps._apply_sepolicy(self.root, self.dest)
+        twin.write_text("allow odd two;\n", encoding="utf-8")
+        self.assertEqual(apps._patch_state(self.root, self.dest / apps.PATCH), "mixed")
+        with self.assertRaises(apps.AppsError) as caught:
+            apps.sepolicy_restore(self.root, self.dest)
+        self.assertIn("the by-file reset cannot clear", str(caught.exception))
+        self.assertEqual(odd.read_text(encoding="utf-8"), "allow odd one x;\n")
 
     def test_without_the_patch_or_without_the_checkout(self):
         (self.dest / apps.PATCH).unlink()
@@ -1227,7 +1317,7 @@ class LastBranchTest(Temp):
             apps.read_lock(self.dest)
         self.assertIn("not this module's lock", str(caught.exception))
 
-    def test_the_main_reports_the_error(self):
+    def test_the_main_restores_the_half_state(self):
         template = StorePatchTest(methodName="setUp")
         template.setUp()
         self.addCleanup(template.doCleanups)
@@ -1245,8 +1335,8 @@ class LastBranchTest(Temp):
             check=True,
             capture_output=True,
         )
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
             code = apps.main(
                 [
                     "sepolicy-restore",
@@ -1256,8 +1346,12 @@ class LastBranchTest(Temp):
                     str(template.dest),
                 ]
             )
-        self.assertEqual(code, 2)
-        self.assertIn("error:", err.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().strip(), "restored by file")
+        self.assertFalse(
+            (template.sep / "private/obtainium_prefs.te").exists(),
+            "the file only the patch introduces stays behind",
+        )
 
     def test_the_tool_entry_point(self):
         with (
@@ -1552,3 +1646,65 @@ class StorePatchTest(Temp):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeCompileTest(Temp):
+    """Every C source the module adds compiles with the flags its Blueprint
+    names: -Wall -Wextra -Werror, plus a forced <limits.h> include for the
+    parser, since a toolchain that exposes the POSIX limits defines the
+    macros the file declares (ROM run 51897033810 died on exactly that)."""
+
+    def compile_c(self, sources, cflags=(), include=(), forced=()):
+        # clang: the compiler the soong compile uses; CC overrides it. A
+        # missing compiler fails the test, it is never skipped.
+        cc = os.environ.get("CC", "clang")
+        self.assertTrue(
+            shutil.which(cc),
+            "no " + cc + " found: set CC to the host compiler",
+        )
+        command = [
+            cc,
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            *(cflags or ()),
+            *(f"-I{item}" for item in include),
+            *(f"-include{item}" for item in forced),
+            "-fsyntax-only",
+            *sources,
+        ]
+        return subprocess.run(
+            command,
+            cwd=str(ROOT / "modules/apps/overlay"),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_the_parser_compiles_with_the_posix_limits_present(self):
+        done = self.compile_c(["obtainium/parse.c"], forced=("limits.h",))
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
+        self.assertNotIn("macro redefined", done.stderr)
+
+    def test_the_parser_compiles_without_any_forced_header(self):
+        done = self.compile_c(["obtainium/parse.c"])
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
+
+    def test_the_prefs_helper_compiles_against_the_stub(self):
+        done = self.compile_c(
+            ["obtainium/prefs/obtainium-prefs.c"],
+            cflags=("-DOBTAINIUM_ANDROID=1",),
+            include=(
+                "obtainium/prefs",
+                str(ROOT / "modules/apps/tests/stub"),
+            ),
+        )
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
+
+    def test_the_merge_helper_compiles_standalone(self):
+        done = self.compile_c(
+            ["obtainium/prefs/prefs-merge.c", "obtainium/prefs/obtainium-prefs.c"],
+            cflags=("-DOBTAINIUM_ANDROID=1",),
+            include=("obtainium/prefs", str(ROOT / "modules/apps/tests/stub")),
+        )
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
