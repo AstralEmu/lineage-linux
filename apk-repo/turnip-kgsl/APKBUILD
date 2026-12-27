@@ -33,7 +33,7 @@ url="https://www.mesa3d.org"
 arch="aarch64"
 license="MIT"
 depends="vulkan-loader"
-makedepends="meson ninja bison flex py3-mako py3-yaml libdrm-dev"
+makedepends="meson ninja bison flex py3-mako py3-yaml libdrm-dev glslang"
 options="!check"
 source="freedreno_icd.kgsl.json
 	mesa-$pkgver.tar.xz::$_mesa_url"
