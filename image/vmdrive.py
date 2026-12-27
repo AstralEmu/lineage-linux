@@ -123,6 +123,10 @@ def main():
             proc.kill()
     with open(log_path, "w", encoding="utf-8") as f:
         f.write(transcript)
+    if rc:
+        # A CI transcript dies with the runner temp dir: the job log carries the
+        # tail, the only console evidence for a timeout there.
+        sys.stderr.write("VM transcript tail:\n" + transcript[-6000:])
     sys.stderr.write(f"qemu done rc: {rc} transcript: {log_path}\n")
     return rc
 

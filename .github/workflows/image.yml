@@ -58,7 +58,11 @@ jobs:
       - name: Build the image
         env:
           L36_CACHE: ${{ runner.temp }}/image-apks
-        run: bash image/build-image.sh --out "${{ runner.temp }}/image"
+          # The hosted arm runner boots the netboot VM slower than this host: 420 s
+          # is the local bound, 900 s leaves the headroom until its console proves
+          # where it actually stops.
+          PC_BOOT_TIMEOUT: "900"
+        run: bash image/build-image.sh --out "${{ runner.temp }}/image" --boot-timeout "$PC_BOOT_TIMEOUT"
       - name: Save the apk downloads of the assembly
         if: always()
         uses: actions/cache/save@v4
