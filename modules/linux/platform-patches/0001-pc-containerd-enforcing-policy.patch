@@ -76,7 +76,7 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 new file mode 100644
 --- /dev/null
 +++ b/private/pc_containerd.te
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,117 @@
 +# SPDX-License-Identifier: Apache-2.0
 +# pc-containerd under an enforcing policy (L18): the platform side of the
 +# runtime domain. The types are declared here because the platform neverallows
@@ -154,7 +154,12 @@ new file mode 100644
 +# cap_userns: what the work inside the user namespace exercises (the container
 +# start of sysops_linux.c:440 and the mount plan that runs inside it). No
 +# platform neverallow covers cap_userns off appdomain.
-+allow pc_containerd self:capability { chown dac_override dac_read_search fowner setuid setgid sys_ptrace };
++# sys_admin: the privileged profile (the container-profile module) starts its
++# containers with the unshare of NEWNS|NEWPID|NEWUTS|NEWIPC|NEWCGROUP without
++# CLONE_NEWUSER, and the kernel gates just that start with CAP_SYS_ADMIN in
++# the real set (bench 2026-12-27: the probe sits refused after a cap-drop,
++# RC=2, and runs with SYS_ADMIN, RC=0). No new namespace identity involved.
++allow pc_containerd self:capability { chown dac_override dac_read_search fowner setuid setgid sys_admin sys_ptrace };
 +allow pc_containerd self:cap_userns { chown fowner fsetid kill setuid setgid sys_admin sys_ptrace };
 +
 +# The mount plan (mounts.h, sysops_linux.c): the container's proc, sysfs,
