@@ -90,7 +90,7 @@ stage() { # copies of the build inputs: every check and mutation reads a staged
 checks() { # <terminal pinned checkout> <sepolicy pinned checkout> <staged inputs>
     local terminal=$1 sepolicy=$2 staged=$3 failed=0 apk
     apk=$staged/apk-repo
-    if grep -Eq '\{ "kgsl-3d0", MOUNT_BIND, 1 \}' "$terminal/containerd/src/mounts.c" \
+    if grep -Fq '{ "kgsl-3d0", MOUNT_BIND, 1 }' "$terminal/containerd/src/mounts.c" \
         && grep -qF '/* the Adreno device node the Vulkan driver of the container renders through */' \
             "$terminal/containerd/tests/test_mounts.c" \
         && "$cc_bin" -O1 -g -Wall -Wextra -Werror -std=gnu11 \
@@ -181,7 +181,7 @@ red() { # <label> <expected id> <file> <sed script>: the mutation must fail one 
     [ "$(grep -c '^FAIL ' <<< "$out")" = 1 ] || die "$label: more than one check went red"
     printf "red %s: %s\n" "$label" "$want"
 }
-red no-kgsl-mount S1 containerd/src/mounts.c '/\{ "kgsl-3d0", MOUNT_BIND, 1 \}/d'
+red no-kgsl-mount S1 containerd/src/mounts.c '/kgsl-3d0/d'
 red no-vulkan-list S2 containerd/src/basepkgs.c '/vulkan-loader vulkan-tools turnip-kgsl/s/vulkan-loader vulkan-tools//'
 red no-driver-name S2 containerd/src/basepkgs.c '/vulkan-loader vulkan-tools turnip-kgsl/s/ turnip-kgsl//'
 red no-gpu-policy S3 platform-patches/pc_containerd.te '/allow pc_containerd gpu_device:chr_file { getattr open read write map ioctl };/d'
