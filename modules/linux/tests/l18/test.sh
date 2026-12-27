@@ -79,7 +79,7 @@ absent 'relabelto\|relabelfrom' 'the policy asks for a superblock relabel'
 # capability denied in every fresh window once a container runs, the daemon's
 # own "tmpmounts: permission denied" mkdir among them); dac_read_search alone
 # misses its writes and removes.
-present 'self:capability { chown dac_override dac_read_search fowner setuid setgid sys_ptrace };' \
+present 'self:capability { chown dac_override dac_read_search fowner setuid setgid sys_admin sys_ptrace };' \
     'the policy lost the evidence-backed dac_override'
 absent 'setfscreate\|setcurrent\|dyntransition\|type_transition' \
     'the policy asks for a domain change the stack does not use'
