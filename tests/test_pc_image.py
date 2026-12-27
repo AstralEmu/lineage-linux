@@ -342,6 +342,19 @@ class SupplyTest(unittest.TestCase):
         image = pi.image_of(self.tree, "pc-image")
         self.assertIsNone(pi.verify_image(image))
 
+    def test_the_copy_products_carry_no_colon(self) -> None:
+        """PRODUCT_COPY_FILES splits on ':' and a serial carries one (ROM run
+        52078930249: malformed COPY_FILE)."""
+        archive = self.image_of_tree()
+        image = self.tree / "vendor/extra/pc-image/image"
+        for line in (image / "image.mk").read_text(encoding="utf-8").splitlines():
+            if line.startswith("    "):
+                self.assertEqual(line.count(":$(TARGET_COPY_OUT_SYSTEM_EXT)/"), 1)
+                self.assertEqual(line.count(":"), 1, line)
+        fields = (image / pi.INDEX).read_text(encoding="utf-8").strip().split(";")
+        self.assertEqual(fields[4], "20261221_01:30")
+        self.assertEqual(image / fields[5].strip("/"), archive.parent)
+
     def image_of_tree(self) -> Path:
         image = pi.image_of(self.tree, "pc-image")
         unpack = image / ".unpack"
