@@ -1,0 +1,199 @@
+diff --git a/services/core/java/com/android/server/pm/LauncherAppsService.java b/services/core/java/com/android/server/pm/LauncherAppsService.java
+--- a/services/core/java/com/android/server/pm/LauncherAppsService.java
++++ b/services/core/java/com/android/server/pm/LauncherAppsService.java
+@@ -672,8 +672,9 @@
+         // without per-launcher code (L48, modules/linux/patches/frameworks, contract
+         // interface linux-apps-launcher-entries).
+ 
+-        /** The publisher of the Linux apps (contract PcWayland, pinned at ed9ac80). */
+-        private static final String LINUX_APPS_PACKAGE = "org.lineageos.pcwayland";
++        /** The publisher of the Linux apps (contract PcWayland, pinned at ed9ac80); the
++         * plain starts of its entries come here too (PcWaylandLaunchers, L48). */
++        static final String LINUX_APPS_PACKAGE = "org.lineageos.pcwayland";
+ 
+         /** The category the publisher puts on every Linux app shortcut. */
+         private static final String LINUX_APPS_CATEGORY =
+@@ -694,16 +695,18 @@
+         /** The separator between the launch handler and the shortcut id in an entry class. */
+         private static final char LINUX_APPS_ID_MARKER = '!';
+ 
+-        /** True when the activity is one the Linux app entries were synthesized under. */
+-        private static boolean isLinuxAppActivity(ActivityInfo info) {
++        /** True when the activity is one the Linux app entries were synthesized under;
++         * the plain starts of the entries ask the same rule (PcWaylandLaunchers, L48). */
++        static boolean isLinuxAppActivity(ActivityInfo info) {
+             return LINUX_APPS_PACKAGE.equals(info.packageName) && info.name != null
+                     && info.name.startsWith(LINUX_APPS_LAUNCH_ACTIVITY)
+                     && info.name.indexOf(LINUX_APPS_ID_MARKER)
+                             == LINUX_APPS_LAUNCH_ACTIVITY.length();
+         }
+ 
+-        /** The shortcut id of a synthesized Linux app entry, null for anything else. */
+-        private static String linuxAppShortcutId(ActivityInfo info) {
++        /** The shortcut id of a synthesized Linux app entry, null for anything else;
++         * the plain starts of the entries ask the same rule (PcWaylandLaunchers, L48). */
++        static String linuxAppShortcutId(ActivityInfo info) {
+             return isLinuxAppActivity(info)
+                     ? info.name.substring(LINUX_APPS_LAUNCH_ACTIVITY.length() + 1) : null;
+         }
+diff --git a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+--- a/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
++++ b/services/core/java/com/android/server/wm/ActivityTaskManagerService.java
+@@ -299,6 +299,7 @@
+ import com.android.server.am.psc.ProcessStateController;
+ import com.android.server.firewall.IntentFirewall;
+ import com.android.server.grammaticalinflection.GrammaticalInflectionManagerInternal;
++import com.android.server.pm.PcWaylandLaunchers;
+ import com.android.server.pm.UserManagerInternal;
+ import com.android.server.pm.UserManagerService;
+ import com.android.server.policy.PermissionPolicyInternal;
+@@ -1342,6 +1343,19 @@
+         userId = getActivityStartController().checkTargetUser(userId, validateIncomingUser,
+                 callingPid, callingUid, "startActivityAsUser");
+ 
++        // PcWayland's Linux app entries (L48, LauncherAppsService): the entry class a
++        // launcher starts plainly belongs to no manifest, so the starter would answer
++        // START_CLASS_NOT_FOUND and the launcher would report
++        // ActivityNotFoundException. One such start launches the publisher shortcut
++        // instead, the start startShortcut performs; the caller keeps the identity the
++        // shortcut access decision is made with.
++        final Integer published = PcWaylandLaunchers.startPlainEntry(intent.getComponent(),
++                userId, callingPackage, callingPid, callingUid, bOptions,
++                mInternal /* ActivityTaskManagerInternal */);
++        if (published != null) {
++            return published;
++        }
++
+         // TODO: Switch to user app stacks here.
+         return getActivityStartController().obtainStarter(intent, "startActivityAsUser")
+                 .setCaller(caller)
+diff --git a/services/core/java/com/android/server/pm/PcWaylandLaunchers.java b/services/core/java/com/android/server/pm/PcWaylandLaunchers.java
+new file mode 100644
+--- /dev/null
++++ b/services/core/java/com/android/server/pm/PcWaylandLaunchers.java
+@@ -0,0 +1,125 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.pm;
++
++import android.app.ActivityOptions;
++import android.content.ComponentName;
++import android.content.Intent;
++import android.content.pm.ActivityInfo;
++import android.content.pm.ShortcutServiceInternal;
++import android.os.Binder;
++import android.os.Bundle;
++import android.util.Slog;
++
++import com.android.server.LocalServices;
++import com.android.server.wm.ActivityTaskManagerInternal;
++
++/**
++ * The start of a Linux app entry outside LauncherApps. A launcher keeps the entry
++ * components LauncherAppsService lists (L48) and opens one with a plain, explicit
++ * activity intent; the class of the entry belongs to no manifest, so the starter
++ * would end the request with START_CLASS_NOT_FOUND, which the launcher reports as
++ * an ActivityNotFoundException. This class takes such a start over and launches
++ * the publisher shortcut behind the entry, exactly the start
++ * LauncherAppsService.startShortcut performs: with the intents the shortcut
++ * service creates for the caller, started under the publisher identity; the
++ * shortcut access of the caller is judged by the shortcut service itself, with
++ * the caller package, id and uid kept, so only a shortcut host (the launcher that
++ * listed the entry) gets the launch.
++ */
++final class PcWaylandLaunchers {
++    private static final String TAG = "PcWaylandLaunchers";
++
++    private PcWaylandLaunchers() {}
++
++    /**
++     * Starts the publisher shortcut of a Linux app entry on behalf of its plain start.
++     *
++     * @param component the component of the start, the synthesized launcher entry class
++     * @param userId the user the start and the shortcut belong to (validated)
++     * @param callingPackage the package that starts (identity-verified by the starter)
++     * @param callingPid the id of the caller (the shortcut access argument)
++     * @param callingUid the uid of the caller (the shortcut access argument)
++     * @param options the start options of the plain start, possibly null
++     * @param activityTaskManager the start service, to launch as the publisher
++     * @return null when the start is no Linux app entry, or the entry cannot start
++     *         (no shortcut access, entry gone): the plain start continues and fails
++     *         as it does today. The result code of the publisher launch otherwise.
++     */
++    static Integer startPlainEntry(ComponentName component, int userId, String callingPackage,
++            int callingPid, int callingUid, Bundle options,
++            ActivityTaskManagerInternal activityTaskManager) {
++        if (component == null || callingPackage == null) {
++            return null;
++        }
++        final ActivityInfo probe = new ActivityInfo();
++        probe.packageName = component.getPackageName();
++        probe.name = component.getClassName();
++        if (probe.name.startsWith(".")) {
++            // A launcher that kept the short class name of the entry still lands on
++            // the same rule through the package of the component.
++            probe.name = component.getPackageName() + probe.name;
++        }
++        final String shortcutId = LauncherAppsService.LauncherAppsImpl.linuxAppShortcutId(probe);
++        if (shortcutId == null) {
++            return null;
++        }
++        final ShortcutServiceInternal shortcuts =
++                LocalServices.getService(ShortcutServiceInternal.class);
++        final Intent[] intents;
++        final long identity = Binder.clearCallingIdentity();
++        try {
++            intents = shortcuts.createShortcutIntents(userId, callingPackage,
++                    LauncherAppsService.LauncherAppsImpl.LINUX_APPS_PACKAGE, shortcutId, userId,
++                    callingPid, callingUid);
++        } catch (RuntimeException exception) {
++            // No shortcut host, a locked user, the entry just gone: the plain start
++            // continues and fails as it does without this class.
++            Slog.w(TAG, "The Linux app entry " + component + " cannot start: " + exception);
++            return null;
++        } finally {
++            Binder.restoreCallingIdentity(identity);
++        }
++        if (intents == null || intents.length == 0 || intents[0] == null) {
++            return null;
++        }
++        intents[0].addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        return activityTaskManager.startActivitiesAsPackage(null /* callingActivityToken */,
++                LauncherAppsService.LauncherAppsImpl.LINUX_APPS_PACKAGE,
++                LauncherAppsService.LauncherAppsImpl.LINUX_APPS_PACKAGE /* featureId */, userId,
++                intents, publisherOptions(options));
++    }
++
++    /**
++     * The start options of a publisher launch: the consent the user gives in the
++     * launcher is a background start grant, as
++     * LauncherAppsService.getActivityOptionsForLauncher computes it for startShortcut.
++     */
++    private static Bundle publisherOptions(Bundle options) {
++        if (options == null) {
++            return ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
++                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle();
++        }
++        final ActivityOptions activityOptions = ActivityOptions.fromBundle(options);
++        if (activityOptions.getPendingIntentBackgroundActivityStartMode()
++                == ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED) {
++            return activityOptions.setPendingIntentBackgroundActivityStartMode(
++                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle();
++        }
++        return options;
++    }
++}

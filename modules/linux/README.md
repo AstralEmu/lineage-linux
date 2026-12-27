@@ -21,11 +21,16 @@ unchanged.
   from the dynamic shortcuts the publisher sends in the
   `org.lineageos.pcwayland.category.LINUX_APP` category, the holder activities
   (`AppsActivity` and the `LinuxApps1..40` aliases) leave the list once an entry
-  exists, and an entry launches through its publisher shortcut. No launcher fork
-  and no per-launcher code. `frameworks` sits at the lineage-24.0 commit the
-  patch was written against; before the first publication the manifest entries
-  stand, and the source has `product_modules: false` in the contract: its Soong
-  modules are never read and the product fragment installs nothing from it.
+  exists, and an entry launches through its publisher shortcut. The patch set is
+  an ordered chain: `0001` lists and launches the entries for
+  `LauncherApps` calls, `0002` takes a plain, explicit start of an entry
+  (any launcher, no `LauncherApps` call) over at the activity start service and
+  launches the same publisher shortcut, the launcher staying the caller the
+  shortcut service judges the access with. No launcher fork and no per-launcher
+  code. `frameworks` sits at the lineage-24.0 commit the patch was written
+  against; before the first publication the manifest entries stand, and the
+  source has `product_modules: false` in the contract: its Soong modules are
+  never read and the product fragment installs nothing from it.
 - `platform-patches/`: the patches applied to the tree's `system/sepolicy` by
   `tools/platform_patches.py` (applied at integration, undone before every
   sync). `0001-pc-containerd-enforcing-policy.patch` declares the runtime

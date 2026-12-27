@@ -63,8 +63,13 @@ set -- "${setdir}"/*.patch
 
 prepare() { # <dest>: a pristine copy of the pin with the patch set applied
     cp -a "${base}" "$1"
-    git -C "$1" apply --check "${setdir}"/*.patch
-    git -C "$1" apply "${setdir}"/*.patch
+    # The set is an ordered chain, the way the module engine applies it: each patch
+    # is checked and applied in file-name order, a later patch may hold the lines an
+    # earlier one wrote.
+    for patch in "${setdir}"/*.patch; do
+        git -C "$1" apply --check "$patch"
+        git -C "$1" apply "$patch"
+    done
 }
 patched=${work}/patched
 prepare "${patched}"
@@ -82,6 +87,8 @@ import sys
 from pathlib import Path
 root, mark = Path(sys.argv[1]), sys.argv[2]
 for relative in (
+    "services/core/java/com/android/server/pm/PcWaylandLaunchers.java",
+    "services/core/java/com/android/server/wm/ActivityTaskManagerService.java",
     "services/core/java/com/android/server/pm/LauncherAppsService.java",
     "core/java/android/content/pm/LauncherActivityInfoInternal.java",
     "core/java/android/content/pm/LauncherActivityInfo.java",
@@ -105,6 +112,18 @@ sed 's/^     private boolean mSupportsMultiInstance;$/     private boolean mSupp
     > "${work}/stale.patch"
 if git -C "${base}" apply --check "${work}/stale.patch" >/dev/null 2>&1; then
     die "a stale L48 patch was accepted"
+fi
+
+# The plain-start patch is judged on its own spot of the chain (0001 applied): one
+# hunk context line off the pin and the apply refuses, as the build would.
+sed 's/checkTargetUser(userId, validateIncomingUser,/checkTargetUser(userId, validateIncomingUser-RED,/' \
+    "${root}/modules/linux/patches/frameworks/0002-launch-the-entries-from-plain-starts.patch" \
+    > "${work}/stale-0002.patch"
+chain=${work}/chain
+cp -a "${base}" "${chain}"
+git -C "${chain}" apply "${root}/modules/linux/patches/frameworks/0001-launcher-entries-from-pcwayland-shortcuts.patch"
+if git -C "${chain}" apply --check "${work}/stale-0002.patch" >/dev/null 2>&1; then
+    die "a stale plain-start patch was accepted"
 fi
 
 echo "l48: ok"

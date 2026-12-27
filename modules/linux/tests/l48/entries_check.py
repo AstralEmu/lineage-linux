@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """L48: every Linux app PcWayland publishes is a launcher entry of its own.
 
-The framework patch (modules/linux/patches/frameworks) makes
+The framework patches (modules/linux/patches/frameworks) make
 LauncherAppsService replace the publisher's holder activities (AppsActivity and
 the LinuxApps1..40 aliases) with one entry per dynamic shortcut of the
 LINUX_APP category (the .desktop entries), carrying the shortcut's label and
@@ -10,7 +10,11 @@ icon, and launch such an entry through the publisher shortcut, as the shortcut
 itself would launch. The icon rides the LauncherActivityInfoInternal parcel
 (core side) and LauncherActivityInfo reads it from there; before the first
 publication the manifest entries stand, so no launcher ever shows an empty
-package.
+package. A launcher that starts an entry plainly (an explicit activity intent
+on the synthesized class, LauncherApps not involved) is taken over by
+ActivityTaskManagerService and the same publisher shortcut starts, under the
+publisher identity, the launcher staying the caller the shortcut service
+judges the access with.
 
     check.py <frameworks/base checkout at its pin, with the patch set applied>
 """
@@ -78,6 +82,41 @@ MARKS = (
         "the launcher reads the icon back",
         "core/java/android/content/pm/LauncherActivityInfo.java",
         "return shortcutIcon.loadDrawable(mContext);",
+    ),
+    (
+        "the entry rule is shared with the plain starts",
+        "services/core/java/com/android/server/pm/LauncherAppsService.java",
+        "static String linuxAppShortcutId(ActivityInfo info)",
+    ),
+    (
+        "the plain start of an entry is redirected",
+        "services/core/java/com/android/server/wm/ActivityTaskManagerService.java",
+        "PcWaylandLaunchers.startPlainEntry(intent.getComponent(),",
+    ),
+    (
+        "the redirect answers with the publisher launch",
+        "services/core/java/com/android/server/pm/PcWaylandLaunchers.java",
+        "startActivitiesAsPackage(null /* callingActivityToken */",
+    ),
+    (
+        "the redirect keeps the caller the shortcut access is judged with",
+        "services/core/java/com/android/server/pm/PcWaylandLaunchers.java",
+        "shortcuts.createShortcutIntents(userId, callingPackage,",
+    ),
+    (
+        "the plain start reads the one entry rule",
+        "services/core/java/com/android/server/pm/PcWaylandLaunchers.java",
+        "LauncherAppsService.LauncherAppsImpl.linuxAppShortcutId(probe)",
+    ),
+    (
+        "the consent grant is built for a plain start",
+        "services/core/java/com/android/server/pm/PcWaylandLaunchers.java",
+        "ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(",
+    ),
+    (
+        "an explicit launch mode is kept as the caller set it",
+        "services/core/java/com/android/server/pm/PcWaylandLaunchers.java",
+        "MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED",
     ),
 )
 
