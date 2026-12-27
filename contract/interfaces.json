@@ -235,7 +235,7 @@
         "modules/pc-hid/overlay/pc-hid.c",
         "modules/pc-hid/overlay/pc-hid.rc",
         "modules/pc-hid/overlay/product.mk",
-        "modules/pc-hid/overlay/sepolicy/vendor/public/pc_hid_types.te",
+        "modules/pc-hid/overlay/sepolicy/vendor/pc_hid_types.te",
         "modules/pc-hid/overlay/sepolicy/vendor/file_contexts",
         "modules/pc-hid/overlay/sepolicy/vendor/pc_hid.te"
       ]

@@ -38,7 +38,7 @@ python3 tools/integrate.py apply /path/to/tree --module pc-hid
   starts it, `0` stops it (the stop runs the disable sequence first).
 - `sepolicy/vendor`: its dedicated domain (`pc_hid`, vendor private), the
   labels of its exec, socket, data folder and `/dev/hidg*`, and its public
-  vendor API (`public/pc_hid_types.te`: `pc_hid_socket`, `pc_hid_device`) so
+  vendor API (`pc_hid_types.te`: `pc_hid_socket`, `pc_hid_device`) so
   the daemon's own targeted rules (PcTerminal, the L18 enforcing route) can
   name them for the containers. Targeted rules on a dedicated domain, the
   policy shape the owner confirmed (L18, note l.327578): no neverallow
@@ -66,7 +66,7 @@ closed client hands the socket to the next one.
 
 `enable` takes the USB controller from the ROM's gadget: adb over USB stops
 with it, and `disable` gives the controller back to the gadget it took it
-from (recorded in `/data/misc/pc-hid/state`). Boot stays safe: the service is
+from (recorded in `/data/vendor/pc-hid/state`). Boot stays safe: the service is
 disabled and nothing binds on boot. The controller is taken only when a caller
 sets `persist.pc_hid.enabled` (adb root today, the PcTerminal app later), or
 runs `pc-hid enable` by hand.

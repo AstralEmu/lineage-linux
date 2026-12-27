@@ -44,7 +44,7 @@ static struct {
 	char gadget[264]; /* configfs/pc_hid */
 	char udc_dir[200]; /* /sys/class/udc */
 	char hidg[200]; /* /dev/hidg0 */
-	char state[200]; /* /data/misc/pc-hid/state */
+	char state[200]; /* /data/vendor/pc-hid/state */
 } paths;
 
 static void fail(const char *what, const char *where)
@@ -162,7 +162,7 @@ static void make_paths(void)
 	snprintf(paths.gadget, sizeof paths.gadget, "%s/%s", root, paths.gadget_name);
 	snprintf(paths.udc_dir, sizeof paths.udc_dir, "%s", value_of("PC_HID_UDC_DIR", "/sys/class/udc"));
 	snprintf(paths.hidg, sizeof paths.hidg, "%s", value_of("PC_HID_HIDG", "/dev/hidg0"));
-	snprintf(paths.state, sizeof paths.state, "%s", value_of("PC_HID_STATE", "/data/misc/pc-hid/state"));
+	snprintf(paths.state, sizeof paths.state, "%s", value_of("PC_HID_STATE", "/data/vendor/pc-hid/state"));
 }
 
 static void write_in(const char *dir, const char *file, const char *value)

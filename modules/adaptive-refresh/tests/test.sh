@@ -236,6 +236,12 @@ has "$d/adaptive-refresh.sh" 'dumpsys display' 'service runtime mode list'
 has "$d/adaptive-refresh.sh" 'supported modes' 'service runtime mode list'
 has "$d/adaptive-refresh.sh" 'Display.getSupportedModes equivalent' 'service runtime mode list comment'
 has "$d/entry/Android.bp" 'name: "adaptive-refresh-settings"' 'entry Android.bp'
+# aapt2 generates R in the manifest package: it must be the package of the sources
+# that name R unqualified (ROM run: "package R does not exist").
+package=$(sed -n 's/.*package="\([^"]*\)".*/\1/p' "$module/overlay/entry/AndroidManifest.xml")
+for source in "$module"/overlay/entry/src/org/lineageos/refresh/entry/*.java; do
+    grep -Fxq "package $package;" "$source" || die "entry: $source is not in the manifest package $package"
+done
 for want in 'certificate: "platform"' 'privileged: true' 'system_ext_specific: true' 'platform_apis: true'; do
     has "$d/entry/Android.bp" "$want" 'entry Android.bp'
 done

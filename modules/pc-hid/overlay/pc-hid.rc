@@ -9,6 +9,10 @@ service pc-hid /vendor/bin/pc-hid relay
     socket pc-hid stream 0666 root system
     disabled
 
+# The binding taken over is remembered here between an enable and a disable.
+on post-fs-data
+    mkdir /data/vendor/pc-hid 0700 root root
+
 on property:persist.pc_hid.enabled=1
     start pc-hid
 

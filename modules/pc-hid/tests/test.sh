@@ -166,9 +166,18 @@ has "$module/overlay/product.mk" 'PRODUCT_PACKAGES +=' 'product.mk'
 has "$module/overlay/product.mk" '    pc-hid' 'product.mk (the package)'
 has "$module/overlay/sepolicy/vendor/pc_hid.te" 'type pc_hid, domain;' 'pc_hid.te'
 has "$module/overlay/sepolicy/vendor/pc_hid.te" 'init_daemon_domain(pc_hid)' 'pc_hid.te'
-has "$module/overlay/sepolicy/vendor/public/pc_hid_types.te" 'type pc_hid_device, dev_type;' \
-    'public types (the vendor API PcTerminal can name)'
+has "$module/overlay/sepolicy/vendor/pc_hid_types.te" 'type pc_hid_device, dev_type;' \
+    'types (the vendor API PcTerminal can name)'
+# BOARD_VENDOR_SEPOLICY_DIRS is not recursive: a .te below vendor/ is never compiled
+# (ROM run 52063358068: unknown type pc_hid_device).
+nested=$(find "$module/overlay/sepolicy/vendor" -mindepth 2 -name '*.te')
+[ -z "$nested" ] || die "policy files the build would not compile: $nested"
 has "$module/overlay/sepolicy/vendor/file_contexts" '/dev/hidg[0-9]+' 'file_contexts'
+# A vendor daemon keeps its data under /data/vendor (sepolicy_test: every other
+# /data type must be core data), and init creates the folder the helper writes in.
+has "$module/overlay/sepolicy/vendor/file_contexts" '/data/vendor/pc-hid(/.*)?' 'file_contexts'
+has "$module/overlay/pc-hid.rc" 'mkdir /data/vendor/pc-hid 0700 root root' 'pc-hid.rc (state folder)'
+has "$module/overlay/pc-hid.c" '"/data/vendor/pc-hid/state"' 'pc-hid.c (state path)'
 has "$module/overlay/sepolicy/vendor/file_contexts" 'pc_hid_socket' 'file_contexts'
 # The rules alone: comments may name these two words; the l18 tests read
 # their policy the same way.
@@ -226,7 +235,7 @@ git -C "$pin" apply "$profile_patch"
     || die 'the profile policy patch must stay one allow rule'
 cp "$pin/containerd/sepolicy/private/pc_containerd.te" "$work/full/"
 cp "$module/overlay/sepolicy/vendor/pc_hid.te" "$work/full/"
-cp "$module/overlay/sepolicy/vendor/public/pc_hid_types.te" "$work/full/pc_hid_types.te"
+cp "$module/overlay/sepolicy/vendor/pc_hid_types.te" "$work/full/pc_hid_types.te"
 bash "$root/modules/pc-hid/tests/policy/build.sh" "$sep" "$work/full.conf" "$work/full" \
     || die "the policy does not assemble"
 python3 -I "$root/modules/pc-hid/tests/policy/strip_xperm.py" "$work/full.conf"
