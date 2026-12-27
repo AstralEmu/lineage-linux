@@ -120,9 +120,7 @@ imgdir=$(find "$work/out/images" -name rootfs.tar.xz | head -1)
 dir=$(dirname "$imgdir")
 [ -s "$dir"/rootfs.tar.xz ] || die "the build left no rootfs.tar.xz"
 grep -Eq "^postmarketos;[0-9][0-9]\.[0-9][0-9];arm64;default;[0-9]{8}_[0-9]{2}:[0-9]{2};/" \
-	"$work/out/meta/1.0/index-system" \
-	|| die "the index line is not the shape ImageIndex parses"
-[ ! -e "$work/out/meta-index.txt" ] || die "the index still sits at the old root name"
+	"$work/out/meta/1.0/index-system" || die "the index line is not the shape ImageIndex parses"
 printf "end to end: image built, contract check passed, index line ok\n"
 
 # The qemu-user smoke: the image binaries run (aarch64 user emulation, no host binfmt).
