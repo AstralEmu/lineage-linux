@@ -18,7 +18,7 @@
 #     -Dfreedreno-kmds=msm,virtio and its libvulkan_freedreno.so holds no
 #     /dev/kgsl-3d0, read from the package on 2026-12-27), with the ICD file
 #     the device run proved; apkrepo.py rolls the newest Mesa release the
-#     gitlab.freedesktop.org API publishes into the recipe at build time; the
+#     archive.mesa3d.org index publishes into the recipe at build time; the
 #     image build installs vulkan-loader and vulkan-tools and, when the extra
 #     apk repository is enabled, the driver.
 #

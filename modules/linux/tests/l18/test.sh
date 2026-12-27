@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # L18: the enforcing policy of pc-containerd. The platform patch
-# enforcing policy, 0002 flow grants, 0003 start denials) apply to the
+# enforcing policy, 0002 flow grants, 0003 start denials, 0004 the GPU
+# device grants (L55)) apply to the
 # pinned platform policy and the patched policy compiles with its neverallows
 # on; the pin patch 0015 empties the
 # system_ext declaration that the platform can no longer carry. The same

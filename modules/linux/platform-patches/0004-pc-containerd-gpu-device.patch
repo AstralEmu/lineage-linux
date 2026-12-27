@@ -24,13 +24,13 @@ private/pc_containerd.te
   +allow pc_containerd gpu_device:chr_file { getattr open read write map ioctl };
   +7 -0
 diff --git a/private/pc_containerd.te b/private/pc_containerd.te
-index 2ee5506..44e826a 100644
+index a725d78..1244050 100644
 --- a/private/pc_containerd.te
 +++ b/private/pc_containerd.te
-@@ -135,3 +135,10 @@ allow pc_containerd tmpfs:sock_file { unlink };
- # the container_profile key at every start and exec. The one rule the
- # profile needs, on its dedicated domain.
- allow pc_containerd system_file:file { getattr open read };
+@@ -157,3 +157,10 @@ allow pc_containerd packages_list_file:file { getattr open read };
+ # only (no open, no read, no write; what walks them in init's boot work
+ # was not identified).
+ allow init pc_linux_data_file:chr_file getattr;
 +
 +# The Adreno device node /dev/kgsl-3d0 (L55): the daemon bind-mounts it into the
 +# containers (the mount clone needs the getattr of a device node, like the input
