@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+# The host device nodes the containers share (L55): the KGSL node of the Adreno GPU
+# rides the render nodes, the sound cards and FUSE. The step stays optional (the
+# generic plan step every HOST_DEVICE gets), so a device or a ROM without the node
+# mounts nothing and the mount plan still succeeds; the Vulkan driver itself
+# (turnip-kgsl) ships in the project apk repository, and the platform policy that
+# lets the containers open the node is modules/linux/platform-patches/0003.
+
+diff --git a/containerd/src/mounts.c b/containerd/src/mounts.c
+index ad4619e..481a695 100644
+--- a/containerd/src/mounts.c
++++ b/containerd/src/mounts.c
+@@ -35,12 +35,14 @@ static void add_tmpfs(struct plan *p, const char *target, const char *options, u
+ /* The host device nodes every Linux program expects; the container cannot make its own. */
+ static const char *const DEVICE_NODES[] = { "null", "zero", "full", "random", "urandom", "tty" };
+ 
+-/* Shared with the host when present: GPU render nodes, sound cards, FUSE. */
++/* Shared with the host when present: GPU render nodes, sound cards, FUSE and
++ * the KGSL node the Adreno GPU renders with; a host without it skips the node. */
+ static const struct {
+ 	const char *name;
+ 	enum mount_kind kind;
+ 	int is_file;
+-} HOST_DEVICES[] = { { "dri", MOUNT_RBIND, 0 }, { "snd", MOUNT_RBIND, 0 }, { "fuse", MOUNT_BIND, 1 } };
++} HOST_DEVICES[] = { { "dri", MOUNT_RBIND, 0 }, { "snd", MOUNT_RBIND, 0 }, { "fuse", MOUNT_BIND, 1 },
++	{ "kgsl-3d0", MOUNT_BIND, 1 } };
+ 
+ static const char *const DEV_LINKS[][2] = {
+ 	{ "/dev/ptmx", "pts/ptmx" },	    { "/dev/fd", "/proc/self/fd" },	  { "/dev/stdin", "/proc/self/fd/0" },
+diff --git a/containerd/tests/test_mounts.c b/containerd/tests/test_mounts.c
+index a2ae173..284b38f 100644
+--- a/containerd/tests/test_mounts.c
++++ b/containerd/tests/test_mounts.c
+@@ -36,6 +36,10 @@ static void builds_the_plan_for_one_user(void)
+ 	CHECK(dri >= 0 && steps[dri].kind == MOUNT_RBIND && steps[dri].is_optional && !strcmp(steps[dri].source, "/dev/dri"));
+ 	int snd = find_step("/dev/snd");
+ 	CHECK(snd >= 0 && steps[snd].is_optional);
++	/* the Adreno device node the Vulkan driver of the container renders through */
++	int kgsl = find_step("/dev/kgsl-3d0");
++	CHECK(kgsl >= 0 && steps[kgsl].kind == MOUNT_BIND && steps[kgsl].is_file && steps[kgsl].is_optional &&
++	      !strcmp(steps[kgsl].source, "/dev/kgsl-3d0"));
+ 	int null = find_step("/dev/null");
+ 	CHECK(null >= 0 && steps[null].kind == MOUNT_BIND && steps[null].is_file && !steps[null].is_optional);
+ 	int dev = find_step("/dev"), pts = find_step("/dev/pts");
+
