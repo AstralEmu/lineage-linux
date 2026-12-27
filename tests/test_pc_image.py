@@ -277,6 +277,12 @@ class SupplyTest(unittest.TestCase):
             ):
                 pi.slug_of(stack)
 
+    def test_the_builder_writes_the_index_where_the_installer_reads_it(self) -> None:
+        """The published zip is the builder's out dir: its index path is the
+        installer's (ROM run 52062253074: meta-index.txt was published)."""
+        builder = (ROOT / "image/build-image.sh").read_text(encoding="utf-8")
+        self.assertIn('"$out_dir/' + pi.INDEX + '"', builder)
+
     def test_slug_of_git_refusal_falls_back_to_the_env(self) -> None:
         """A git that refuses the checkout is answered by the env, not by a crash."""
         stack = self.tmp_path / "stack-refusing-git"
