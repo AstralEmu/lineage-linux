@@ -14,7 +14,9 @@ module to .repo/local_manifests.
   3. repo sync the projects of those manifests (--no-sync skips it).
   4. integrate.py apply --module, then verify --module, per module
      (--no-verify skips the check), so only the modules' files, patches and
-     manifests are installed.
+     manifests are installed; the modules that carry a platform-patches
+     directory apply first, their sets being the base layer of system/sepolicy
+     (a module tool that patches the policy itself stacks on them).
 
 The modules come from the contract: --modules holds a space list and empty
 picks every declared module; --manifest-only stops after the manifests, the
@@ -394,7 +396,20 @@ def run(
         for key, value in (options or {}).items()
         for argument in ("--option", f"{key}={value}")
     ]
-    for name, _, sources_of, named, takes_apps in plan:
+    # The sets of platform policy are the base layer of system/sepolicy: the
+    # modules that carry one apply their tooling first (a module tool that
+    # patches the policy itself, like the apps module's neverallow patch,
+    # stacks on top of the sets, and platform_patches refuses a set whose
+    # files carry a modification no set explains). The caller's order stands
+    # inside each half, and the verify order stays the caller's.
+    base = [
+        entry
+        for entry in plan
+        if (stack / "modules" / entry[0] / "platform-patches").is_dir()
+    ]
+    for name, _, sources_of, named, takes_apps in base + [
+        entry for entry in plan if entry not in base
+    ]:
         choose = ["--module", name] if named else []
         if not named:
             for source in sources_of:

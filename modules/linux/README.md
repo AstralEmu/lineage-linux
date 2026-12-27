@@ -33,7 +33,9 @@ unchanged.
   never read and the product fragment installs nothing from it.
 - `platform-patches/`: the patches applied to the tree's `system/sepolicy` by
   `tools/platform_patches.py` (applied at integration, undone before every
-  sync). `0001-pc-containerd-enforcing-policy.patch` declares the runtime
+  sync). The sets of the stack apply before any module tooling of the run and
+  stack with each other: a set whose files carry a change that no applied set
+  of the stack explains is refused. `0001-pc-containerd-enforcing-policy.patch` declares the runtime
   domain of pc-containerd in platform private policy and carries the six
   targeted neverallow lines of the enforcing policy (L18); raw block device
   access stays refused and every allow rule names its evidence in a comment.
