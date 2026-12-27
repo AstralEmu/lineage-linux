@@ -24,7 +24,11 @@ leaves the patches applied there and restore takes them back off. --tree is a
 synced tree: each project is patched at the path the contract gives it, and its
 HEAD must be the pin unless --any-revision says otherwise, so a patch is never
 silently applied to sources it was not written against. restore is safe to run
-on a tree that carries no patch (the build calls it before every sync). Status
+on a tree that carries no patch (the build calls it before every sync). Every
+apply records the patches it applied in the checkout's git directory
+(patchsets/<source> there), and restore reverses that record first, so the
+patches come off even when their files changed between pins; a record that
+describes nothing is dropped. Status
 checks see the files the set patches only: another tool may patch the same
 repository, and its changes to other files are neither refused nor undone.
 
@@ -34,6 +38,7 @@ Exit status: 0 success, 1 a check failed, 2 the contract or the layout is unusab
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -232,7 +237,65 @@ def rollback(dest, applied):
             )
 
 
-def apply_set(dest, files):
+def git_dir(dest):
+    """The absolute git directory holding the checkout at dest."""
+    return Path(git_ok("rev-parse", "--absolute-git-dir", cwd=str(dest)).strip())
+
+
+def record_dir(dest, name):
+    """Where the applied patches of a set named name are recorded in the tree."""
+    return git_dir(dest) / "patchsets" / name
+
+
+def recorded(dest, name):
+    """The recorded patches of the set, in apply order; [] when none recorded."""
+    where = record_dir(dest, name)
+    if not where.is_dir():
+        return []
+    return sorted(patch for patch in where.iterdir() if patch.is_file())
+
+
+def save_record(dest, name, files):
+    """Record the patches the set applied; the tree may outlive the set's files."""
+    where = record_dir(dest, name)
+    where.mkdir(parents=True, exist_ok=True)
+    for patch in files:
+        (where / patch.name).write_bytes(patch.read_bytes())
+
+
+def drop_record(dest, name):
+    """Forget the set's record."""
+    where = record_dir(dest, name)
+    if where.exists():
+        shutil.rmtree(where)
+
+
+def take_off_record(dest, files):
+    """Reverse the recorded patches the caller read; return how many were taken off.
+
+    The record says what the tree was given, so it reverses even after the
+    set's own files moved to another name or changed between pins; when it
+    describes nothing, the tree is judged against the set the caller names, as
+    though there were no record.
+    """
+    if not files:
+        return 0
+    combined = combined_patch(files)
+    try:
+        if git("apply", "-R", "--check", str(combined), cwd=str(dest))[0] != 0:
+            return 0
+        code, _, err = git("apply", "-R", str(combined), cwd=str(dest))
+        if code != 0:
+            raise CheckError(
+                f"{files[0].name}: the recorded set failed to reverse in {dest}: "
+                f"{err.strip()}"
+            )
+        return len(files)
+    finally:
+        combined.unlink()
+
+
+def apply_set(dest, files, name=None):
     applied = []
     for patch in files:
         code, _, err = git("apply", "--check", str(patch), cwd=str(dest))
@@ -246,6 +309,9 @@ def apply_set(dest, files):
         applied.append(patch)
     if not changes_in(dest, files):
         raise CheckError(f"{dest}: the patches changed nothing")
+    if name is not None:
+        drop_record(dest, name)
+        save_record(dest, name, files)
     return len(applied)
 
 
@@ -291,44 +357,67 @@ def set_state(dest, files):
     return "partial", applied
 
 
-def restore_set(dest, files):
-    """Take the patches off in reverse order; return (restored, already off)."""
+def restore_set(dest, files, name=None):
+    """Take the patches off in reverse order; return (restored, already off).
+
+    The record of the last apply describes the checkout even after the set
+    changed between pins: when the recorded patches reverse they are taken off,
+    the record is dropped, and nothing of the set is left; a record that
+    describes nothing is dropped when the set is off, and stays on any refusal.
+    """
     restored, already = 0, 0
-    state = whole_set(dest, files)
-    if state == "applied":
-        for patch in reversed(files):
-            code, _, err = git("apply", "-R", str(patch), cwd=str(dest))
-            if code != 0:
-                raise CheckError(
-                    f"{patch.name}: git apply -R failed in {dest}: {err.strip()}"
-                )
-            restored += 1
-    elif state == "off":
-        already = len(files)
+    record_files = recorded(dest, name) if name is not None else []
+    record = take_off_record(dest, record_files)
+    if record:
+        restored = record
+        # The named set counts as off where the record holds no patch of its
+        # name: nothing of that name was applied to the tree.
+        shared = len({patch.name for patch in record_files} & {p.name for p in files})
+        already = len(files) - shared
     else:
-        # A partly applied set (an apply killed midway, or a tree left by an older
-        # pin) or a moved checkout. A pin can add patches anywhere in the order, so
-        # the applied ones are not always the leading ones: peel from the last one
-        # and take off each patch that reverses; what is absent does not reverse.
-        for patch in reversed(files):
-            if git("apply", "-R", "--check", str(patch), cwd=str(dest))[0] != 0:
-                continue
-            code, _, err = git("apply", "-R", str(patch), cwd=str(dest))
-            if code != 0:
+        state = whole_set(dest, files)
+        if state == "applied":
+            for patch in reversed(files):
+                code, _, err = git("apply", "-R", str(patch), cwd=str(dest))
+                if code != 0:
+                    raise CheckError(
+                        f"{patch.name}: git apply -R failed in {dest}: {err.strip()}"
+                    )
+                restored += 1
+        elif state == "off":
+            already = len(files)
+        else:
+            # A partly applied set (an apply killed midway, or a tree left by an
+            # older pin) or a moved checkout. A pin can add patches anywhere in
+            # the order, so the applied ones are not always the leading ones:
+            # peel from the last one and take off each patch that reverses; what
+            # is absent does not reverse.
+            for patch in reversed(files):
+                if git("apply", "-R", "--check", str(patch), cwd=str(dest))[0] != 0:
+                    continue
+                code, _, err = git("apply", "-R", str(patch), cwd=str(dest))
+                if code != 0:
+                    raise CheckError(
+                        f"{patch.name}: git apply -R failed in {dest}: {err.strip()}"
+                    )
+                restored += 1
+            if whole_set(dest, files) != "off":
                 raise CheckError(
-                    f"{patch.name}: git apply -R failed in {dest}: {err.strip()}"
+                    f"{files[0].name}: {dest} holds neither side of this patch set: "
+                    "the checkout moved or something else changed it"
                 )
-            restored += 1
-        if whole_set(dest, files) != "off":
-            raise CheckError(
-                f"{files[0].name}: {dest} holds neither side of this patch set: "
-                "the checkout moved or something else changed it"
-            )
-        already = len(files) - restored
-    lines = changes_in(dest, files)
+            already = len(files) - restored
+        if name is not None and state == "off":
+            drop_record(dest, name)
+    check = list(files)
+    if record:
+        check += record_files
+    lines = changes_in(dest, check)
     if lines:
         more = f" (and {len(lines) - 1} more)" if len(lines) > 1 else ""
         raise CheckError(f"{dest}: changes remain after the restore: {lines[0]}{more}")
+    if record:
+        drop_record(dest, name)
     return restored, already
 
 
@@ -447,12 +536,12 @@ def main(argv=None):
                 )
             if args.command == "apply":
                 require_clean(dest, "apply", sets[name])
-                counts[name] = apply_set(dest, sets[name])
+                counts[name] = apply_set(dest, sets[name], name)
                 print(
                     f"apply: {name}: {counts[name]} patch(es) at {source['commit'][:12]} in {dest}"
                 )
             elif args.command == "restore":
-                restored, already = restore_set(dest, sets[name])
+                restored, already = restore_set(dest, sets[name], name)
                 counts[name] = restored
                 print(
                     f"restore: {name}: {restored} restored, {already} already off, in {dest}"
