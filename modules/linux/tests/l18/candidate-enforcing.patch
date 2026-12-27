@@ -1,0 +1,87 @@
+diff --git a/containerd/sepolicy/private/pc_containerd.te b/containerd/sepolicy/private/pc_containerd.te
+index 88e1df5..1b01cb9 100644
+--- a/containerd/sepolicy/private/pc_containerd.te
++++ b/containerd/sepolicy/private/pc_containerd.te
+@@ -1,56 +1,40 @@
+-# pc-containerd: makes namespaces, mounts and pivots into container root file systems, enters them with
+-# setns, moves processes between cgroups. The domain is permissive (the whole device is permissive for
+-# now), so it needs no allow rules yet.
++# pc-containerd, enforcing CANDIDATE (not applied to any build). It compiles against the unmodified
++# platform policy, but the containers cannot start under it: they need mounts and user namespaces,
++# and every route to them is refused by a platform neverallow (modules/linux/tests/l18 asserts each
++# refusal). No runtime without mounts and namespaces exists yet. Never run on a device.
+ type pc_containerd, domain, coredomain;
+ type pc_containerd_exec, system_file_type, exec_type, file_type;
+ type pc_containerd_socket, file_type, coredomain_socket, mlstrustedobject;
+ type pc_linux_data_file, file_type, data_file_type, core_data_file_type;
+ type pc_wayland_data_file, file_type, data_file_type, core_data_file_type, mlstrustedobject;
+ init_daemon_domain(pc_containerd)
+-permissive pc_containerd;
+ 
+ # The system app (PcTerminal, the compositor) of any user talks to the socket.
+ unix_socket_connect(system_app, pc_containerd, pc_containerd)
+ 
+-# The compositor's sound pipes (PcWayland's AudioHub, AudioOut, MicIn; Fifos.open): it lists
+-# /data/misc/pc-wayland/<user>/audio and watches it and its parent with inotify for pipes coming and going, then
+-# opens each <container>.out and .in for reading and writing (FIONREAD on the microphone's), making one again
+-# and setting its mode when what is there is not a FIFO.
+-allow system_app pc_wayland_data_file:dir { search getattr open read watch write add_name remove_name };
+-allow system_app pc_wayland_data_file:fifo_file { create getattr setattr open read write ioctl unlink };
++# Account work for the single-uid containers (chown of the created trees, setuid/setgid drops).
++allow pc_containerd self:capability { chown fowner setuid setgid };
+ 
+-# USB devices and disks given to the containers (README, "USB devices and drives"). Clone of a device node's
+-# mount (open_tree, which only needs getattr on the node and its folders), kernel uevents of the watcher, and the
+-# marker file that tells the watcher a container's nodes changed. None of these is in an AOSP neverallow.
+-allow pc_containerd { usb_device block_device vold_device }:dir { search getattr };
+-allow pc_containerd usb_device:chr_file getattr;
+-allow pc_containerd { block_device vold_device }:blk_file getattr;
+-allow pc_containerd self:netlink_kobject_uevent_socket { create bind read setopt getopt };
+-allow pc_containerd pc_linux_data_file:dir { search getattr add_name write };
+-allow pc_containerd pc_linux_data_file:file { create open write getattr setattr read };
++# The daemon's own listening socket.
++allow pc_containerd pc_containerd_socket:sock_file { append getattr read write };
++allow pc_containerd self:unix_stream_socket create_stream_socket_perms;
++
++# /data/linux: the container tree, the marker files (container_files.c) and the package list.
++allow pc_containerd pc_linux_data_file:dir { search getattr open read write add_name remove_name create rmdir rename setattr relabelfrom };
++allow pc_containerd pc_linux_data_file:file { getattr open read write append create rename unlink setattr lock ioctl };
++allow pc_containerd pc_linux_data_file:fifo_file { getattr open read write append setattr };
++allow pc_containerd pc_linux_data_file:lnk_file { create unlink getattr };
+ 
+-# /data/misc/pc-wayland/<user> (server.c, prepare_wayland_dir): the daemon makes the folder, gives it to the user's
+-# system uid (chown, so fowner for the chmod after it) and bind-mounts it at /run/pc-wayland of the container.
+-allow pc_containerd pc_wayland_data_file:dir { open read search getattr setattr add_name write create mounton };
+-allow pc_containerd self:capability { chown fowner };
++# /data/misc/pc-wayland/<user> (server.c, prepare_wayland_dir): the folder, the chown and the
++# audio FIFOs (PcWayland's AudioHub) and sockets.
++allow pc_containerd pc_wayland_data_file:dir { search getattr open read write add_name remove_name create rmdir setattr };
++allow pc_containerd pc_wayland_data_file:fifo_file { getattr open read write append setattr };
++allow pc_containerd pc_wayland_data_file:sock_file { getattr open read write append };
+ 
+-# Game controllers and /dev/kvm given to the containers (README, "Gamepads, KVM and the VPN"): the same clone of a
+-# device node's mount, of the input devices' event and joystick nodes and of the KVM device, and the sysfs
+-# folders that say which input devices are game controllers. The uevents of the input subsystem wake the watcher.
+-allow pc_containerd { input_device kvm_device }:dir { search getattr };
+-# /dev/kvm is crosvm's alone (crosvm.te neverallow): its getattr runs while SELinux is permissive.
+-allow pc_containerd input_device:chr_file getattr;
++# Kernel uevents for the USB watcher (sysops nodes): the netlink socket; the marker files above.
++allow pc_containerd self:netlink_kobject_uevent_socket { create bind read setopt getopt };
+ 
+-# TODO enforcing. What the service does that AOSP's neverallows forbid to a coredomain or that needs new
+-# rules (README, "SELinux"):
+-#   mounting proc, sysfs, tmpfs, devpts, mqueue, cgroup2 and bind mounts below /data/linux (domain.te:
+-#   mount on labeled file systems), pivot_root, unshare/setns of user namespaces (cap_userns), open_tree
+-#   and mount_setattr on /data/media (media_rw_data_file), writing /sys/fs/cgroup, and running the
+-#   containers' programs, which then run in pc_containerd: they need a domain of their own
+-#   (a type_transition on exec from pc_linux_data_file) that is not a coredomain.
+-#   the device nodes: `lock` on /data/linux (flock) and `watch` (inotify) on the marker file, `mounton` on the container's tmpfs files and folders (it makes /dev/bus/usb/BBB/DDD and
+-#   /dev/sdX there), read of sysfs (/sys/bus/usb/devices, /sys/block) and, to read a disk's partition table again
+-#   (BLKRRPART) and watch it with inotify, open and ioctl on block_device and vold_device blk_files, which
+-#   domain.te forbids to every domain but init, kernel and recovery (neverallow ... block_device:blk_file
+-#   { open read write }): the watcher needs a domain of its own that is not a coredomain, or a relabel of the
+-#   disks it reads.
++# cgroup v2: the container group folders and the procs writes (join_cgroup); file creation inside
++# cgroupfs is refused by the platform (domain.te:1597) and the policy asks for none.
++allow pc_containerd cgroup_v2:dir { search getattr open read write add_name remove_name create rmdir };
++allow pc_containerd cgroup_v2:file { getattr open read write };

@@ -49,6 +49,7 @@ import local_manifest
 import module_registry as modules
 import patchset
 import pc_image
+import platform_patches
 import projects
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1213,6 +1214,11 @@ def install(tree, contract, selection, device=None):
         found = source_modules(tree, contract, names)
         packages, _ = installed([m for name in names for m in found[name]])
         apply_patches(tree, contract, selection.patches, names)
+        # A module without a platform-patches directory (the synthetic test
+        # fixtures, the other modules) runs nothing: the tool itself refuses
+        # an unknown module name on purpose.
+        if (ROOT / "modules" / selection.module / "platform-patches").is_dir():
+            platform_patches.apply_tree(ROOT, str(tree), [selection.module])
         ensure(tree / paths["manifest"], manifest_text(contract, names))
     wired = []
     if packages:
@@ -1460,6 +1466,7 @@ def verify(tree, contract, selection, device=None, options=None):
                 problems.append(
                     f"{BOARD}: does not export {EXTRA}/{selection.module}/sepolicy"
                 )
+    platform_patches.verify(ROOT, str(tree), [selection.module], problems)
     if names:
         sets, _ = patchset.load_dirs(contract, selection.patches)
         for name in names:

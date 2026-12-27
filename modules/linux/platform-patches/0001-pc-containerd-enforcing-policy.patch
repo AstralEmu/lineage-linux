@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of system/sepolicy, applied by tools/platform_patches.py
+# at integration and undone before every repo sync (tools/patchset.py
+# machinery, the same rule as the pin patches: the restore is safe on a
+# clean tree).
+#
+# pc-containerd under an enforcing policy (L18): the types of the runtime
+# domain are declared in platform private policy, where the neverallows the
+# runtime needs may name them, and six neverallow sets carry one line
+# naming this domain. Only pc_containerd is named anywhere: the guards stay
+# in force for every other domain, there is no permissive statement and the
+# public API is untouched (the owner's targeted route of 2026-12-20, the
+# precedent of the app-data exemption patch of the sibling ROM).
+#
+# What the domain asks for: executing the containers' programs from its
+# /data tree (the two execute neverallows), the container mount plan of
+# sysops_linux.c/mounts.h (the fs_type mount neverallow), ptrace of its own
+# children (the sys_ptrace neverallow), the dac_read_search reads the
+# kernel does before dac_override (the dac_read_search complement) and the
+# dac_override the containers' DAC-restricted work still asks for (the
+# dac_override_allowed list; the cfaedd4 evidence of 2026-12-26). Raw
+# block access stays refused, the relabel neverallow stays in force, and
+# cap_userns carries no neverallow off appdomain. Every allow rule names its
+diff --git a/private/domain.te b/private/domain.te
+--- a/private/domain.te
++++ b/private/domain.te
+@@ -1732,6 +1732,7 @@
+   userdebug_or_eng(`-simpleperf_boot')
+   -storaged
+   -system_server
++  -pc_containerd # ptraces its own container children
+ } self:global_capability_class_set sys_ptrace;
+ 
+ # Limit ability to generate hardware unique device ID attestations to priv_app_alls
+@@ -1960,6 +1961,7 @@
+ neverallow {
+     domain
+     -appdomain
++    -pc_containerd # the runtime executes the containers' programs from its own tree
+     with_asan(`-asan_extract')
+     -shell
+     userdebug_or_eng(`-su')
+@@ -2042,6 +2044,7 @@
+ neverallow {
+   domain
+   -appdomain
++  -pc_containerd # the runtime has to reach the container trees' programs
+   userdebug_or_eng(`-overlay_remounter')
+ } {
+   data_file_type
+@@ -2067,5 +2070,6 @@
+   migrate_legacy_obb_data
+   netd
++  pc_containerd # the DAC-restricted work of the container trees (cfaedd4)
+   recovery
+   rss_hwm_reset
+   sdcardd
+@@ -2089,6 +2093,7 @@
+   traced_perf
+   traced_probes
+   heapprofd
++  pc_containerd # the DAC reads of the container trees
+ } self:global_capability_class_set dac_read_search;
+ 
+ # Limit what domains can mount filesystems or change their mount flags.
+@@ -2106,6 +2111,7 @@
+     -vold
+     -zygote
+     userdebug_or_eng(`-overlay_remounter')
++    -pc_containerd # the runtime carries the container mount plan
+ } { fs_type
+     -sdcard_type
+     -fusefs_type
+
+diff --git a/private/pc_containerd.te b/private/pc_containerd.te
+new file mode 100644
+--- /dev/null
++++ b/private/pc_containerd.te
+@@ -0,0 +1,112 @@
++# SPDX-License-Identifier: Apache-2.0
++# pc-containerd under an enforcing policy (L18): the platform side of the
++# runtime domain. The types are declared here because the platform neverallows
++# that stay in force for every other domain may only name platform-private
++# types: a system_ext declaration cannot be named by private/domain.te
++# (checkpolicy: unknown type, the ROM run 49000728453 of the sibling app-data exemption), and a new public
++# attribute is refused past the freeze (se_freeze_test, ROM run 49014954662).
++# The system_ext declaration of the PcTerminal pin is emptied by the matching
++# pin patch; the file_contexts of the daemon stay there and merge flat at
++# build time.
++#
++# The owner chose the targeted route (L18, 2026-12-20), the precedent is the
++# app-data exemption patch of the sibling ROM: this domain alone is withdrawn from the
++# neverallows it needs, each by one named line, every other guard untouched,
++# no permissive statement, no public API change.
++
++type pc_containerd, domain, coredomain;
++type pc_containerd_exec, system_file_type, exec_type, file_type;
++type pc_containerd_socket, file_type, coredomain_socket, mlstrustedobject;
++type pc_linux_data_file, file_type, data_file_type, core_data_file_type;
++type pc_wayland_data_file, file_type, data_file_type, core_data_file_type, mlstrustedobject;
++init_daemon_domain(pc_containerd)
++
++# The system app (PcTerminal, the compositor) of any user talks to the socket.
++unix_socket_connect(system_app, pc_containerd, pc_containerd)
++
++# The compositor's sound pipes and sockets (PcWayland's AudioHub, Fifos.open).
++allow system_app pc_wayland_data_file:dir { search getattr open read watch write add_name remove_name };
++allow system_app pc_wayland_data_file:fifo_file { create getattr setattr open read write ioctl unlink };
++
++# The daemon's listening socket (server.c) and its own stream sockets.
++allow pc_containerd pc_containerd_socket:sock_file { append getattr read write };
++allow pc_containerd self:unix_stream_socket create_stream_socket_perms;
++
++# /data/linux: the container trees, the marker files and the package list
++# (container_files.c). The containers' programs run in this domain too
++# (README, "SELinux"): they exec without a transition, so no entrypoint is
++# asked for; the two execute neverallows of domain.te carry the domain-side
++# -pc_containerd line (platform-patches/0001).
++allow pc_containerd pc_linux_data_file:dir { search getattr open read write watch add_name remove_name create rmdir rename setattr lock };
++allow pc_containerd pc_linux_data_file:file { getattr open read write append create rename unlink setattr lock watch ioctl execute execute_no_trans map };
++allow pc_containerd pc_linux_data_file:fifo_file { getattr open read write append setattr ioctl };
++allow pc_containerd pc_linux_data_file:lnk_file { create getattr read unlink };
++
++# /data/misc/pc-wayland/<user> (server.c, prepare_wayland_dir): the folder, the
++# chown, the audio FIFOs and the sockets; the app passes its fifo fds across.
++allow pc_containerd pc_wayland_data_file:dir { search getattr open read write add_name remove_name create rmdir setattr };
++allow pc_containerd pc_wayland_data_file:fifo_file { getattr open read write append setattr ioctl };
++allow pc_containerd pc_wayland_data_file:sock_file { getattr open read write append };
++allow pc_containerd system_app:fd use;
++allow pc_containerd system_app:fifo_file read;
++
++# USB devices and disks given to the containers (README, "USB devices and
++# drives"): clone of a device node's mount (open_tree), kernel uevents of the
++# watcher, the marker files. Raw block access stays forbidden: the platform
++# neverallow (domain.te block_device, open read write) carries no exemption, so
++# the BLKRRPART partition rescan keeps its residual (README documents it).
++allow pc_containerd { usb_device block_device vold_device }:dir { search getattr };
++allow pc_containerd usb_device:chr_file getattr;
++allow pc_containerd { block_device vold_device }:blk_file getattr;
++allow pc_containerd self:netlink_kobject_uevent_socket { create bind read setopt getopt };
++
++# Game controllers and /dev/kvm handed to the containers: clone of the input
++# devices' and KVM nodes, and the sysfs folders that name the controllers.
++# /dev/kvm is crosvm's alone: getattr only, as on the pin (crosvm.te).
++allow pc_containerd { input_device kvm_device }:dir { search getattr };
++allow pc_containerd input_device:chr_file getattr;
++
++# The account work on the single-uid containers and the control of the
++# container processes: chown of the created trees, fowner for the chmod after
++# it, the setuid/setgid drops, ptrace of its own children (c00c61b avc
++# evidence), the DAC reads the kernel does before dac_override and the
++# dac_override the trees' DAC-restricted work still asks for (both DAC
++# neverallow lists carry the domain; cfaedd4 2026-12-26: dac_override 5x).
++# cap_userns: what the work inside the user namespace exercises (the container
++# start of sysops_linux.c:440 and the mount plan that runs inside it). No
++# platform neverallow covers cap_userns off appdomain.
++allow pc_containerd self:capability { chown dac_override dac_read_search fowner setuid setgid sys_ptrace };
++allow pc_containerd self:cap_userns { chown fowner fsetid kill setuid setgid sys_admin sys_ptrace };
++
++# The mount plan (mounts.h, sysops_linux.c): the container's proc, sysfs,
++# cgroup2, devpts, mqueue and tmpfs instances, the remounts of the binds
++# (bind|remount|ro, ms_rec|private, mount_setattr for the idmapped storage) and
++# the binds of the host trees below the rootfs: every xattr superblock is
++# labeledfs (fs_use: ext4, f2fs, erofs) and the targets are the daemon's own
++# trees. No context= mount anywhere: relabelfrom/relabelto stay refused by the
++# platform neverallow (domain.te) for this domain too.
++allow pc_containerd { cgroup_v2 devpts labeledfs mqueue proc sysfs tmpfs }:filesystem { mount remount };
++allow pc_containerd { pc_linux_data_file pc_wayland_data_file tmpfs }:dir mounton;
++allow pc_containerd { pc_linux_data_file tmpfs }:file mounton;
++
++# cgroup2: the container group folders and their procs files (join_cgroup).
++allow pc_containerd cgroup_v2:dir { search getattr open read write add_name remove_name create rmdir setattr };
++allow pc_containerd cgroup_v2:file { getattr open read write };
++
++# The container's own pty (devpts newinstance): open on ptmx creates the slave,
++# setattr sets its mode, and the pts ioctls carry the terminal traffic.
++allow pc_containerd devpts:chr_file { create getattr ioctl open read write setattr };
++
++# setns over the namespace handles (sysops_linux.c:632): /proc/<pid>/ns/* has
++# no genfs label on this kernel (c00c61b: dev nsfs, unlabeled).
++allow pc_containerd unlabeled:file { open read };
++
++# The reads and sockets around its trees, on the c00c61b avc evidence: meminfo,
++# the storage of the person, the audit socket, and the tmpfs work the
++# container's device nodes and sockets leave under /run.
++allow pc_containerd media_rw_data_file:dir { search getattr open read };
++allow pc_containerd proc_meminfo:file { open read };
++allow pc_containerd self:netlink_audit_socket { create };
++allow pc_containerd tmpfs:dir { write remove_name };
++allow pc_containerd tmpfs:file { append getattr ioctl unlink };
++allow pc_containerd tmpfs:sock_file { unlink };

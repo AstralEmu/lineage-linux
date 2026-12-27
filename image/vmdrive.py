@@ -27,8 +27,9 @@ def read_until(proc, markers, deadline):
         except OSError:
             chunk = b""
         if not chunk:
-            time.sleep(0.2)
-            continue
+            # An empty read is EOF: qemu is gone, no marker will come.
+            transcript += "\nqemu exited before any marker\n"
+            return None
         t = chunk.decode("utf-8", "replace")
         transcript += t
         tail += t
@@ -131,4 +132,5 @@ def main():
     return rc
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

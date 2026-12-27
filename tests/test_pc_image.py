@@ -237,6 +237,41 @@ class SupplyTest(unittest.TestCase):
         with self.assertRaises(pi.PcImageError):
             pi.slug_of(self.stack)
 
+    def test_slug_of_env_reads_a_git_suffixed_url(self) -> None:
+        stack = self.tmp_path / "stack-suffix"
+        stack.mkdir()
+        with mock.patch.dict(os.environ):
+            for name in ("LINUX_ANDROID_REPOSITORY", "GITHUB_REPOSITORY"):
+                os.environ.pop(name, None)
+            os.environ["GITHUB_ACTION_REPOSITORY"] = (
+                "git@github.com:AstralEmu/lineage-linux.git"
+            )
+            self.assertEqual(pi.slug_of(stack), "AstralEmu/lineage-linux")
+
+    def test_slug_of_env_ignores_a_value_without_a_repository(self) -> None:
+        """Only the repository variables are read; a bare token names nothing."""
+        stack = self.tmp_path / "stack-empty-slug"
+        stack.mkdir()
+        with mock.patch.dict(os.environ):
+            os.environ["LINUX_ANDROID_REPOSITORY"] = "not-a-slug"
+            self.assertIsNone(pi.env_slug(os.environ["LINUX_ANDROID_REPOSITORY"]))
+
+    def test_slug_of_git_refusal_falls_back_to_the_env(self) -> None:
+        """A git that refuses the checkout is answered by the env, not by a crash."""
+        stack = self.tmp_path / "stack-refusing-git"
+        stack.mkdir()
+        (stack / ".git").mkdir()
+
+        def refuses(argv, **kwargs):
+            return subprocess.CompletedProcess(
+                argv, 128, stdout="", stderr="fatal: not a git repository"
+            )
+
+        with mock.patch.dict(os.environ):
+            os.environ["LINUX_ANDROID_REPOSITORY"] = "AstralEmu/lineage-linux"
+            with mock.patch.object(pi.subprocess, "run", refuses):
+                self.assertEqual(pi.slug_of(stack), "AstralEmu/lineage-linux")
+
     def test_slug_of_refuses_a_stack_without_origin(self) -> None:
         """With no repository named in the environment, a non-repo stack is still a refusal."""
         with mock.patch.dict(os.environ):
@@ -254,7 +289,9 @@ class SupplyTest(unittest.TestCase):
         with mock.patch.dict(os.environ):
             for name in ("LINUX_ANDROID_REPOSITORY", "GITHUB_REPOSITORY"):
                 os.environ.pop(name, None)
-            os.environ["GITHUB_ACTION_REPOSITORY"] = "github.com/AstralEmu/lineage-linux"
+            os.environ["GITHUB_ACTION_REPOSITORY"] = (
+                "github.com/AstralEmu/lineage-linux"
+            )
             self.assertEqual(pi.slug_of(stack), "AstralEmu/lineage-linux")
 
     def test_slug_of_env_reads_a_plain_owner_name(self) -> None:

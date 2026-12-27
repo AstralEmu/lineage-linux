@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: Apache-2.0
+# The pin's system_ext declaration of the pc_containerd domain is emptied:
+# enforcing it needs the neverallows of platform private/domain.te to name
+# the type, and a system_ext type cannot be named from platform private
+# policy (checkpolicy: unknown type, the ROM run 49000728453 of the sibling app-data exemption). The
+# whole domain moved to the platform patch of the linux module; the
+# file_contexts of the daemon stay in this directory.
+
+diff --git a/containerd/sepolicy/private/pc_containerd.te b/containerd/sepolicy/private/pc_containerd.te
+--- a/containerd/sepolicy/private/pc_containerd.te
++++ b/containerd/sepolicy/private/pc_containerd.te
+@@ -1,76 +1,9 @@
+-# pc-containerd: makes namespaces, mounts and pivots into container root file systems, enters them with
+-# setns, moves processes between cgroups. The domain is permissive (the whole device is permissive for
+-# now), so it needs no allow rules yet.
+-type pc_containerd, domain, coredomain;
+-type pc_containerd_exec, system_file_type, exec_type, file_type;
+-type pc_containerd_socket, file_type, coredomain_socket, mlstrustedobject;
+-type pc_linux_data_file, file_type, data_file_type, core_data_file_type;
+-type pc_wayland_data_file, file_type, data_file_type, core_data_file_type, mlstrustedobject;
+-init_daemon_domain(pc_containerd)
+-permissive pc_containerd;
+-
+-# The system app (PcTerminal, the compositor) of any user talks to the socket.
+-unix_socket_connect(system_app, pc_containerd, pc_containerd)
+-
+-# The exec reply hands the pty master fd (devpts) to the system app by SCM_RIGHTS: the
+-# kernel truncates the control message without the fd use grant, and PcTerminal then
+-# reports the container service as not running (truncated when receiving file descriptors).
+-allow system_app devpts:fd use;
+-
+-# Fds the daemon itself creates (its sockets, its pipes, any fd made in its own domain)
+-# carry the pc_containerd type: the kernel truncates the SCM_RIGHTS control message
+-# without the grant, exactly as it does for the pty fd (0008). The platform carries
+-# the same grant for every daemon-to-receiver fd handover
+-# (allow adbd surfaceflinger (fd (use))).
+-allow system_app pc_containerd:fd use;
+-
+-# The compositor's sound pipes (PcWayland's AudioHub, AudioOut, MicIn; Fifos.open): it lists
+-# /data/misc/pc-wayland/<user>/audio and watches it and its parent with inotify for pipes coming and going, then
+-# opens each <container>.out and .in for reading and writing (FIONREAD on the microphone's), making one again
+-# and setting its mode when what is there is not a FIFO.
+-allow system_app pc_wayland_data_file:dir { search getattr open read watch write add_name remove_name };
+-allow system_app pc_wayland_data_file:fifo_file { create getattr setattr open read write ioctl unlink };
+-
+-# USB devices and disks given to the containers (README, "USB devices and drives"). Clone of a device node's
+-# mount (open_tree, which only needs getattr on the node and its folders), kernel uevents of the watcher, and the
+-# marker file that tells the watcher a container's nodes changed. None of these is in an AOSP neverallow.
+-allow pc_containerd { usb_device block_device vold_device }:dir { search getattr };
+-allow pc_containerd usb_device:chr_file getattr;
+-allow pc_containerd { block_device vold_device }:blk_file getattr;
+-allow pc_containerd self:netlink_kobject_uevent_socket { create bind read setopt getopt };
+-allow pc_containerd pc_linux_data_file:dir { search getattr add_name write };
+-allow pc_containerd pc_linux_data_file:file { create open write getattr setattr read };
+-
+-# /data/misc/pc-wayland/<user> (server.c, prepare_wayland_dir): the daemon makes the folder, gives it to the user's
+-# system uid (chown, so fowner for the chmod after it) and bind-mounts it at /run/pc-wayland of the container.
+-allow pc_containerd pc_wayland_data_file:dir { open read search getattr setattr add_name write create mounton };
+-allow pc_containerd self:capability { chown fowner };
+-
+-# Game controllers and /dev/kvm given to the containers (README, "Gamepads, KVM and the VPN"): the same clone of a
+-# device node's mount, of the input devices' event and joystick nodes and of the KVM device, and the sysfs
+-# folders that say which input devices are game controllers. The uevents of the input subsystem wake the watcher.
+-allow pc_containerd { input_device kvm_device }:dir { search getattr };
+-# /dev/kvm is crosvm's alone (crosvm.te neverallow): its getattr runs while SELinux is permissive.
+-allow pc_containerd input_device:chr_file getattr;
+-
+-# TODO enforcing. What the service does that AOSP's neverallows forbid to a coredomain or that needs new
+-# rules (README, "SELinux"):
+-#   mounting proc, sysfs, tmpfs, devpts, mqueue, cgroup2 and bind mounts below /data/linux (domain.te:
+-#   mount on labeled file systems), pivot_root, unshare/setns of user namespaces (cap_userns), open_tree
+-#   and mount_setattr on /data/media (media_rw_data_file), writing /sys/fs/cgroup, and running the
+-#   containers' programs, which then run in pc_containerd: they need a domain of their own
+-#   (a type_transition on exec from pc_linux_data_file) that is not a coredomain.
+-#   the device nodes: `lock` on /data/linux (flock) and `watch` (inotify) on the marker file, `mounton` on the container's tmpfs files and folders (it makes /dev/bus/usb/BBB/DDD and
+-#   /dev/sdX there), read of sysfs (/sys/bus/usb/devices, /sys/block) and, to read a disk's partition table again
+-#   (BLKRRPART) and watch it with inotify, open and ioctl on block_device and vold_device blk_files, which
+-#   domain.te forbids to every domain but init, kernel and recovery (neverallow ... block_device:blk_file
+-#   { open read write }): the watcher needs a domain of its own that is not a coredomain, or a relabel of the
+-#   disks it reads.
+-
+-# The conf of the container profile (modules/container-profile): the ROM
+-# build puts the rendered options.conf at
+-# /system_ext/etc/container-profile/options.conf, a plain file of
+-# /system_ext that the platform labels system_file, and the daemon reads
+-# the container_profile key at every start and exec. The one rule the
+-# profile needs, on its dedicated domain.
+-allow pc_containerd system_file:file { getattr open read };
++# pc-containerd: the domain policy lives on the platform now (L18): the
++# platform neverallows that the enforcing runtime must fit can only name
++# platform-private types, so the types and the rules of the domain moved to
++# modules/linux/platform-patches/0001-pc-containerd-enforcing-policy.patch
++# (applied to system/sepolicy at integration, tools/platform_patches.py). The
++# grants the flow series added on this copy ride the platform file too
++# (0002-pc-containerd-flow-grants.patch). This directory stays for the
++# file_contexts of the daemon, which merge flat into the built file contexts
++# as before.
+

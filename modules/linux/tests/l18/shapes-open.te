@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# pc_probe open (L18, 2026-12-20): the one entry shape the unmodified platform neverallows do NOT
+# refuse, checked by this compile (test.sh asserts it). The zygote family is the only source
+# domain allowed to transition into an appdomain (private/domain.te:1485 exempts it; the app
+# zygotes are closed by their own neverallows, private/app_zygote.te:110). A coredomain +
+# appdomain container keeps the appdomain exemption for execute-from-/data (domain.te
+# no_x_file_perms) and enters on a system_file_type (domain.te full_treble_only: a non-coredomain
+# domain may only enter on vendor_file_type, and the daemon can neither read nor execute vendor
+# files, domain.te:1271, :2204). No capability, no cap_userns, no mount is granted: rootless and
+# single-uid.
+# A lead, not a route: zygote does not exec payloads today, so this still needs platform zygote
+# changes, PcTerminal changes and avc logs from a booted ROM (L16) before anything runs.
+type pc_probe_rootless_open, domain, appdomain, coredomain;
+type pc_probe_rootless_open_exec, exec_type, file_type, system_file_type;
+allow zygote pc_probe_rootless_open_exec:file { open read getattr map execute };
+allow zygote pc_probe_rootless_open:process transition;
+allow pc_probe_rootless_open pc_probe_rootless_open_exec:file { entrypoint execute_no_trans open read getattr map };
+allow pc_probe_rootless_open pc_linux_data_file:dir search;
+allow pc_probe_rootless_open pc_linux_data_file:file { open read getattr map ioctl lock execute execute_no_trans };

@@ -95,15 +95,13 @@ def fetch(url: str, token: str, dest: Path, opener=None) -> None:
 REPO_ENV_VARS = (
     "LINUX_ANDROID_REPOSITORY",  # the repository the runner already names for the stack
     "GITHUB_ACTION_REPOSITORY",  # the repository the action runs on
-    "GITHUB_REPOSITORY",         # the caller of the workflow
+    "GITHUB_REPOSITORY",  # the caller of the workflow
 )
 
 
 def env_slug(value: str) -> str | None:
     """owner/name of the env value, plain or as the tail of any remote URL."""
-    value = value.strip().rstrip("/")
-    if value.endswith(".git"):
-        value = value[: -len(".git")]
+    value = value.strip().rstrip("/").removesuffix(".git")
     owner, _, name = value.replace(":", "/").replace("@", "/").rpartition("/")
     if not owner:
         return None
