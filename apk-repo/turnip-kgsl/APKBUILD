@@ -44,7 +44,7 @@ b811eeef295933e8ced7620c6a16be471bf010f7af0749db22d9cb45c1e377c814698f0e6e009b11
 builddir="$srcdir/mesa-$pkgver"
 
 build() {
-	meson setup build \
+	meson setup --prefix=/usr build \
 		-Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl \
 		-Dgallium-drivers= -Dplatforms= -Dbuild-tests=false \
 		-Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
