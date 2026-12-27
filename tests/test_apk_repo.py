@@ -46,7 +46,7 @@ FMT_SHA = "c" * 40
 VIXL_SHA = "d" * 40
 STEAMRT_VERSION = "4.0.20261110.268882"
 LAUNCHER_VERSION = "1.0.0.87"
-MESA_VERSION = "26.0.0"
+MESA_VERSION = "26.3.2"
 MESA_TARBALL = b"mesa-source-fixture"
 
 
@@ -107,10 +107,14 @@ def fex_responses():
             '<a href="steam_1.0.0.87.tar.gz">x</a>\n'
             '<a href="steam_latest.tar.gz">x</a>\n'
         ),
-        # The release candidates are listed first; the resolver skips them.
-        apkrepo.MESA_RELEASES + "?per_page=20": (
-            '[{"tag_name": "mesa-26.1.0-rc1"}, {"tag_name": "mesa-26.0.0"},'
-            ' {"tag_name": "mesa-25.3.7"}]'
+        # The release candidates sit on the same index; the resolver pattern
+        # never matches them.
+        apkrepo.MESA_ARCHIVE: (
+            '<a href="mesa-26.2.7.tar.xz">x</a>\n'
+            '<a href="mesa-26.3.0.tar.xz">x</a>\n'
+            '<a href="mesa-26.1.0-rc1.tar.xz">x</a>\n'
+            '<a href="mesa-26.3.2.tar.xz">x</a>\n'
+            '<a href="mesa-23.0.0.tar.xz">x</a>\n'
         ),
     }
     files = {
@@ -119,7 +123,7 @@ def fex_responses():
         urls["vixl"]: VIXL_TARBALL,
         urls["sdk"]: SDK_TARBALL,
         apkrepo.STEAMRT_BASE + "/" + apkrepo.SLR_TARBALL: SLR_TARBALL,
-        apkrepo.MESA_ARCHIVE + "/mesa-26.0.0.tar.xz": MESA_TARBALL,
+        apkrepo.MESA_ARCHIVE + "/mesa-26.3.2.tar.xz": MESA_TARBALL,
     }
     return responses, files
 
@@ -217,6 +221,18 @@ class ResolutionTest(unittest.TestCase):
         self.assertEqual(lines[1:3], pairs[1][1].splitlines())
         self.assertEqual(lines[3:5], pairs[2][1].splitlines())
         self.assertEqual(lines[5], pairs[3][1])
+
+    def test_mesa_version_is_the_newest_release_of_the_archive_index(self):
+        listing = (
+            '<a href="mesa-26.2.7.tar.xz">x</a>\n'
+            '<a href="mesa-26.3.0.tar.xz">x</a>\n'
+            '<a href="mesa-26.1.0-rc1.tar.xz">x</a>\n'
+            '<a href="mesa-26.1.0-rc2.tar.xz">x</a>\n'
+            '<a href="mesa-26.3.2.tar.xz">x</a>\n'
+        )
+        self.assertEqual(apkrepo.mesa_version(listing), "26.3.2")
+        with self.assertRaisesRegex(apkrepo.ResolveError, "no Mesa release"):
+            apkrepo.mesa_version('<a href="mesa-26.1.0-rc1.tar.xz">x</a>')
 
     def test_fex_tag_must_be_a_release_tag(self):
         self.assertEqual(apkrepo.parse_fex_tag("FEX-2612.1"), "2612.1")

@@ -54,9 +54,8 @@ STEAMRT_VERSION = re.compile(r"\d+\.\d+\.\d{8}\.\d+")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 COMMIT_HEX = re.compile(r"[0-9a-f]{40}")
 LAUNCHER_TARBALL = re.compile(r"steam_(\d+(?:\.\d+)+)\.tar\.gz")
-MESA_RELEASES = "https://gitlab.freedesktop.org/api/v4/projects/mesa%2Fmesa/releases"
 MESA_ARCHIVE = "https://archive.mesa3d.org"
-MESA_TAG = re.compile(r"mesa-(\d+(?:\.\d+)+)$")
+MESA_TARBALL = re.compile(r"mesa-(\d+\.\d+(?:\.\d+)?)\.tar\.xz")
 
 
 class ResolveError(Exception):
@@ -429,23 +428,23 @@ def resolve_steam(fetcher, srcdest):
     return {"pkgver": pkgver, "block": render_block([("pkgver", pkgver)])}
 
 
-def mesa_version(text):
-    """The newest Mesa release the FDO API lists: the first release-candidate
-    skip makes the tag of the newest real release the driver (the list is
-    ordered newest first)."""
-    releases = json.loads(_text(text))
-    if not isinstance(releases, list) or not releases:
-        raise ResolveError("the Mesa releases response is not a list")
-    for release in releases:
-        match = MESA_TAG.fullmatch(str((release or {}).get("tag_name") or ""))
-        if match:
-            return match.group(1)
-    raise ResolveError("no Mesa release in the FDO API response")
+def mesa_version(listing):
+    """The newest Mesa release the tarball archive lists: the API of
+    gitlab.freedesktop.org answers 403 to non-browser clients, so the resolver
+    reads the archive index itself. Only the release names count: the pattern
+    never matches a -rcN tarball and the newest one wins, so the reading also
+    holds if the archive stops listing in one order."""
+    versions = MESA_TARBALL.findall(_text(listing))
+    if not versions:
+        raise ResolveError("no Mesa release in the archive listing")
+    return max(
+        versions, key=lambda version: tuple(int(part) for part in version.split("."))
+    )
 
 
 def resolve_turnip(fetcher, srcdest):
     """The source of turnip-kgsl (L55): the newest Mesa release tarball."""
-    pkgver = mesa_version(_text(fetcher.get(f"{MESA_RELEASES}?per_page=20")))
+    pkgver = mesa_version(_text(fetcher.get(MESA_ARCHIVE)))
     tarball = f"mesa-{pkgver}.tar.xz"
     url = f"{MESA_ARCHIVE}/{tarball}"
     sha512 = ensure_source(fetcher, srcdest, url, tarball)

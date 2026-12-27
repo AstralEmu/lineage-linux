@@ -2,10 +2,10 @@
 # turnip-kgsl: Mesa's Turnip Vulkan driver for the Adreno GPU, built with the
 # KGSL kernel-mode driver, for the containers of the ROM (L55).
 #
-# What rolls: the newest Mesa release tag the gitlab.freedesktop.org API
-# publishes (a release candidate is skipped); apkrepo.py resolve writes the
-# "resolved" block below at build time, and nothing of upstream is pinned
-# here.
+# What rolls: the newest Mesa release tarball the archive.mesa3d.org index
+# lists (its pattern reads release names only, so a release candidate is
+# skipped); apkrepo.py resolve writes the "resolved" block below at build
+# time, and nothing of upstream is pinned here.
 #
 # Why the project builds it: the distribution package mesa-vulkan-freedreno
 # of Alpine v3.25 (26.3.2, read from the package 2026-12-27) is built with

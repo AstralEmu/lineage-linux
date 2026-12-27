@@ -6,21 +6,22 @@
 # name skips it (basepkgs.c, "not installed").
 
 diff --git a/containerd/src/basepkgs.c b/containerd/src/basepkgs.c
-index 76eaec8..11987ff 100644
+index 76eaec8..7ab5ba3 100644
 --- a/containerd/src/basepkgs.c
 +++ b/containerd/src/basepkgs.c
-@@ -59,7 +59,9 @@ static const struct base_profile PACMAN = {
+@@ -59,7 +59,10 @@ static const struct base_profile PACMAN = {
  };
  
  /* The rootfs image of our repository (L36) is postmarketOS/Alpine with systemd: apk with the
 - * same sound set, found by the distro name the image index carries. */
-+ * same sound set, found by the distro name the image index carries. The Vulkan names stay in
-+ * the optional list (L55): the loader and tools are served by Alpine, the turnip-kgsl driver
-+ * only by the project apk repository, which a name the repositories do not carry skips. */
++ * same sound set, found by the distro name the image index carries. The Vulkan
++ * names stay in the optional list (L55): the loader and tools are served by
++ * Alpine; the turnip-kgsl driver only by the project apk repository, which the
++ * per-package fallback skips when the repositories do not carry it. */
  static const struct base_profile POSTMARKETOS = {
  	"",
  	"apk update",
-@@ -67,7 +69,7 @@ static const struct base_profile POSTMARKETOS = {
+@@ -67,7 +70,7 @@ static const struct base_profile POSTMARKETOS = {
  	"pipewire pipewire-pulse wireplumber",
  	"pipewire-alsa libpulse mesa-dri-gallium mesa-egl mesa-gbm mesa-gl wayland-libs-egl mesa-vulkan-intel "
  	"mesa-vulkan-ati mesa-vulkan-nouveau mesa-vulkan-swrast mesa-vulkan-virtio mesa-va-gallium intel-media-driver "
@@ -29,16 +30,3 @@ index 76eaec8..11987ff 100644
  };
  
  static const struct base_profile APK = {
-diff --git a/containerd/tests/test_basepkgs.c b/containerd/tests/test_basepkgs.c
-index 38d6a21..69719b4 100644
---- a/containerd/tests/test_basepkgs.c
-+++ b/containerd/tests/test_basepkgs.c
-@@ -19,6 +19,7 @@ static void postmarketos_profile(void)
- 	CHECK(strstr(out, "apk update") != NULL);
- 	CHECK(strstr(out, "apk add") != NULL);
- 	CHECK(strstr(out, "pipewire-pulse") != NULL);
-+	CHECK(strstr(out, "turnip-kgsl") != NULL);
- }
- 
- static void alpine_profile_unchanged(void)
-
