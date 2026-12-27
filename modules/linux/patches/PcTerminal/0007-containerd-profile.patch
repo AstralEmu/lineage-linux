@@ -1,0 +1,197 @@
+diff --git a/containerd/src/profile.c b/containerd/src/profile.c
+new file mode 100644
+index 0000000..9340ed3
+--- /dev/null
++++ b/containerd/src/profile.c
+@@ -0,0 +1,41 @@
++#define _GNU_SOURCE
++#include "profile.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++/* The value of one key=value line of the rendered conf, or "". Lines of
++ * comment (the form tools/integrate.py renders: "# key: description" then
++ * "key=value") carry no value, and the search stops at the first key. */
++static void profile_value(const char *conf, const char *key, char *out, size_t cap)
++{
++	out[0] = 0;
++	FILE *f = fopen(conf, "r");
++	if (!f)
++		return;
++	char line[256];
++	while (fgets(line, sizeof line, f)) {
++		size_t klen = strlen(key);
++		if (strncmp(line, key, klen) || line[klen] != '=')
++			continue;
++		char *value = line + klen + 1;
++		size_t len = strcspn(value, "\n");
++		if (len >= cap)
++			len = cap - 1;
++		memcpy(out, value, len);
++		out[len] = 0;
++		break;
++	}
++	fclose(f);
++}
++
++int is_privileged_profile(void)
++{
++	const char *conf = getenv("PC_PROFILE_CONF");
++	if (!conf || !*conf)
++		conf = PC_PROFILE_CONF;
++	char value[64];
++	profile_value(conf, PC_PROFILE_KEY, value, sizeof value);
++	return !strcmp(value, "privileged") ? 1 : 0;
++}
+diff --git a/containerd/src/profile.h b/containerd/src/profile.h
+new file mode 100644
+index 0000000..8c18c26
+--- /dev/null
++++ b/containerd/src/profile.h
+@@ -0,0 +1,20 @@
++/* The container profile of the ROM: privileged containers or the confined
++ * default (modules/container-profile of the lineage-linux repository). The
++ * profile is a choice the ROM build makes: the image carries the rendered
++ * options conf (PRODUCT_COPY_FILES of the module, a plain file of /system_ext),
++ * and the daemon reads the container_profile key at
++ * /system_ext/etc/container-profile/options.conf whenever it starts a
++ * container or execs inside one. privileged: the containers keep the daemon's
++ * user namespace, so they run as real root with the host's capabilities and
++ * identity. Anything else, or no conf: the confined profile, unchanged
++ * behaviour. */
++#pragma once
++
++/* True when the ROM chose the privileged profile. Read on every call, so a
++ * caller sees one profile from start to stop without a cache. */
++int is_privileged_profile(void);
++
++/* The conf the profile is read from, and the key inside it; the tests and the
++ * host trials point the path at a temporary tree through PC_PROFILE_CONF. */
++#define PC_PROFILE_CONF "/system_ext/etc/container-profile/options.conf"
++#define PC_PROFILE_KEY "container_profile"
+diff --git a/containerd/src/sysops_linux.c b/containerd/src/sysops_linux.c
+index 31655b1..342b3b5 100644
+--- a/containerd/src/sysops_linux.c
++++ b/containerd/src/sysops_linux.c
+@@ -31,6 +31,7 @@
+ #include "container_files.h"
+ #include "ids.h"
+ #include "inroot.h"
++#include "profile.h"
+ #include "sys_compat.h"
+ 
+ #ifdef __ANDROID__
+@@ -437,7 +438,11 @@ static void run_namespace_child(const struct sys_env *env, const struct start_sp
+ 				int from_child, int status)
+ {
+ 	char c;
+-	int flags = CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP;
++	int flags = CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP;
++	/* A privileged container (profile.h) keeps the daemon's user namespace: the
++	 * identities and capabilities of the host, and no id map. */
++	if (!is_privileged_profile())
++		flags |= CLONE_NEWUSER;
+ 	if (prepare_rootfs(env, spec->rootfs))
+ 		fail_exit(status, "setuid rootfs", 1);
+ 	if (read_all(to_child, &c, 1) || unshare(flags))
+@@ -498,7 +503,9 @@ static int linux_start_init(const struct sys_env *env, const struct start_spec *
+ 	char c = 'G';
+ 	pid_t init = -1;
+ 	int failed = child < 0 || join_cgroup(env, spec->cgroup_dir, child) || write_all(to_child[1], &c, 1) ||
+-		     read_all(from_child[0], &c, 1) || write_id_maps(env, child, spec->id_base);
++		     read_all(from_child[0], &c, 1);
++	if (!is_privileged_profile())
++		failed = failed || write_id_maps(env, child, spec->id_base);
+ 	c = 'M';
+ 	failed = failed || write_all(to_child[1], &c, 1) || read_all(from_child[0], &init, sizeof init) || init <= 0;
+ 	close(to_child[1]), close(from_child[0]);
+@@ -611,8 +618,17 @@ static void run_command(const struct exec_spec *spec, int slave, int status)
+ 		dup2(in, fd);
+ 	/* Nothing of the daemon's (its listening socket) reaches the command. */
+ 	syscall(SYS_close_range, 3, ~0U, CLOSE_RANGE_CLOEXEC);
+-	set_groups(spec);
+-	if (setresgid(spec->gid, spec->gid, spec->gid) || setresuid(spec->uid, spec->uid, spec->uid))
++	if (is_privileged_profile()) {
++		/* A privileged container runs every process as real root, with the
++		 * daemon's own groups: no switch to the id-mapped account. */
++		if (setgroups(0, NULL))
++			errno = 0; /* denied in host trials */
++	} else {
++		set_groups(spec);
++	}
++	unsigned uid = is_privileged_profile() ? 0 : spec->uid;
++	unsigned gid = is_privileged_profile() ? 0 : spec->gid;
++	if (setresgid(gid, gid, gid) || setresuid(uid, uid, uid))
+ 		fail_exit(status, "setuid", 127);
+ 	if (chdir(spec->cwd) && chdir("/"))
+ 		errno = 0;
+diff --git a/containerd/tests/test_profile.c b/containerd/tests/test_profile.c
+new file mode 100644
+index 0000000..ec7702a
+--- /dev/null
++++ b/containerd/tests/test_profile.c
+@@ -0,0 +1,62 @@
++/* The container profile the ROM build chose (profile.h): which conf value
++ * turns the privileged profile on, which do not, and what a conf the daemon
++ * cannot read leaves. Every case points PC_PROFILE_CONF at its own file. */
++#include "check.h"
++
++#include <stdlib.h>
++#include <stdio.h>
++
++#include "profile.h"
++
++static void set_conf(const char *text)
++{
++	char path[] = "/tmp/pc-profile-test.XXXXXX";
++	if (!mkstemp(path)) {}
++	FILE *f = fopen(path, "w");
++	if (f) {
++		fputs(text, f);
++		fclose(f);
++	}
++	setenv("PC_PROFILE_CONF", path, 1);
++}
++
++static void answers_privileged_on_the_exact_value(void)
++{
++	set_conf("# container_profile: how pc-containerd runs the containers\ncontainer_profile=privileged\n");
++	set_conf("# container_profile: how pc-containerd runs the containers\ncontainer_profile=privileged\n");
++	CHECK(is_privileged_profile() == 1);
++}
++
++static void keeps_the_confined_profile_for_everything_else(void)
++{
++	set_conf("");
++	CHECK(is_privileged_profile() == 0);
++	set_conf("container_profile=confined\n");
++	CHECK(is_privileged_profile() == 0);
++	set_conf("container_profile=\n");
++	CHECK(is_privileged_profile() == 0);
++	set_conf("container_profile=privileged extra\n");
++	CHECK(is_privileged_profile() == 0);
++	set_conf("# container_profile=privileged\n");
++	CHECK(is_privileged_profile() == 0);
++	set_conf("container_profile_extra=privileged\n");
++	CHECK(is_privileged_profile() == 0);
++	set_conf("other=privileged\ncontainer_profile=privileged\nother2=confined\n");
++	CHECK(is_privileged_profile() == 1);
++}
++
++static void stays_confined_when_the_conf_is_absent(void)
++{
++	unsetenv("PC_PROFILE_CONF");
++	CHECK(is_privileged_profile() == 0);
++	setenv("PC_PROFILE_CONF", "/nonexistent/pc-profile.conf", 1);
++	CHECK(is_privileged_profile() == 0);
++}
++
++int main(void)
++{
++	RUN(answers_privileged_on_the_exact_value);
++	RUN(keeps_the_confined_profile_for_everything_else);
++	RUN(stays_confined_when_the_conf_is_absent);
++	return CHECK_DONE();
++}

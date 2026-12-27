@@ -455,17 +455,45 @@ def overlay_files(tree, selection):
         return []
     module = directory / "overlay" / "sepolicy"
     target = tree / EXTRA / selection.module / "sepolicy"
+    vendor = None
     for path in sorted(module.iterdir()):
         if path.is_dir():
+            if path.name == "vendor":
+                vendor = path
+                continue
             raise IntegrationError(
                 f"{path}: a sepolicy subdirectory is not installed: put the policy "
-                "files in overlay/sepolicy/"
+                "files in overlay/sepolicy/ (vendor/ is the one exception)"
             )
         ensure(
             target / path.relative_to(module),
             path.read_text(encoding="utf-8"),
         )
-    return [f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"]
+    lines = []
+    if any(path.is_file() for path in module.iterdir()):
+        lines = [
+            f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"
+        ]
+    if vendor:
+        # A module may also carry vendor policy, the shape the platform itself
+        # gives the USB gadget HAL (the one domain allowed to configure the
+        # gadget in configfs): files under overlay/sepolicy/vendor/, the
+        # directory exported with one BOARD_VENDOR_SEPOLICY_DIRS line.
+        for source in sorted(vendor.rglob("*")):
+            if source.is_file():
+                ensure(
+                    tree
+                    / EXTRA
+                    / selection.module
+                    / "sepolicy"
+                    / "vendor"
+                    / source.relative_to(vendor),
+                    source.read_text(encoding="utf-8"),
+                )
+        lines.append(
+            f"BOARD_VENDOR_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy/vendor"
+        )
+    return lines
 
 
 def ensure(path, text):
@@ -1007,13 +1035,27 @@ def generator(selection):
 
 
 def target_abi(tree, option):
-    """The ABI of the {abi} asset placeholder: the caller's option, else the one
-    TARGET_CPU_ABI of the device board files ("" when they do not say)."""
+    """The ABI of the {abi} asset placeholder: the caller's option, else the
+    TARGET_CPU_ABI the build itself exported (the one answer a whole checkout
+    supports), else the one such value of the device board files, else the ABI
+    the build derives from the one TARGET_ARCH of those files ("" when the
+    board files say neither)."""
     if option != "auto":
         return option
+    answer = os.environ.get("TARGET_CPU_ABI", "")
+    if answer:
+        return answer
     boards = sorted(Path(tree).glob("device/*/*/BoardConfig*.mk"))
     found = set(board_value(boards, "TARGET_CPU_ABI"))
-    return found.pop() if len(found) == 1 else ""
+    if len(found) == 1:
+        return found.pop()
+    derived = {"arm64": "arm64-v8a", "arm": "armeabi-v7a"}
+    arches = set(board_value(boards, "TARGET_ARCH"))
+    if len(arches) == 1:
+        abi = derived.get(arches.pop())
+        if abi:
+            return abi
+    return ""
 
 
 def asset_wired(module):
@@ -1239,14 +1281,17 @@ def install(tree, contract, selection, device=None):
             ensure(
                 tree / EXTRA / module["name"] / CONF_NAME, options_text(module, values)
             )
-        if generator(selection) == "apps":
+        if generator(selection) == "pc-image":
+            pc_image.install(tree, str(ROOT), selection.module)
+        elif generator(selection):
+            abi = target_abi(tree, values["abi"]) or apps_module.recorded_abi(
+                tree / EXTRA / module["name"]
+            )
             packages = apps_module.apply(
                 tree / EXTRA / module["name"],
                 selection.apps,
-                target_abi(tree, values["abi"]),
+                abi,
             )
-        if generator(selection) == "pc-image":
-            pc_image.install(tree, str(ROOT), selection.module)
     return packages, wired
 
 
@@ -1391,6 +1436,10 @@ def verify(tree, contract, selection, device=None, options=None):
             copy_dir = tree / EXTRA / selection.module / "sepolicy"
             for path in sorted(module_sep.iterdir()):
                 if path.is_dir():
+                    if path.name == "vendor":
+                        # The vendor policy of the module, exported by its own
+                        # BOARD line; the tree copy below carries it.
+                        continue
                     problems.append(
                         f"{path.name}: a sepolicy subdirectory of module "
                         f"{selection.module} is not installed"
@@ -1538,7 +1587,7 @@ def main(argv=None):
         sub.add_argument(
             "--apps",
             default="",
-            help="JSON array of the apps of the apps module (see its README)",
+            help="JSON object of the apps module: sources, apps and shizuku (see its README)",
         )
         sub.add_argument(
             "--device",

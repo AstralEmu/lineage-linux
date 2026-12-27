@@ -1,0 +1,39 @@
+diff --git a/src/org/lineageos/pcterminal/ui/ContainerPages.kt b/src/org/lineageos/pcterminal/ui/ContainerPages.kt
+index 52d1b8d..4b1d368 100644
+--- a/src/org/lineageos/pcterminal/ui/ContainerPages.kt
++++ b/src/org/lineageos/pcterminal/ui/ContainerPages.kt
+@@ -101,7 +101,7 @@ fun PickerPage(ui: TerminalUi, viewModel: TerminalViewModel) {
+             }
+         }
+         item {
+-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                 OutlinedButton(onClick = viewModel::showInstall) { Text(stringResource(R.string.action_install)) }
+                 OutlinedButton(onClick = { viewModel.show(org.lineageos.pcterminal.Page.MANAGE) }) { Text(stringResource(R.string.action_manage)) }
+                 OutlinedButton(onClick = viewModel::showDevices) { Text(stringResource(R.string.action_devices)) }
+diff --git a/src/org/lineageos/pcterminal/ui/TerminalApp.kt b/src/org/lineageos/pcterminal/ui/TerminalApp.kt
+index 9627bc2..7372bc2 100644
+--- a/src/org/lineageos/pcterminal/ui/TerminalApp.kt
++++ b/src/org/lineageos/pcterminal/ui/TerminalApp.kt
+@@ -5,9 +5,12 @@ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.WindowInsets
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.safeDrawing
++import androidx.compose.foundation.layout.windowInsetsPadding
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.automirrored.filled.ArrowBack
+ import androidx.compose.material.icons.filled.Add
+@@ -43,7 +46,7 @@ fun TerminalApp(viewModel: TerminalViewModel) {
+     val ui by viewModel.ui.collectAsStateWithLifecycle()
+     BackHandler(enabled = ui.page in BACK_PAGES, onBack = viewModel::onBack)
+     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainer) {
+-        Column(Modifier.fillMaxSize()) {
++        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+             TopBar(ui, viewModel)
+             Box(Modifier.fillMaxSize()) { PAGES.getValue(ui.page)(ui, viewModel) }
+         }

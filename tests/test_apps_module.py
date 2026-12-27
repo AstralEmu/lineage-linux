@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import runpy
 import shutil
 import subprocess
@@ -96,6 +97,25 @@ def decl(sources=None, entries=None, shizuku=False, **extra):
     }
     value.update(extra)
     return json.dumps(value)
+
+
+def test_data_excerpt() -> str:
+    """The exact upstream lines 510-515 the test-data hunk of the patch sits on."""
+    nl = chr(10)
+    return (
+        nl.join(
+            [
+                "/system/bin/bert_collector".ljust(66) + "bert_collector_exec",
+                "/system/bin/omapi".ljust(66) + "omapi_exec",
+                "/system/bin/casefolding_remover".ljust(66)
+                + "casefolding_remover_exec",
+                "",
+                "/vendor".ljust(66) + "vendor_file",
+                "/vendor/does_not_exist".ljust(66) + "vendor_file",
+            ]
+        )
+        + nl
+    )
 
 
 class Upstream:
@@ -311,6 +331,15 @@ class ApplyTest(Temp):
     def lock(self):
         return json.loads(self.read(apps.LOCK))
 
+    def test_the_lock_records_the_resolved_abi_and_the_rerun_reuses_it(self):
+        self.assertEqual(self.apply(decl()), ["Obtainium"])
+        lock = json.loads((self.dest / apps.LOCK).read_text(encoding="utf-8"))
+        self.assertEqual(lock.get("abi"), "arm64-v8a")
+        self.assertEqual(apps.recorded_abi(self.dest), "arm64-v8a")
+        # A rerun without a declaration keeps the store and the record.
+        self.assertEqual(self.apply(None), ["Obtainium"])
+        self.assertEqual(apps.recorded_abi(self.dest), "arm64-v8a")
+
     def test_the_store_is_always_obtainium(self):
         self.assertEqual(self.apply(decl()), ["Obtainium"])
         self.assertIn("android_app_import {", self.read("Android.bp"))
@@ -354,6 +383,40 @@ class ApplyTest(Temp):
         for module in ("Shizuku-LICENSE", "Shizuku-API-LICENSE", "Shizuku-NOTICE"):
             self.assertIn(module, fragment)
         self.assertEqual(apps.verify(self.dest), [])
+
+    def test_the_shizuku_apk_installs_on_the_server_partition(self):
+        # The ROM cfaedd4 proved the server loop: the script reads
+        # /system/priv-app/moe.shizuku.privileged.api/Shizuku.apk and the
+        # server's linker namespace reads the /system/lib64 libraries the
+        # module installs. The APK standing in /product ran in a classloader
+        # namespace that cannot use them (UnsatisfiedLinkError). So the
+        # privileged app installs on the system partition, beside its
+        # libraries, with its privapp permissions on the same partition.
+        self.apply(decl(shizuku=True))
+        blueprint = self.read("Android.bp")
+
+        def soong_block(marker: str) -> str:
+            start = blueprint.index(marker)
+            return blueprint[start : blueprint.index("\n}\n", start) + 3]
+
+        shizuku = soong_block('name: "moe.shizuku.privileged.api"')
+        self.assertIn("privileged: true", shizuku)
+        self.assertNotIn("product_specific", shizuku)
+        self.assertIn("product_specific", soong_block('name: "Obtainium"'))
+        self.assertNotIn(
+            "product_specific", soong_block('name: "privapp-permissions-shizuku"')
+        )
+        self.assertEqual(
+            apps.installed_paths(self.dest),
+            [
+                "product/app/Obtainium/Obtainium.apk",
+                "system/priv-app/moe.shizuku.privileged.api/Shizuku.apk",
+            ],
+        )
+        script = (ROOT / "modules/apps/overlay/shizuku/shizuku.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("/system/priv-app/moe.shizuku.privileged.api/Shizuku.apk", script)
 
     def test_toggling_shizuku_off_removes_its_files(self):
         self.apply(decl(shizuku=True))
@@ -538,7 +601,10 @@ class IntegrateTest(Temp):
         self.assertEqual(code, 1)
         self.assertIn("no app applied", text)
 
-    def test_the_board_exports_the_module_policy(self):
+    def test_the_board_carries_no_module_policy_export(self):
+        # The store's domain rides the platform-private neverallows patch (its
+        # exec labels of the cfaedd4 fix); the module exports no sepolicy dir
+        # any more, so the board block names no policy directory.
         tree = str(self.tree)
         declared = decl(sources=["https://e.test/a.json"], entries=[entry()])
         code, text = self.run_tool(
@@ -546,10 +612,7 @@ class IntegrateTest(Temp):
         )
         self.assertEqual(code, 0, text)
         board = (self.tree / integrate.BOARD).read_text(encoding="utf-8")
-        self.assertIn(
-            "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/extra/apps/sepolicy",
-            board,
-        )
+        self.assertNotIn("SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS", board)
         code, text = self.run_tool("verify", tree, "--module", "apps")
         self.assertEqual(code, 0, text)
 
@@ -627,6 +690,19 @@ class PatchTest(Temp):
         self.assertIn("type obtainium_prefs, domain, coredomain;", self.patch)
         self.assertIn("typeattribute obtainium_prefs mlstrustedsubject;", self.patch)
         self.assertNotIn("astraloid", self.patch)
+
+    def test_the_paths_of_a_diff_include_its_deletions(self):
+        patch = self.tmp / "paths.patch"
+        patch.write_text(
+            "diff --git a/private/domain.te b/private/domain.te\n"
+            'diff --git "a/quoted path.te" "b/quoted path.te"\n'
+            "diff --git a/private/gone.te b/dev/null\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            apps._patch_files(patch),
+            ["private/domain.te", "private/gone.te"],
+        )
 
     def test_the_patch_applies_to_the_upstream_blocks(self):
         domain = self.fixture(
@@ -731,6 +807,18 @@ class PatchTest(Temp):
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         (repo / "private/domain.te").write_text(domain, encoding="utf-8")
         (repo / "private/mlstrustedsubject.te").write_text(mls, encoding="utf-8")
+        # The private/file_contexts tail the patch's labels sit on.
+        (repo / "private/file_contexts").write_text(
+            "#############################\n"
+            "# For casefolding_remover\n"
+            "/system/bin/casefolding_remover"
+            " u:object_r:casefolding_remover_exec:s0\n",
+            encoding="utf-8",
+        )
+        (repo / "contexts").mkdir()
+        (repo / "contexts/file_contexts_test_data").write_text(
+            test_data_excerpt(), encoding="utf-8"
+        )
         git = ["git", "-C", str(repo)]
         subprocess.run(
             [
@@ -790,25 +878,25 @@ class StorePatchFlowTest(Temp):
         self.assertEqual(apps._patch_state(self.root, self.dest / apps.PATCH), "mixed")
         with self.assertRaises(apps.AppsError):
             apps._apply_sepolicy(self.root, self.dest)
-        with self.assertRaises(apps.AppsError):
-            apps.sepolicy_restore(self.root, self.dest)
-        # A pristine checkout applies cleanly; the restore then takes it off.
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                str(self.sep),
-                "checkout",
-                "-q",
-                "HEAD",
-                "--",
-                "private/domain.te",
-                "private/mlstrustedsubject.te",
-            ],
+        # The half state restores itself unattended: the files the patch names
+        # to their checked-out state (the way a by-file restore of another
+        # patch layer on the same files leaves the tree), the file the patch
+        # created removed, and nothing else touched.
+        (self.sep / "private/keep.txt").write_text("untouched\n", encoding="utf-8")
+        self.assertEqual(
+            apps.sepolicy_restore(self.root, self.dest), "restored by file"
+        )
+        self.assertEqual(apps._patch_state(self.root, self.dest / apps.PATCH), "off")
+        self.assertFalse((self.sep / "private/obtainium_prefs.te").exists())
+        self.assertTrue((self.sep / "private/keep.txt").exists())
+        status = subprocess.run(
+            ["git", "-C", str(self.sep), "status", "--porcelain", "-uno"],
             check=True,
             capture_output=True,
-        )
-        (self.sep / "private/obtainium_prefs.te").unlink()
+            text=True,
+        ).stdout
+        self.assertEqual(status.strip(), "", "the restore left tracked residue")
+        # The pristine checkout applies cleanly; the restore then takes it off.
         apps._apply_sepolicy(self.root, self.dest)
         self.assertEqual(
             apps.sepolicy_restore(self.root, self.dest),
@@ -820,6 +908,82 @@ class StorePatchFlowTest(Temp):
         )
         code = apps.main(["sepolicy-restore", "--tree", str(self.root)])
         self.assertEqual(code, 0)
+
+    def test_a_creation_with_foreign_content_restores_by_file(self):
+        # A patch whose only name is a creation, with the file standing at
+        # content no patch wrote: it cannot reverse or reapply, and it has
+        # nothing tracked to check out: the restore removes it and touches
+        # nothing else (the modified unrelated file survives).
+        dir2 = self.root / "vendor/extra/only"
+        dir2.mkdir(parents=True)
+        (dir2 / apps.PATCH).write_text(
+            "diff --git a/private/only.te b/private/only.te\n"
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            "+++ b/private/only.te\n"
+            "@@ -0,0 +1 @@\n"
+            "+type only_t;\n",
+            encoding="utf-8",
+        )
+        (self.sep / "private/only.te").write_text("type foreign_t;\n", encoding="utf-8")
+        (self.sep / "private/domain.te").write_text(
+            (self.sep / "private/domain.te").read_text(encoding="utf-8")
+            + "\n# unrelated\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(apps._patch_state(self.root, dir2 / apps.PATCH), "mixed")
+        self.assertEqual(apps.sepolicy_restore(self.root, dir2), "restored by file")
+        self.assertFalse((self.sep / "private/only.te").exists())
+        self.assertIn(
+            "# unrelated\n",
+            (self.sep / "private/domain.te").read_text(encoding="utf-8"),
+        )
+
+    def test_the_by_file_reset_is_verified(self):
+        # A hunk the by-file reset does not parse (a path with a space) keeps
+        # its content on the tree: the restore must refuse the half state the
+        # reset leaves, instead of claiming it restored.
+        odd = self.sep / "odd name.te"
+        odd.write_text("allow odd one;\n", encoding="utf-8")
+        twin = self.sep / "odd2.te"
+        twin.write_text("allow odd two;\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(self.sep), "add", "-A"], check=True, capture_output=True
+        )
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.sep),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-qm",
+                "odd",
+            ],
+            check=True,
+            capture_output=True,
+        )
+        odd.write_text("allow odd one x;\n", encoding="utf-8")
+        twin.write_text("allow odd two x;\n", encoding="utf-8")
+        (self.dest / apps.PATCH).write_text(
+            subprocess.run(
+                ["git", "-C", str(self.sep), "diff", "--", "odd name.te", "odd2.te"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout,
+            encoding="utf-8",
+        )
+        apps._apply_sepolicy(self.root, self.dest)
+        twin.write_text("allow odd two;\n", encoding="utf-8")
+        self.assertEqual(apps._patch_state(self.root, self.dest / apps.PATCH), "mixed")
+        with self.assertRaises(apps.AppsError) as caught:
+            apps.sepolicy_restore(self.root, self.dest)
+        self.assertIn("the by-file reset cannot clear", str(caught.exception))
+        self.assertEqual(odd.read_text(encoding="utf-8"), "allow odd one x;\n")
 
     def test_without_the_patch_or_without_the_checkout(self):
         (self.dest / apps.PATCH).unlink()
@@ -1227,7 +1391,7 @@ class LastBranchTest(Temp):
             apps.read_lock(self.dest)
         self.assertIn("not this module's lock", str(caught.exception))
 
-    def test_the_main_reports_the_error(self):
+    def test_the_main_restores_the_half_state(self):
         template = StorePatchTest(methodName="setUp")
         template.setUp()
         self.addCleanup(template.doCleanups)
@@ -1245,8 +1409,8 @@ class LastBranchTest(Temp):
             check=True,
             capture_output=True,
         )
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
             code = apps.main(
                 [
                     "sepolicy-restore",
@@ -1256,8 +1420,12 @@ class LastBranchTest(Temp):
                     str(template.dest),
                 ]
             )
-        self.assertEqual(code, 2)
-        self.assertIn("error:", err.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().strip(), "restored by file")
+        self.assertFalse(
+            (template.sep / "private/obtainium_prefs.te").exists(),
+            "the file only the patch introduces stays behind",
+        )
 
     def test_the_tool_entry_point(self):
         with (
@@ -1412,6 +1580,18 @@ class StorePatchTest(Temp):
         sep = root / "system/sepolicy"
         (sep / "private").mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(sep)], check=True, capture_output=True)
+        # the private/file_contexts tail the patch's labels sit on
+        (sep / "private/file_contexts").write_text(
+            "#############################\n"
+            "# For casefolding_remover\n"
+            "/system/bin/casefolding_remover"
+            " u:object_r:casefolding_remover_exec:s0\n",
+            encoding="utf-8",
+        )
+        (sep / "contexts").mkdir(parents=True)
+        (sep / "contexts/file_contexts_test_data").write_text(
+            test_data_excerpt(), encoding="utf-8"
+        )
         (sep / "private/domain.te").write_text(
             self.fixture(
                 [
@@ -1522,7 +1702,9 @@ class StorePatchTest(Temp):
             encoding="utf-8",
         )
         git = ["git", "-C", str(sep)]
-        subprocess.run([*git, "add", "private"], check=True, capture_output=True)
+        subprocess.run(
+            [*git, "add", "private", "contexts"], check=True, capture_output=True
+        )
         subprocess.run(
             [
                 *git,
@@ -1552,3 +1734,128 @@ class StorePatchTest(Temp):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeCompileTest(Temp):
+    """Every C source the module adds compiles with the flags its Blueprint
+    names: -Wall -Wextra -Werror, plus a forced <limits.h> include for the
+    parser, since a toolchain that exposes the POSIX limits defines the
+    macros the file declares (ROM run 51897033810 died on exactly that)."""
+
+    def compile_c(self, sources, cflags=(), include=(), forced=()):
+        # clang: the compiler the soong compile uses; CC overrides it. A
+        # missing compiler fails the test, it is never skipped.
+        cc = os.environ.get("CC", "clang")
+        self.assertTrue(
+            shutil.which(cc),
+            "no " + cc + " found: set CC to the host compiler",
+        )
+        command = [
+            cc,
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            *(cflags or ()),
+            *(f"-I{item}" for item in include),
+            *(f"-include{item}" for item in forced),
+            "-fsyntax-only",
+            *sources,
+        ]
+        return subprocess.run(
+            command,
+            cwd=str(ROOT / "modules/apps/overlay"),
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_every_module_init_service_has_its_exec_label(self):
+        # The ROM on cfaedd4 (156ea02): init could not execv
+        # /system_ext/bin/obtainium-store (avc denied the transition init ->
+        # obtainium_applist, the binary labelled system_file, no
+        # file_contexts entry) and could not setexeccon u:r:obtainium_prefs:s0
+        # (the transition init -> obtainium_prefs unpermitted). Every init
+        # seclabel domain of the module therefore carries its exec type in
+        # the patch its module applies, and the patch labels each module
+        # binary and its test-data entry.
+        patch = (ROOT / "modules/apps/overlay/sepolicy-neverallows.patch").read_text(
+            encoding="utf-8"
+        )
+        for domain, binary, exec_type, service in (
+            (
+                "obtainium_applist",
+                "/system_ext/bin/obtainium-store",
+                "obtainium_applist_exec",
+                (ROOT / "modules/apps/overlay/obtainium/store.rc"),
+            ),
+            (
+                "obtainium_prefs",
+                "/system_ext/bin/obtainium-prefs",
+                "obtainium_prefs_exec",
+                (ROOT / "modules/apps/overlay/obtainium/prefs/obtainium-prefs.rc"),
+            ),
+        ):
+            self.assertIn(
+                "seclabel u:r:" + domain + ":s0", service.read_text(encoding="utf-8")
+            )
+            self.assertIn(
+                f"type {exec_type}, exec_type, file_type, system_file_type;", patch
+            )
+            self.assertIn(f"init_daemon_domain({domain})", patch)
+            self.assertIn(binary + " u:object_r:" + exec_type + ":s0", patch)
+            # plat_file_contexts_data_test checkfc -t's every file_contexts
+            # entry against its line in contexts/file_contexts_test_data
+            # (ROM run 49040989135): the patch must add that line too.
+            self.assertIn(binary.ljust(66) + exec_type, patch)
+
+    def test_the_parser_compiles_with_the_posix_limits_present(self):
+        done = self.compile_c(["obtainium/parse.c"], forced=("limits.h",))
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
+        self.assertNotIn("macro redefined", done.stderr)
+
+    def test_the_parser_compiles_without_any_forced_header(self):
+        done = self.compile_c(["obtainium/parse.c"])
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
+
+    def test_the_prefs_helper_compiles_against_the_stub(self):
+        done = self.compile_c(
+            ["obtainium/prefs/obtainium-prefs.c"],
+            cflags=("-DOBTAINIUM_ANDROID=1",),
+            include=(
+                "obtainium/prefs",
+                str(ROOT / "modules/apps/tests/stub"),
+            ),
+        )
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")
+
+    def test_the_recorded_abi_of_a_fresh_destination_is_empty(self):
+        self.assertEqual(apps.recorded_abi(self.dest), "")
+
+    def test_the_recorded_abi_answers_empty_on_a_foreign_lock(self):
+        # An unreadable JSON: no record, and the apply itself fails loud.
+        self.dest.mkdir()
+        (self.dest / apps.LOCK).write_text("{ not json", encoding="utf-8")
+        self.assertEqual(apps.recorded_abi(self.dest), "")
+
+    def test_the_recorded_abi_answers_empty_for_a_non_string(self):
+        # A number where the abi belongs: not a record (and the apply reading
+        # the lock refuses it loud, its own refusal test).
+        self.dest.mkdir()
+        (self.dest / apps.LOCK).write_text(
+            json.dumps(
+                {"abi": 3, "sources": [], "apps": [], "shizuku": False, "records": []}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(apps.recorded_abi(self.dest), "")
+        with self.assertRaises(apps.AppsError):
+            apps.apply(self.dest, "", "arm64-v8a")
+
+    def test_the_merge_helper_compiles_standalone(self):
+        done = self.compile_c(
+            ["obtainium/prefs/prefs-merge.c", "obtainium/prefs/obtainium-prefs.c"],
+            cflags=("-DOBTAINIUM_ANDROID=1",),
+            include=("obtainium/prefs", str(ROOT / "modules/apps/tests/stub")),
+        )
+        self.assertEqual(done.returncode, 0, f"{done.stderr}{done.stdout}")

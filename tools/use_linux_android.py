@@ -123,7 +123,8 @@ def selection(stack, module, sources):
 
 def plan_modules(stack, module, sources, modules_text=None):
     """The integration plan: one entry per module, each
-    (module name, patches directory or None, source names, module named).
+    (module name, patches directory or None, module named, and whether the
+    module takes the apps declaration).
 
     A --modules run holds one entry per module, and empty picks every
     declared module; a --module run (the default) holds one entry, named
@@ -133,7 +134,11 @@ def plan_modules(stack, module, sources, modules_text=None):
     """
     if modules_text is None:
         names, patches, named = selection(stack, module, sources)
-        return [(module, patches, names, named)]
+        takes_apps = False
+        if named:
+            declared = modules.load(Path(stack) / "contract/interfaces.json")
+            takes_apps = bool(declared[module].get("generator"))
+        return [(module, patches, names, named, takes_apps)]
     if sources and sources.strip():
         raise StackError("--sources restricts one module: drop it for --modules")
     contract_file = Path(stack) / "contract/interfaces.json"
@@ -155,6 +160,7 @@ def plan_modules(stack, module, sources, modules_text=None):
             declared[name].get("patches"),
             list(declared[name]["sources"]),
             True,
+            bool(declared[name].get("generator")),
         )
         for name in (names or sorted(declared))
     ]
@@ -291,7 +297,7 @@ def run(
     if not (tree / ".repo").is_dir():
         raise StackError(f"{tree}: not a synced LineageOS tree (no .repo)")
     plan = plan_modules(stack, module, sources or "", modules_text)
-    all_names = [name for _, _, names, _ in plan for name in names]
+    all_names = [name for _, _, names, _, _ in plan for name in names]
     paths = contract_paths(stack, all_names)
     py = python or sys.executable
     bootanimation = asset_path(bootanimation) if bootanimation else ""
@@ -303,11 +309,11 @@ def run(
             "the caller's assets apply to one module: pass one module name"
         )
     runner = Runner(engine, image, tree, stack, assets)
-    picked = ", ".join(name for name, _, _, _ in plan)
+    picked = ", ".join(name for name, _, _, _, _ in plan)
     present = all(
         (tree / path).exists() and (tree / path / ".git").exists() for path in paths
     )
-    for name, patches, names, named in plan:
+    for name, patches, names, named, _ in plan:
         patch_dirs = [patches] if patches is not None else [stack / "patches"]
         with_patches = [
             source
@@ -378,7 +384,7 @@ def run(
         for key, value in (options or {}).items()
         for argument in ("--option", f"{key}={value}")
     ]
-    for name, _, sources_of, named in plan:
+    for name, _, sources_of, named, takes_apps in plan:
         choose = ["--module", name] if named else []
         if not named:
             for source in sources_of:
@@ -392,11 +398,11 @@ def run(
                 *choose,
                 *option_args,
                 *asset_args,
-                *(["--apps", apps] if apps else []),
+                *(["--apps", apps] if apps and takes_apps else []),
             ]
         )
     if verify:
-        for name, _, sources_of, named in plan:
+        for name, _, sources_of, named, _ in plan:
             choose = ["--module", name] if named else []
             if not named:
                 for source in sources_of:
