@@ -33,7 +33,7 @@ url="https://www.mesa3d.org"
 arch="aarch64"
 license="MIT"
 depends="vulkan-loader"
-makedepends="meson ninja bison flex py3-mako py3-yaml py3-packaging libdrm-dev glslang"
+makedepends="meson ninja bison flex py3-mako py3-yaml py3-packaging libdrm-dev zlib-dev glslang"
 options="!check"
 source="freedreno_icd.kgsl.json
 	mesa-$pkgver.tar.xz::$_mesa_url"
@@ -49,7 +49,7 @@ build() {
 		-Dgallium-drivers= -Dplatforms= -Dbuild-tests=false \
 		-Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
 		-Dopengl=false -Dllvm=disabled -Dgallium-rusticl=false \
-		-Dvideo-codecs= -Dzlib=disabled -Dzstd=disabled \
+		-Dvideo-codecs= -Dzstd=disabled \
 		-Dvalgrind=disabled -Dshader-cache=disabled -Dtools=
 	meson compile -C build
 }

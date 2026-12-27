@@ -22,7 +22,7 @@ keys=$4
 
 # The tools the turnip-kgsl recipe (L55) builds with: abuild runs with -d, which
 # installs no makedepends, and the other recipes carry none.
-apk add --no-cache --quiet alpine-sdk sudo python3 meson ninja bison flex py3-mako py3-yaml py3-packaging libdrm-dev glslang
+apk add --no-cache --quiet alpine-sdk sudo python3 meson ninja bison flex py3-mako py3-yaml py3-packaging libdrm-dev zlib-dev glslang
 
 for key in linux-android.rsa linux-android.rsa.pub; do
 	if [ ! -s "$keys/$key" ]; then
