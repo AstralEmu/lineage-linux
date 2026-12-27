@@ -4,7 +4,7 @@
 # (hal_usb_gadget_server, the one domain coredomain.te does not refuse configfs
 # to): a dedicated domain with targeted rules only, nothing permissive, and no
 # neverallow of the platform is touched (L18 owns the enforcing work). The
-# socket and the device types are the module's public vendor API (public/), so
+# socket and the device types are the module's public vendor API (pc_hid_types.te), so
 # PcTerminal's daemon policy can grant its containers the same access when the
 # enforcing route is the owner's call.
 type pc_hid, domain;
