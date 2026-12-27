@@ -201,7 +201,11 @@ def place(image: Path, raw: Path) -> Path:
     xz, zstd = shutil.which("xz"), shutil.which("zstd")
     if not xz or not zstd:
         raise PcImageError("xz and zstd are needed to recompress the published archive")
-    archive = image / serial.relative_to(raw) / ARCHIVE
+    # A serial carries ':' and PRODUCT_COPY_FILES splits on it: the placed folder
+    # takes '-', and the index path (what pc-containerd follows) says so.
+    published_dir = serial.relative_to(raw).as_posix()
+    placed_dir = published_dir.replace(":", "-")
+    archive = image / placed_dir / ARCHIVE
     archive.parent.mkdir(parents=True, exist_ok=True)
     # Streamed, so a 300 MiB image never sits in a buffer: xz decodes, zstd re-encodes in flight.
     failed = ""
@@ -224,7 +228,12 @@ def place(image: Path, raw: Path) -> Path:
         archive.unlink(missing_ok=True)
         raise PcImageError(f"{published}: the recompression failed: {failed}")
     (image / INDEX).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(index, image / INDEX)
+    (image / INDEX).write_text(
+        index.read_text(encoding="utf-8").replace(
+            f";/{published_dir}/", f";/{placed_dir}/"
+        ),
+        encoding="utf-8",
+    )
     if (serial / MANIFEST).is_file():
         shutil.copyfile(serial / MANIFEST, image / MANIFEST)
     elif not (image / MANIFEST).is_file():
