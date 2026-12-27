@@ -36,6 +36,11 @@ unchanged.
   three grants the flow series had added on the pin (the pty fd and the
   daemon fds the system app receives, and the read of the rendered
   container-profile options.conf).
+  `0003-pc-containerd-start-denials.patch` carries the grants the enforcing
+  boot of the runtime asked for with the alpine container (ROM 241e684): the
+  chown walk's fsetid, the lchown setattr of the trees' symlinks, the
+  container-root mounton (rootfs), the read of the Android packages list and
+  the boot stat of the trees' device nodes.
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).
