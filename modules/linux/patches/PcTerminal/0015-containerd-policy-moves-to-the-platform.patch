@@ -9,7 +9,7 @@
 diff --git a/containerd/sepolicy/private/pc_containerd.te b/containerd/sepolicy/private/pc_containerd.te
 --- a/containerd/sepolicy/private/pc_containerd.te
 +++ b/containerd/sepolicy/private/pc_containerd.te
-@@ -1,56 +1,7 @@
+@@ -1,76 +1,9 @@
 -# pc-containerd: makes namespaces, mounts and pivots into container root file systems, enters them with
 -# setns, moves processes between cgroups. The domain is permissive (the whole device is permissive for
 -# now), so it needs no allow rules yet.
@@ -23,6 +23,18 @@ diff --git a/containerd/sepolicy/private/pc_containerd.te b/containerd/sepolicy/
 -
 -# The system app (PcTerminal, the compositor) of any user talks to the socket.
 -unix_socket_connect(system_app, pc_containerd, pc_containerd)
+-
+-# The exec reply hands the pty master fd (devpts) to the system app by SCM_RIGHTS: the
+-# kernel truncates the control message without the fd use grant, and PcTerminal then
+-# reports the container service as not running (truncated when receiving file descriptors).
+-allow system_app devpts:fd use;
+-
+-# Fds the daemon itself creates (its sockets, its pipes, any fd made in its own domain)
+-# carry the pc_containerd type: the kernel truncates the SCM_RIGHTS control message
+-# without the grant, exactly as it does for the pty fd (0008). The platform carries
+-# the same grant for every daemon-to-receiver fd handover
+-# (allow adbd surfaceflinger (fd (use))).
+-allow system_app pc_containerd:fd use;
 -
 -# The compositor's sound pipes (PcWayland's AudioHub, AudioOut, MicIn; Fifos.open): it lists
 -# /data/misc/pc-wayland/<user>/audio and watches it and its parent with inotify for pipes coming and going, then
@@ -66,10 +78,21 @@ diff --git a/containerd/sepolicy/private/pc_containerd.te b/containerd/sepolicy/
 -#   domain.te forbids to every domain but init, kernel and recovery (neverallow ... block_device:blk_file
 -#   { open read write }): the watcher needs a domain of its own that is not a coredomain, or a relabel of the
 -#   disks it reads.
+-
+-# The conf of the container profile (modules/container-profile): the ROM
+-# build puts the rendered options.conf at
+-# /system_ext/etc/container-profile/options.conf, a plain file of
+-# /system_ext that the platform labels system_file, and the daemon reads
+-# the container_profile key at every start and exec. The one rule the
+-# profile needs, on its dedicated domain.
+-allow pc_containerd system_file:file { getattr open read };
 +# pc-containerd: the domain policy lives on the platform now (L18): the
 +# platform neverallows that the enforcing runtime must fit can only name
 +# platform-private types, so the types and the rules of the domain moved to
 +# modules/linux/platform-patches/0001-pc-containerd-enforcing-policy.patch
-+# (applied to system/sepolicy at integration, tools/platform_patches.py).
-+# This directory stays for the file_contexts of the daemon, which merge flat
-+# into the built file contexts as before.
++# (applied to system/sepolicy at integration, tools/platform_patches.py). The
++# grants the flow series added on this copy ride the platform file too
++# (0002-pc-containerd-flow-grants.patch). This directory stays for the
++# file_contexts of the daemon, which merge flat into the built file contexts
++# as before.
+

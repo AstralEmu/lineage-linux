@@ -12,8 +12,8 @@ unchanged.
   `.repo/local_manifests/linux.xml`. The tree keeps its own LineageOS Launcher3:
   the module no longer replaces it (L49).
 - `patches/PcWayland`, `patches/PcTerminal`, `patches/zstd`: the patch sets
-  applied to those projects at their pins. The PcTerminal set includes
-  `0007-containerd-policy-moves-to-the-platform.patch`, which empties the
+  applied to those projects at their pins. The PcTerminal set ends with
+  `0015-containerd-policy-moves-to-the-platform.patch`, which empties the
   system_ext declaration of the pc_containerd domain (the platform policy
   owns it now).
 - `patches/frameworks`: every Linux app PcWayland publishes is a launcher entry
@@ -32,6 +32,10 @@ unchanged.
   domain of pc-containerd in platform private policy and carries the six
   targeted neverallow lines of the enforcing policy (L18); raw block device
   access stays refused and every allow rule names its evidence in a comment.
+  `0002-pc-containerd-flow-grants.patch` carries on that platform copy the
+  three grants the flow series had added on the pin (the pty fd and the
+  daemon fds the system app receives, and the read of the rendered
+  container-profile options.conf).
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).

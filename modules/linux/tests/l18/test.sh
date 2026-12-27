@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # L18: the enforcing policy of pc-containerd. The platform patch
-# (platform-patches/0001) applies to the pinned platform policy and the patched
-# policy compiles with its neverallows on; the pin patch 0007 empties the
+# (platform-patches/0001 enforcing policy, 0002 flow grants) apply to the
+# pinned platform policy and the patched policy compiles with its neverallows
+# on; the pin patch 0015 empties the
 # system_ext declaration that the platform can no longer carry. The same
 # compile keeps refusing every shape the stack does not use, and the six
 # neverallow exemptions stay named on the one domain alone. The pins come from

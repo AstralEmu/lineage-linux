@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of system/sepolicy, applied by tools/platform_patches.py
+# at integration and undone before every repo sync.
+#
+# The pc_containerd domain is declared by 0001; this patch carries on that
+# platform copy the three grants the flow series had added on the pin's own
+# policy, whose declaration 0015-containerd-policy-moves-to-the-platform.patch
+# empties: the pty master fd the exec reply hands to the system app (the pty
+# patch), the fds the daemon itself creates that the system app receives by
+# SCM_RIGHTS (the daemon-fd patch), and the read of the rendered
+# container-profile options.conf in /system_ext/etc (the profile patch). The
+# six neverallow exemptions stay the ones of 0001; these are allow rules on
+# the one domain alone.
+
+diff --git a/private/pc_containerd.te b/private/pc_containerd.te
+--- a/private/pc_containerd.te
++++ b/private/pc_containerd.te
+@@ -28,6 +28,18 @@ unix_socket_connect(system_app, pc_containerd, pc_containerd)
+ allow system_app pc_wayland_data_file:dir { search getattr open read watch write add_name remove_name };
+ allow system_app pc_wayland_data_file:fifo_file { create getattr setattr open read write ioctl unlink };
+ 
++# The exec reply hands the pty master fd (devpts) to the system app by SCM_RIGHTS: the
++# kernel truncates the control message without the fd use grant, and PcTerminal then
++# reports the container service as not running (truncated when receiving file descriptors).
++allow system_app devpts:fd use;
++
++# Fds the daemon itself creates (its sockets, its pipes, any fd made in its own domain)
++# carry the pc_containerd type: the kernel truncates the SCM_RIGHTS control message
++# without the grant, exactly as it does for the pty fd (0008). The platform carries
++# the same grant for every daemon-to-receiver fd handover
++# (allow adbd surfaceflinger (fd (use))).
++allow system_app pc_containerd:fd use;
++
+ # The daemon's listening socket (server.c) and its own stream sockets.
+ allow pc_containerd pc_containerd_socket:sock_file { append getattr read write };
+ allow pc_containerd self:unix_stream_socket create_stream_socket_perms;
+@@ -111,3 +123,11 @@ allow pc_containerd tmpfs:dir { write remove_name };
+ allow pc_containerd tmpfs:file { append getattr ioctl unlink };
+ allow pc_containerd tmpfs:sock_file { unlink };
+ allow pc_containerd tmpfs:lnk_file { read };
++
++# The conf of the container profile (modules/container-profile): the ROM
++# build puts the rendered options.conf at
++# /system_ext/etc/container-profile/options.conf, a plain file of
++# /system_ext that the platform labels system_file, and the daemon reads
++# the container_profile key at every start and exec. The one rule the
++# profile needs, on its dedicated domain.
++allow pc_containerd system_file:file { getattr open read };
+
