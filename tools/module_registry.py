@@ -207,9 +207,12 @@ def validate(contract, root, where):
         if options is not None:
             modules[name]["options"] = options
         if "generator" in entry:
-            if entry["generator"] != "apps" or "abi" not in (options or {}):
+            allowed = entry["generator"] == "pc-image" or (
+                entry["generator"] == "apps" and "abi" in (options or {})
+            )
+            if not allowed:
                 raise ModuleError(
-                    f"{here}: the only generator is apps, with an abi option"
+                    f"{here}: the only generators are apps with an abi option and pc-image"
                 )
             modules[name]["generator"] = entry["generator"]
     return modules

@@ -201,6 +201,16 @@
       ]
     },
     {
+      "name": "pc-image",
+      "description": "The container shipped in the ROM: the pmOS/Alpine + systemd rootfs image resolved at build time and embedded at /system_ext/pc-image for pc-containerd to provision at first boot",
+      "sources": [],
+      "generator": "pc-image",
+      "files": [
+        "modules/pc-image/README.md",
+        "modules/pc-image/overlay/product.mk"
+      ]
+    },
+    {
       "name": "container-profile",
       "description": "The container profile choice: confined by default, privileged (real root, the daemon's user namespace and capabilities kept) as a build option the caller picks, carried by the conf pc-containerd reads",
       "sources": [],

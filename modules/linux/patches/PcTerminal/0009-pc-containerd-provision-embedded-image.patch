@@ -1,0 +1,911 @@
+diff --git a/containerd/src/main.c b/containerd/src/main.c
+index 811c893..d74c0f2 100644
+--- a/containerd/src/main.c
++++ b/containerd/src/main.c
+@@ -19,6 +19,7 @@
+ 
+ #include "ids.h"
+ #include "media.h"
++#include "provision.h"
+ #include "server.h"
+ 
+ #define LINE_MAX_BYTES 65536
+@@ -250,7 +251,20 @@ int main(int argc, char **argv)
+ 		return 1;
+ 	}
+ 	signal(SIGPIPE, SIG_IGN);
+-	server_init(&s, env, is_rootless ? linux_rootless_sys_ops() : linux_sys_ops());
++	const struct sys_ops *ops = is_rootless ? linux_rootless_sys_ops() : linux_sys_ops();
++	server_init(&s, env, ops);
++	/* The image the ROM ships (L37) is extracted in its own child while the socket is already
++	 * served: a boot neither waits for it nor fails over it. A host trial without --provision
++	 * provisions nothing. */
++	signal(SIGCHLD, SIG_IGN);
++	const char *provision_dir = find_option(argc, argv, "--provision");
++	if (!provision_dir && !root && !is_rootless)
++		provision_dir = PROVISION_DIR_DEFAULT;
++	if (provision_dir && fork() == 0) {
++		struct store provision_store = { .data_root = env->data_root };
++		int made = 0;
++		_exit(provision_boot(ops, provision_dir, &provision_store, 0, &made));
++	}
+ 	if ((env->external_root || env->sys) && !is_rootless && fork() == 0)
+ 		watch_media(&s);
+ 	return serve(listener, &s);
+diff --git a/containerd/src/provision.c b/containerd/src/provision.c
+new file mode 100644
+index 0000000..651ae40
+--- /dev/null
++++ b/containerd/src/provision.c
+@@ -0,0 +1,325 @@
++#define _GNU_SOURCE
++#include "provision.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/utsname.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "backup.h"
++#include "ids.h"
++#include "session.h"
++#include "sha256.h"
++#include "tar.h"
++#include "util.h"
++
++#define INDEX_MAX 16384
++#define DISTRO_MAX 64
++#define RELEASE_MAX 64
++#define ARCH_MAX 16
++#define VARIANT_MAX 16
++#define SERIAL_MAX 32
++/* The archive of an embedded image and its checksum file: one rootfs archive next to one SHA256SUMS
++ * line of its name (the supply that lands the image in the ROM recomputes the sums after recompress). */
++#define IMAGE_TAG "rootfs.tar.zst"
++#define SUMS_NAME "SHA256SUMS"
++#define SUM_FILE_MAX 4096
++#define PATH_DEPTH_MAX 64
++
++static void say(const char *fmt, ...)
++{
++	va_list ap;
++	va_start(ap, fmt);
++	fprintf(stderr, "pc-containerd: provision: ");
++	vfprintf(stderr, fmt, ap);
++	fputc('\n', stderr);
++	va_end(ap);
++}
++
++int provision_image_arch(char *out, size_t cap)
++{
++	struct utsname un;
++	if (uname(&un))
++		return -1;
++	const char *arch = !strcmp(un.machine, "aarch64") ? "arm64" : !strcmp(un.machine, "x86_64") ? "amd64" : NULL;
++	if (!arch)
++		return -1;
++	snprintf(out, cap, "%s", arch);
++	return 0;
++}
++
++struct image {
++	char distro[DISTRO_MAX];
++	char release[RELEASE_MAX];
++	char serial[SERIAL_MAX];
++	char path[PATH_MAX];
++};
++
++/* One line of index-system: distro;release;arch;variant;serial;path (ImageIndex.kt's fields). The
++ * path is relative to the image server root, starts and ends with '/', keeps one name per level and
++ * never leaves the root. */
++static char *parse_index_line(char *line, char distro[DISTRO_MAX], char release[RELEASE_MAX], char arch[ARCH_MAX],
++			      char variant[VARIANT_MAX], char serial[SERIAL_MAX], char path[PATH_MAX])
++{
++	char *field[5] = { 0 }, *rest = line;
++	for (int i = 0; i < 5; i++) {
++		field[i] = rest;
++		char *next = strchr(rest, ';');
++		if (!next)
++			return NULL;
++		*next = 0;
++		rest = next + 1;
++	}
++	if (!*field[0] || !*field[1] || !*field[2] || !*field[3] || !*field[4] ||
++	    strlen(field[0]) >= DISTRO_MAX || strlen(field[1]) >= RELEASE_MAX ||
++	    strlen(field[2]) >= ARCH_MAX || strlen(field[3]) >= VARIANT_MAX || strlen(field[4]) >= SERIAL_MAX)
++		return NULL;
++	snprintf(path, PATH_MAX, "%s", rest);
++	size_t len = strlen(path);
++	if (!len || path[0] != '/' || path[len - 1] != '/')
++		return NULL;
++	path[--len] = 0;
++	int depth = 1;
++	for (const char *p = path + 1; *p; p++)
++		if (*p == '/') {
++			if (p[1] == '/')
++				return NULL; /* an empty name: not a server path */
++			depth++;
++		}
++	if (depth > PATH_DEPTH_MAX)
++		return NULL;
++	if (strstr(path, "/../") || (len >= 3 && !strcmp(path + len - 3, "/..")))
++		return NULL; /* the path stays inside the image root */
++	snprintf(distro, DISTRO_MAX, "%s", field[0]);
++	snprintf(release, RELEASE_MAX, "%s", field[1]);
++	snprintf(arch, ARCH_MAX, "%s", field[2]);
++	snprintf(variant, VARIANT_MAX, "%s", field[3]);
++	snprintf(serial, SERIAL_MAX, "%s", field[4]);
++	return distro;
++}
++
++static int is_hex64(const char *s)
++{
++	for (int i = 0; i < 64; i++) {
++		char c = s[i];
++		int is_digit = c >= '0' && c <= '9', is_lower = c >= 'a' && c <= 'f', is_upper = c >= 'A' && c <= 'F';
++		if (!is_digit && !is_lower && !is_upper)
++			return 0;
++	}
++	return 1;
++}
++
++/* sha256sum's line of IMAGE_TAG: hash (64 hex digits), whitespace, then the name. A second line of
++ * the archive, a hash of another length or no line is refused; other names are other files' sums. */
++static int read_image_sum(const char *sums_path, char hex[65])
++{
++	char text[SUM_FILE_MAX];
++	if (read_text_file(sums_path, text, sizeof text))
++		return -1;
++	*hex = 0;
++	for (char *cursor = text; *cursor;) {
++		/* The same walk: end on the newline, the last line end on its NUL. */
++		char *end = strchr(cursor, '\n');
++		int had_newline = end != NULL;
++		if (!end)
++			end = cursor + strlen(cursor);
++		*end = 0;
++		size_t n = 0;
++		while (cursor[n] == ' ' || cursor[n] == '\t')
++			n++;
++		if (is_hex64(cursor + n)) {
++			char *hash = cursor + n;
++			n += 64;
++			if (cursor[n] == '*')
++				n++;
++			else
++				while (cursor[n] == ' ' || cursor[n] == '\t')
++					n++;
++			if (!strcmp(cursor + n, IMAGE_TAG)) {
++				if (*hex)
++					return -1; /* the archive is checksummed twice */
++				memcpy(hex, hash, 64);
++				hex[64] = 0;
++			}
++		}
++		cursor = had_newline ? end + 1 : end;
++	}
++	return *hex ? 0 : -1;
++}
++
++/* The newest distro line of this machine's arch and the default variant: the one image the ROM
++ * ships. Two matching lines of one recency are not one image and skip the provisioning. */
++static char *pick_image(char *text, const char *arch, struct image *out)
++{
++	char *cursor = text, found = 0;
++	while (*cursor) {
++		/* The line ends at its newline; the last one only ends at the buffer's NUL. */
++		char *end = strchr(cursor, '\n');
++		int had_newline = end != NULL;
++		if (!end)
++			end = cursor + strlen(cursor);
++		*end = 0;
++		char *body = cursor;
++		while (*body == ' ' || *body == '\t')
++			body++;
++		char distro[DISTRO_MAX], release[RELEASE_MAX], arch_line[ARCH_MAX], variant[VARIANT_MAX], serial[SERIAL_MAX], path[PATH_MAX];
++		if (*body && *body != '#' && parse_index_line(body, distro, release, arch_line, variant, serial, path) &&
++		    !strcmp(variant, "default") && !strcmp(arch_line, arch)) {
++			if (found && !strcmp(serial, out->serial))
++				return NULL;
++			if (!found || strcmp(serial, out->serial) > 0) {
++				*out = (struct image){ 0 };
++				snprintf(out->distro, sizeof out->distro, "%s", distro);
++				snprintf(out->release, sizeof out->release, "%s", release);
++				snprintf(out->serial, sizeof out->serial, "%s", serial);
++				snprintf(out->path, sizeof out->path, "%s", path);
++				found = 1;
++			}
++		}
++		cursor = had_newline ? end + 1 : end;
++	}
++	return found ? out->distro : NULL;
++}
++
++/* The archive decoded into a new container: the create flow of server.c, without a client. */
++static const char *extract_image(const struct sys_ops *ops, unsigned id_base, const char *archive_path, const char *rootfs_path)
++{
++	int zfd = open(archive_path, O_RDONLY | O_CLOEXEC);
++	if (zfd < 0)
++		return "io";
++	int decoder = 0;
++	int tar = open_zstd_reader(zfd, &decoder);
++	if (tar < 0) {
++		close(zfd);
++		return "io";
++	}
++	int root = open(rootfs_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++	const char *error = root < 0 ? "io" : NULL;
++	if (!error) {
++		struct tar_target t = { .root_fd = root, .id_base = id_base, .chown_at = ops->chown_at,
++					.on_progress = NULL, .is_cancelled = NULL };
++		error = extract_tar(tar, &t, NULL);
++		error = error ? error : ops->chown_at(NULL, root, "", id_base, id_base) ? "io" : NULL;
++		close(root);
++	}
++	close(tar);
++	close(zfd);
++	int is_decoded = !wait_zstd_reader(decoder);
++	return error ? error : is_decoded ? NULL : "bad_archive";
++}
++
++/* dir/name joined into out; -1 when the result does not fit the buffer. */
++static int join_image_path(char *out, size_t cap, const char *dir, const char *name)
++{
++	size_t dir_len = strlen(dir), name_len = strlen(name);
++	if (dir_len + 1 + name_len + 1 > cap)
++		return -1;
++	memcpy(out, dir, dir_len);
++	out[dir_len] = '/';
++	memcpy(out + dir_len + 1, name, name_len + 1);
++	return 0;
++}
++
++int provision_boot(const struct sys_ops *ops, const char *dir, struct store *st, unsigned user, int *provisioned)
++{
++	*provisioned = 0;
++	char index_path[PATH_MAX];
++	snprintf(index_path, sizeof index_path, "%s/meta/1.0/index-system", dir);
++	char text[INDEX_MAX];
++	if (read_text_file(index_path, text, sizeof text)) {
++		if (errno != ENOENT)
++			say("%s: %s", index_path, strerror(errno));
++		return 0; /* no embedded image: a host trial or a ROM without the module */
++	}
++	char arch[ARCH_MAX];
++	if (provision_image_arch(arch, sizeof arch)) {
++		say("no distro image architecture runs on this machine");
++		return 0;
++	}
++	struct image image;
++	if (!pick_image(text, arch, &image)) {
++		say("%s carries no %s image", index_path, arch);
++		return 0;
++	}
++	if (!is_valid_name(image.distro)) {
++		say("%s: distro %s is not a container name", index_path, image.distro);
++		return -1;
++	}
++	/* parse_index_line already dropped the trailing '/' of the index line */
++	char image_dir[PATH_MAX], archive[PATH_MAX], sums[PATH_MAX], rootfs[PATH_MAX];
++	size_t dir_len = strlen(dir), path_len = strlen(image.path);
++	if (dir_len + path_len + 1 > sizeof image_dir) {
++		say("%s%s: the embedded image path does not fit", dir, image.path);
++		return -1;
++	}
++	memcpy(image_dir, dir, dir_len);
++	memcpy(image_dir + dir_len, image.path, path_len + 1);
++	if (join_image_path(archive, sizeof archive, image_dir, IMAGE_TAG)) {
++		say("%s: the %s path does not fit", image_dir, IMAGE_TAG);
++		return -1;
++	}
++	if (join_image_path(sums, sizeof sums, image_dir, SUMS_NAME)) {
++		say("%s: the %s path does not fit", image_dir, SUMS_NAME);
++		return -1;
++	}
++	char hex[65], got[65];
++	if (read_image_sum(sums, hex) || sha256_file(archive, got)) {
++		int read_error = errno;
++		say("%s: %s or its %s could not be used (%s)", index_path, IMAGE_TAG, SUMS_NAME, strerror(read_error));
++		return -1;
++	}
++	if (strcmp(hex, got)) {
++		say("the embedded %s does not match its checksum in %s", IMAGE_TAG, sums);
++		return -1;
++	}
++	struct container c = { .created = (long long)time(NULL), .id_base = find_host_id_base(user),
++			       .own_home = 0 };
++	size_t distro_len = strlen(image.distro);
++	if (distro_len >= sizeof c.name) {
++		say("%s: the distro %s does not fit the container name", index_path, image.distro);
++		return -1;
++	}
++	memcpy(c.name, image.distro, distro_len + 1);
++	snprintf(c.distro, sizeof c.distro, "%s", image.distro);
++	snprintf(c.release, sizeof c.release, "%s", image.release);
++	snprintf(c.user, sizeof c.user, "%s", "user");
++	struct container existing;
++	if (!find_container(st, user, c.name, &existing)) {
++		say("%s is already provisioned", c.name);
++		return 0;
++	}
++	if (add_container_dirs(st, user, c.name)) {
++		if (errno == EEXIST) {
++			say("%s already exists", c.name);
++			return 0;
++		}
++		say("%s: %s", c.name, strerror(errno));
++		return -1;
++	}
++	build_container_path(st, user, c.name, "rootfs", rootfs, sizeof rootfs);
++	const char *error = extract_image(ops, c.id_base, archive, rootfs);
++	if (!error && save_container(st, user, &c))
++		error = "io";
++	if (!error) {
++		int root = open(rootfs, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++		struct session_target t = { .ops = ops, .root_fd = root, .id_base = c.id_base, .distro = c.distro };
++		if (root >= 0) {
++			mark_base_packages(&t);
++			close(root);
++		}
++	}
++	if (error) {
++		say("%s: %s, nothing is left behind", c.name, error);
++		remove_container(st, user, c.name);
++		return -1;
++	}
++	*provisioned = 1;
++	say("%s %s is in as container %s", image.distro, image.release, c.name);
++	return 0;
++}
+\ No newline at end of file
+diff --git a/containerd/src/provision.h b/containerd/src/provision.h
+new file mode 100644
+index 0000000..4307bca
+--- /dev/null
++++ b/containerd/src/provision.h
+@@ -0,0 +1,20 @@
++/* The container image the ROM ships (contract, "container-image"): extracted once, at first boot (L37). */
++#pragma once
++#include <stddef.h>
++
++#include "store.h"
++#include "sysops.h"
++
++/* The image server layout PcTerminal's ImageIndex.kt reads, embedded in the ROM. */
++#define PROVISION_DIR_DEFAULT "/system_ext/pc-image"
++
++/* "arm64" or "amd64", the image arch of this machine; -1 when no distro image runs on it. */
++int provision_image_arch(char *out, size_t cap);
++
++/* Extracts dir's newest image (meta/1.0/index-system) into one new container of the Android user,
++ * named after the distro the index line carries, after verifying the archive against its SHA256SUMS.
++ * Returns 0 when a container was made (*provisioned 1) or there was nothing to do (already there, an
++ * index without this machine's arch, or no embedded image at all: a host trial, a ROM without the
++ * module); -1 when the image was refused or the extraction failed: then nothing is left behind.
++ * A boot never waits on it and never fails over it: main.c runs it in its own child. */
++int provision_boot(const struct sys_ops *ops, const char *dir, struct store *st, unsigned user, int *provisioned);
+diff --git a/containerd/src/sha256.c b/containerd/src/sha256.c
+new file mode 100644
+index 0000000..d54bd68
+--- /dev/null
++++ b/containerd/src/sha256.c
+@@ -0,0 +1,120 @@
++#define _GNU_SOURCE
++#include "sha256.h"
++
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++static const unsigned INITIAL[8] = {
++	0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
++};
++
++static const unsigned K[64] = {
++	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
++};
++
++static unsigned rotr(unsigned x, int n) { return (x >> n) | (x << (32 - n)); }
++
++void sha256_init(struct sha256 *s)
++{
++	*s = (struct sha256){ .buf = { 0 } };
++	memcpy(s->h, INITIAL, sizeof INITIAL);
++}
++
++static void compress(struct sha256 *s, const unsigned char block[64])
++{
++	unsigned w[64];
++	for (int i = 0; i < 16; i++)
++		w[i] = ((unsigned)block[4 * i] << 24) | ((unsigned)block[4 * i + 1] << 16) |
++		       ((unsigned)block[4 * i + 2] << 8) | (unsigned)block[4 * i + 3];
++	for (int i = 16; i < 64; i++) {
++		unsigned s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
++		unsigned s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
++		w[i] = w[i - 16] + s0 + w[i - 7] + s1;
++	}
++	unsigned a = s->h[0], b = s->h[1], c = s->h[2], d = s->h[3];
++	unsigned e = s->h[4], f = s->h[5], g = s->h[6], h = s->h[7];
++	for (int i = 0; i < 64; i++) {
++		unsigned S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
++		unsigned ch = (e & f) ^ (~e & g);
++		unsigned t1 = h + S1 + ch + K[i] + w[i];
++		unsigned S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
++		unsigned maj = (a & b) ^ (a & c) ^ (b & c);
++		unsigned t2 = S0 + maj;
++		h = g;
++		g = f;
++		f = e;
++		e = d + t1;
++		d = c;
++		c = b;
++		b = a;
++		a = t1 + t2;
++	}
++	unsigned add[8] = { a, b, c, d, e, f, g, h };
++	for (int i = 0; i < 8; i++)
++		s->h[i] += add[i];
++}
++
++void sha256_update(struct sha256 *s, const void *data, size_t len)
++{
++	const unsigned char *p = data;
++	s->total += len;
++	while (len) {
++		size_t room = sizeof s->buf - s->len;
++		size_t take = len < room ? len : room;
++		memcpy(s->buf + s->len, p, take);
++		s->len += take;
++		p += take;
++		len -= take;
++		if (s->len == sizeof s->buf) {
++			compress(s, s->buf);
++			s->len = 0;
++		}
++	}
++}
++
++void sha256_final(struct sha256 *s, char out[65])
++{
++	unsigned long long bits = s->total * 8;
++	unsigned char pad = 0x80;
++	sha256_update(s, &pad, 1);
++	unsigned char zero = 0;
++	while (s->len != 56)
++		sha256_update(s, &zero, 1);
++	unsigned char tail[8];
++	for (int i = 0; i < 8; i++)
++		tail[i] = (unsigned char)(bits >> (56 - 8 * i));
++	memcpy(s->buf + s->len, tail, 8);
++	compress(s, s->buf);
++	s->len = 4; /* consumed; nothing may compress the struct again */
++	for (int i = 0; i < 8; i++)
++		snprintf(out + 8 * i, 9, "%08x", s->h[i]);
++	out[64] = 0;
++}
++
++int sha256_file(const char *path, char out[65])
++{
++	int fd = open(path, O_RDONLY | O_CLOEXEC);
++	if (fd < 0)
++		return -1;
++	struct sha256 s;
++	sha256_init(&s);
++	char buf[65536];
++	ssize_t n = 1;
++	while ((n = read(fd, buf, sizeof buf)) > 0)
++		sha256_update(&s, buf, (size_t)n);
++	int failed = n < 0;
++	close(fd);
++	if (failed)
++		return -1;
++	sha256_final(&s, out);
++	return 0;
++}
+diff --git a/containerd/src/sha256.h b/containerd/src/sha256.h
+new file mode 100644
+index 0000000..a628c6a
+--- /dev/null
++++ b/containerd/src/sha256.h
+@@ -0,0 +1,17 @@
++/* SHA-256 (FIPS 180-4): the checksums (SHA256SUMS) the embedded image's folder carries. */
++#pragma once
++#include <stddef.h>
++
++struct sha256 {
++	unsigned h[8];
++	unsigned char buf[64];
++	size_t len;             /* bytes in buf */
++	unsigned long long total; /* bytes fed so far */
++};
++
++void sha256_init(struct sha256 *s);
++void sha256_update(struct sha256 *s, const void *data, size_t len);
++/* NUL-terminated lowercase hex of the digest. */
++void sha256_final(struct sha256 *s, char out[65]);
++/* 0 when the digest went to out, -1 when the file could not be read. */
++int sha256_file(const char *path, char out[65]);
+diff --git a/containerd/tests/test_provision.c b/containerd/tests/test_provision.c
+new file mode 100644
+index 0000000..908174b
+--- /dev/null
++++ b/containerd/tests/test_provision.c
+@@ -0,0 +1,363 @@
++#define _GNU_SOURCE
++#include "check.h"
++
++#include <fcntl.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "backup.h"
++#include "fakesys.h"
++#include "ids.h"
++#include "provision.h"
++#include "sha256.h"
++#include "store.h"
++#include "tarmaker.h"
++#include "util.h"
++
++static void put_text(const char *path, const char *text)
++{
++	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++	CHECK(fd >= 0);
++	CHECK(write(fd, text, strlen(text)) == (ssize_t)strlen(text));
++	CHECK(!close(fd));
++}
++
++static void put_zst(const char *path, const char *data, size_t len)
++{
++	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++	CHECK(fd >= 0);
++	struct zstd_writer *w = open_zstd_writer(fd, 1);
++	CHECK(w);
++	CHECK(!write_zstd(w, data, len));
++	CHECK(!close_zstd_writer(w, NULL));
++	CHECK(!close(fd));
++}
++
++static struct tarball make_rootfs_tar(void)
++{
++	struct tarball t = { 0 };
++	tar_dir(&t, "etc/");
++	tar_file(&t, "etc/os-release", "ID_LIKE=alpine\n");
++	tar_file(&t, "etc/alpine-release", "3.23\n");
++	tar_end(&t);
++	return t;
++}
++
++#define ARCH_SIZE 16
++#define SUM_LINE 128
++
++/* The image dir of one index line under dir: the archive, its SHA256SUMS and the meta index. */
++static void build_fixture(const char *dir, const char *distro, const char *release, const char *serial, int corrupt_archive,
++			   int cut_zstd, int cut_tar)
++{
++	struct tarball tar = make_rootfs_tar();
++	size_t tar_len = cut_tar ? tar.len - 1240 : tar.len; /* into the last entry's data block: the extractor must refuse */
++	char arch[ARCH_SIZE];
++	CHECK(!provision_image_arch(arch, sizeof arch));
++	char sub[PATH_MAX];
++	CHECK(snprintf(sub, sizeof sub, "%s/images/%s/%s/%s/default/%s", dir, distro, release, arch, serial) < (int)sizeof sub);
++	CHECK(!make_dirs(sub, 0755));
++	char zst[PATH_MAX + 32];
++	CHECK(snprintf(zst, sizeof zst, "%s/rootfs.tar.zst", sub) < (int)sizeof zst);
++	put_zst(zst, tar.data, tar_len);
++	if (cut_zstd)
++		CHECK(!truncate(zst, (off_t)tar_len - 4)); /* the zstd frame is cut: the extract must refuse */
++	char hex[65];
++	CHECK(!sha256_file(zst, hex));
++	if (corrupt_archive) {
++		int fd = open(zst, O_WRONLY);
++		CHECK(fd >= 0);
++		CHECK(lseek(fd, 5, SEEK_SET) == 5);
++		CHECK(write(fd, "X", 1) == 1);
++		CHECK(!close(fd)); /* one byte of the archive changed: the sums keep the good digest and must refuse it */
++	}
++	char sums[PATH_MAX + 16];
++	CHECK(snprintf(sums, sizeof sums, "%s/SHA256SUMS", sub) < (int)sizeof sums);
++	char line[SUM_LINE];
++	CHECK(snprintf(line, sizeof line, "%s  rootfs.tar.zst\n", hex) < (int)sizeof line);
++	put_text(sums, line);
++	char index_dir[PATH_MAX + 8], index_path[PATH_MAX + 32], index[512];
++	CHECK(snprintf(index_dir, sizeof index_dir, "%s/meta/1.0", dir) < (int)sizeof index_dir);
++	CHECK(!make_dirs(index_dir, 0755));
++	CHECK(snprintf(index_path, sizeof index_path, "%s/meta/1.0/index-system", dir) < (int)sizeof index_path);
++	CHECK(snprintf(index, sizeof index, "%s;%s;%s;default;%s;/images/%s/%s/%s/default/%s/\n", distro, release, arch, serial,
++		       distro, release, arch, serial) < (int)sizeof index);
++	put_text(index_path, index);
++	free(tar.data);
++}
++
++static char machine_arch[ARCH_SIZE], other_arch[ARCH_SIZE];
++
++static void fresh(char *out, size_t cap, const char *tag)
++{
++	snprintf(out, cap, "/tmp/pccprov-%s-XXXXXX", tag);
++	if (!mkdtemp(out + 0))
++		exit(1);
++	fake_setup(); /* one fake data_root per test, empty of the previous one */
++}
++
++static void sha_vectors(void)
++{
++	struct sha256 s;
++	char hex[65];
++	sha256_init(&s);
++	sha256_final(&s, hex);
++	CHECK_STR(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
++	sha256_init(&s);
++	sha256_update(&s, "abc", 3);
++	sha256_final(&s, hex);
++	CHECK_STR(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
++	char block[65536];
++	memset(block, 'a', sizeof block);
++	sha256_init(&s);
++	for (int i = 0; i < 15; i++)
++		sha256_update(&s, block, sizeof block);
++	sha256_update(&s, block, 16960); /* one million 'a' characters */
++	sha256_final(&s, hex);
++	CHECK_STR(hex, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
++}
++
++static void provisions_the_embedded_image(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "good");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(made);
++	struct container c;
++	CHECK(!find_container(&st, 0, "postmarketos", &c));
++	CHECK_STR(c.distro, "postmarketos");
++	CHECK_STR(c.release, "26.12");
++	CHECK(c.id_base == HOST_ID_START);
++	char rootfs[PATH_MAX], file[PATH_MAX + 32], text[64];
++	build_container_path(&st, 0, "postmarketos", "rootfs", rootfs, sizeof rootfs);
++	CHECK(snprintf(file, sizeof file, "%s/etc/os-release", rootfs) < (int)sizeof file);
++	CHECK(!read_text_file(file, text, sizeof text));
++	CHECK_STR(text, "ID_LIKE=alpine\n");
++	CHECK(fake.last_chown_uid == HOST_ID_START && fake.last_chown_gid == HOST_ID_START);
++	struct stat a;
++	CHECK(!stat(file, &a) && S_ISREG(a.st_mode));
++	fake_cleanup();
++}
++
++static void marks_the_base_packages(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "mark");
++	build_fixture(dir, "alpine", "3.23", "20261220_05:00", 0, 0, 0);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(made);
++	struct container c;
++	CHECK(!find_container(&st, 0, "alpine", &c));
++	char rootfs[PATH_MAX], todo[PATH_MAX + 64];
++	build_container_path(&st, 0, "alpine", "rootfs", rootfs, sizeof rootfs);
++	CHECK(snprintf(todo, sizeof todo, "%s/var/lib/pc-containerd/base-packages.todo", rootfs) < (int)sizeof todo);
++	struct stat a;
++	CHECK(!stat(todo, &a) && S_ISREG(a.st_mode)); /* the pin's alpine profile marks the install */
++	fake_cleanup();
++}
++
++static void is_idempotent(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "idem");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(made);
++	made = -1;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!made); /* already there: nothing made, no error */
++	struct container list[8];
++	CHECK(list_containers(&st, 0, list, 8) == 1);
++	fake_cleanup();
++}
++
++static void refuses_a_corrupted_archive(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "corrupt");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 1, 0, 0);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made) == -1);
++	CHECK(!made);
++	struct container c;
++	CHECK(find_container(&st, 0, "postmarketos", &c)); /* nothing is left behind */
++	fake_cleanup();
++}
++
++static void refuses_a_cut_zstd_stream(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "cut");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 1, 0);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made) == -1);
++	CHECK(!made);
++	struct container c;
++	CHECK(find_container(&st, 0, "postmarketos", &c));
++	fake_cleanup();
++}
++
++static void refuses_a_cut_tar_rootfs(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "cuttar");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 1);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made) == -1);
++	CHECK(!made);
++	struct container c;
++	CHECK(find_container(&st, 0, "postmarketos", &c)); /* the half-written rootfs is gone */
++	fake_cleanup();
++}
++
++static void skips_an_index_of_another_arch(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "arch");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	char path[PATH_MAX + 32];
++	CHECK(snprintf(path, sizeof path, "%s/meta/1.0/index-system", dir) < (int)sizeof path);
++	char line[512];
++	CHECK(snprintf(line, sizeof line, "postmarketos;26.12;%s;default;20261221_01:30;/images/postmarketos/26.12/%s/default/20261221_01:30/\n",
++		       other_arch, other_arch) < (int)sizeof line);
++	put_text(path, line); /* the only line is of another arch: nothing to provision */
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!made);
++	struct container c;
++	CHECK(find_container(&st, 0, "postmarketos", &c));
++	fake_cleanup();
++}
++
++static void keeps_a_garbled_line_out_of_the_way(void)
++{
++	/* a broken line is skipped, as ImageIndex.parse does, and the valid one provisions */
++	char dir[128];
++	fresh(dir, sizeof dir, "garbled");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	char path[PATH_MAX + 32];
++	CHECK(snprintf(path, sizeof path, "%s/meta/1.0/index-system", dir) < (int)sizeof path);
++	char line[512];
++	CHECK(snprintf(line, sizeof line, "garbled line without the six fields\npostmarketos;26.12;%s;default;20261221_01:30;/images/postmarketos/26.12/%s/default/20261221_01:30/\n",
++		       machine_arch, machine_arch) < (int)sizeof line);
++	put_text(path, line);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(made); /* the valid line is the image */
++	struct container c;
++	CHECK(!find_container(&st, 0, "postmarketos", &c));
++	fake_cleanup();
++}
++
++static void skips_a_path_that_leaves_the_root(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "escape");
++	char line[256];
++	CHECK(snprintf(line, sizeof line, "postmarketos;26.12;%s;default;20261221_01:30;/../secret/\n", machine_arch) < (int)sizeof line);
++	char index_dir[PATH_MAX + 8];
++	CHECK(snprintf(index_dir, sizeof index_dir, "%s/meta/1.0", dir) < (int)sizeof index_dir);
++	CHECK(!make_dirs(index_dir, 0755));
++	char index_path[PATH_MAX + 32];
++	CHECK(snprintf(index_path, sizeof index_path, "%s/meta/1.0/index-system", dir) < (int)sizeof index_path);
++	put_text(index_path, line);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!made);
++	struct container c;
++	CHECK(find_container(&st, 0, "postmarketos", &c));
++	fake_cleanup();
++}
++
++static void refuses_two_lines_of_one_recency(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "twice");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	char path[PATH_MAX + 32];
++	CHECK(snprintf(path, sizeof path, "%s/meta/1.0/index-system", dir) < (int)sizeof path);
++	char once[512], index[1024];
++	CHECK(snprintf(once, sizeof once, "postmarketos;26.12;%s;default;20261221_01:30;/images/postmarketos/26.12/%s/default/20261221_01:30/\n",
++		       machine_arch, machine_arch) < (int)sizeof once);
++	CHECK(snprintf(index, sizeof index, "%s%s", once, once) < (int)sizeof index);
++	put_text(path, index);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!made);
++	struct container c;
++	CHECK(find_container(&st, 0, "postmarketos", &c));
++	fake_cleanup();
++}
++
++static void refuses_a_missing_sum_file(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "nosums");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	char sums[PATH_MAX + 32];
++	CHECK(snprintf(sums, sizeof sums, "%s/images/postmarketos/26.12/%s/default/20261221_01:30/SHA256SUMS", dir, machine_arch) < (int)sizeof sums);
++	CHECK(!unlink(sums));
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made) == -1);
++	CHECK(!made);
++	struct container c;
++	CHECK(find_container(&st, 0, "postmarketos", &c));
++	fake_cleanup();
++}
++
++static void refuses_a_sum_line_that_is_not_sha256(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "badsum");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	char sums[PATH_MAX + 32];
++	CHECK(snprintf(sums, sizeof sums, "%s/images/postmarketos/26.12/%s/default/20261221_01:30/SHA256SUMS", dir, machine_arch) < (int)sizeof sums);
++	put_text(sums, "abc123  rootfs.tar.zst\n");
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made) == -1);
++	CHECK(!made);
++	struct container c;
++	CHECK(find_container(&st, 0, "postmarketos", &c));
++	fake_cleanup();
++}
++
++int main(void)
++{
++	CHECK(!provision_image_arch(machine_arch, sizeof machine_arch));
++	snprintf(other_arch, sizeof other_arch, "%s", strcmp(machine_arch, "arm64") ? "arm64" : "amd64");
++	RUN(sha_vectors);
++	RUN(provisions_the_embedded_image);
++	RUN(marks_the_base_packages);
++	RUN(is_idempotent);
++	RUN(refuses_a_corrupted_archive);
++	RUN(refuses_a_cut_zstd_stream);
++	RUN(refuses_a_cut_tar_rootfs);
++	RUN(skips_an_index_of_another_arch);
++	RUN(keeps_a_garbled_line_out_of_the_way);
++	RUN(skips_a_path_that_leaves_the_root);
++	RUN(refuses_two_lines_of_one_recency);
++	RUN(refuses_a_missing_sum_file);
++	RUN(refuses_a_sum_line_that_is_not_sha256);
++	return CHECK_DONE();
++}
+\ No newline at end of file

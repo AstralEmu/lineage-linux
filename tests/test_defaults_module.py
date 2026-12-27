@@ -606,6 +606,7 @@ class RealDefaultsTest(unittest.TestCase):
                 "filesystems",
                 "linux",
                 "pc-hid",
+                "pc-image",
                 "pixel-shift",
             ],
         )
