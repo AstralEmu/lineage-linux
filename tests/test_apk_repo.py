@@ -46,6 +46,8 @@ FMT_SHA = "c" * 40
 VIXL_SHA = "d" * 40
 STEAMRT_VERSION = "4.0.20261110.268882"
 LAUNCHER_VERSION = "1.0.0.87"
+MESA_VERSION = "26.3.2"
+MESA_TARBALL = b"mesa-source-fixture"
 
 
 def sha256(data):
@@ -105,6 +107,15 @@ def fex_responses():
             '<a href="steam_1.0.0.87.tar.gz">x</a>\n'
             '<a href="steam_latest.tar.gz">x</a>\n'
         ),
+        # The release candidates sit on the same index; the resolver pattern
+        # never matches them.
+        apkrepo.MESA_ARCHIVE: (
+            '<a href="mesa-26.2.7.tar.xz">x</a>\n'
+            '<a href="mesa-26.3.0.tar.xz">x</a>\n'
+            '<a href="mesa-26.1.0-rc1.tar.xz">x</a>\n'
+            '<a href="mesa-26.3.2.tar.xz">x</a>\n'
+            '<a href="mesa-23.0.0.tar.xz">x</a>\n'
+        ),
     }
     files = {
         urls["fex"]: FEX_TARBALL,
@@ -112,6 +123,7 @@ def fex_responses():
         urls["vixl"]: VIXL_TARBALL,
         urls["sdk"]: SDK_TARBALL,
         apkrepo.STEAMRT_BASE + "/" + apkrepo.SLR_TARBALL: SLR_TARBALL,
+        apkrepo.MESA_ARCHIVE + "/mesa-26.3.2.tar.xz": MESA_TARBALL,
     }
     return responses, files
 
@@ -209,6 +221,18 @@ class ResolutionTest(unittest.TestCase):
         self.assertEqual(lines[1:3], pairs[1][1].splitlines())
         self.assertEqual(lines[3:5], pairs[2][1].splitlines())
         self.assertEqual(lines[5], pairs[3][1])
+
+    def test_mesa_version_is_the_newest_release_of_the_archive_index(self):
+        listing = (
+            '<a href="mesa-26.2.7.tar.xz">x</a>\n'
+            '<a href="mesa-26.3.0.tar.xz">x</a>\n'
+            '<a href="mesa-26.1.0-rc1.tar.xz">x</a>\n'
+            '<a href="mesa-26.1.0-rc2.tar.xz">x</a>\n'
+            '<a href="mesa-26.3.2.tar.xz">x</a>\n'
+        )
+        self.assertEqual(apkrepo.mesa_version(listing), "26.3.2")
+        with self.assertRaisesRegex(apkrepo.ResolveError, "no Mesa release"):
+            apkrepo.mesa_version('<a href="mesa-26.1.0-rc1.tar.xz">x</a>')
 
     def test_fex_tag_must_be_a_release_tag(self):
         self.assertEqual(apkrepo.parse_fex_tag("FEX-2612.1"), "2612.1")
@@ -348,11 +372,11 @@ class ResolutionTest(unittest.TestCase):
         responses, files = fex_responses()
         with tempfile.TemporaryDirectory() as tmp:
             recipes = Path(tmp) / "recipes"
-            for pkg in ("fex-emu", "steam-runtime-arm64", "steam"):
+            for pkg in ("fex-emu", "steam-runtime-arm64", "steam", "turnip-kgsl"):
                 shutil.copytree(REPO_DIR / pkg, recipes / pkg)
             before = {
                 pkg: (recipes / pkg / "APKBUILD").read_text()
-                for pkg in ("fex-emu", "steam-runtime-arm64", "steam")
+                for pkg in ("fex-emu", "steam-runtime-arm64", "steam", "turnip-kgsl")
             }
             fetcher = FixtureFetcher(responses, files)
             versions = apkrepo.resolve_all(recipes, Path(tmp) / "srcdest", fetcher)
@@ -362,6 +386,7 @@ class ResolutionTest(unittest.TestCase):
                     "fex-emu": FEX_VERSION,
                     "steam-runtime-arm64": STEAMRT_VERSION,
                     "steam": "1.0.0.87",
+                    "turnip-kgsl": MESA_VERSION,
                 },
             )
             for pkg, original in before.items():
@@ -541,7 +566,7 @@ class IndexTest(unittest.TestCase):
 
 
 class RecipeTest(unittest.TestCase):
-    RECIPES = ("fex-emu", "steam-runtime-arm64", "steam")
+    RECIPES = ("fex-emu", "steam-runtime-arm64", "steam", "turnip-kgsl")
     REPO_URL = "https://astralemu.github.io/lineage-linux/apk/aarch64/"
 
     def test_every_recipe_is_english_spdx_and_has_no_pinned_upstream(self):
@@ -588,6 +613,32 @@ class RecipeTest(unittest.TestCase):
             'depends="steam-runtime-arm64"',
         ):
             self.assertIn(needle, text)
+
+    def test_turnip_recipe_builds_the_kgsl_backend(self):
+        text = (REPO_DIR / "turnip-kgsl" / "APKBUILD").read_text()
+        for needle in (
+            "-Dvulkan-drivers=freedreno",
+            "-Dfreedreno-kmds=kgsl",
+            'depends="vulkan-loader"',
+            "freedreno_icd.kgsl.json",
+            "mesa-$pkgver.tar.xz::$_mesa_url",
+            "$_mesa_sha512",
+        ):
+            self.assertIn(needle, text)
+        # The distributed kmds of Alpine v3.25 (msm,virtio) carries no KGSL
+        # backend; the recipe is where the flag is turned. One and only one
+        # meson line carries it, in build code (not a comment), and it turns it
+        # on for KGSL.
+        flagged = [
+            line
+            for line in text.splitlines()
+            if not line.lstrip().startswith("#") and "-Dfreedreno-kmds=" in line
+        ]
+        self.assertEqual(len(flagged), 1, flagged)
+        self.assertIn("-Dfreedreno-kmds=kgsl", flagged[0])
+        icd = (REPO_DIR / "turnip-kgsl" / "freedreno_icd.kgsl.json").read_text()
+        self.assertIn('"api_version": "1.4.305"', icd)
+        self.assertIn('"library_path": "/usr/lib/libvulkan_freedreno.so"', icd)
 
     def test_runtime_recipe_installs_unmodified_compatibility_tool(self):
         text = (REPO_DIR / "steam-runtime-arm64" / "APKBUILD").read_text()
@@ -1162,7 +1213,7 @@ class CommandLineTest(unittest.TestCase):
             self.assertEqual(apkrepo._fetcher_from_env().token, "t0k")
         responses, files = fex_responses()
         recipes = self.work / "recipes"
-        for pkg in ("fex-emu", "steam-runtime-arm64", "steam"):
+        for pkg in ("fex-emu", "steam-runtime-arm64", "steam", "turnip-kgsl"):
             shutil.copytree(REPO_DIR / pkg, recipes / pkg)
         fetcher = FixtureFetcher(responses, files)
         with patch.object(apkrepo, "_fetcher_from_env", return_value=fetcher):

@@ -32,6 +32,11 @@ channel_arg=
 packages_postmarketos() { # the packages of the image; alpine-base is the floor of them
 	printf "alpine-base,postmarketos-base-systemd,postmarketos-keys,bash,shadow,sudo,dbus,dbus-broker"
 }
+packages_graphics() { # L55: the Vulkan stack of the containers. turnip-kgsl rides the project
+	# apk repository below, so it joins the list only when that repository is
+	# enabled: apk refuses a package that none of the enabled repositories serves
+	printf "vulkan-loader,vulkan-tools"
+}
 packages_appstore() { # L38: the app store slice; discover and its native apk backend come from Alpine v3.25 community
 	# (the pairing of the pmOS v26.12 channel, channels.cfg branch_aports=3.25-stable).
 	# No PackageKit: no packagekit* is served by pmOS v26.12 or Alpine v3.25 (grepped 2026-12-22);
@@ -39,7 +44,7 @@ packages_appstore() { # L38: the app store slice; discover and its native apk ba
 	# the app store of the image is discover over apk and the project apk repository below.
 	printf "discover,discover-backend-apk"
 }
-packages=$(packages_postmarketos),$(packages_appstore)
+packages=$(packages_postmarketos),$(packages_appstore),$(packages_graphics)
 apk_repo=https://astralemu.github.io/lineage-linux/apk/aarch64/
 apk_repo_key=
 apk_repo_key_name=
@@ -141,6 +146,10 @@ if [ -n "$apk_repo" ]; then
 	fi
 fi
 say "apk repository: $apk_repo_policy"
+if [ "$apk_repo_policy" = enabled ]; then
+	# The KGSL driver of the Adreno containers (L55)
+	packages="$packages,turnip-kgsl"
+fi
 
 # ---- the key of the pmOS repositories: taken from the pmaports branch of the channel ------
 git -C "$aports" fetch -q origin "+refs/heads/$channel:refs/remotes/origin/$channel" \

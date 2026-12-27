@@ -84,6 +84,8 @@ jobs:
         run: L40_CACHE="$RUNNER_TEMP/l40-pins" bash modules/linux/tests/l40/test.sh
       - name: the terminal app fits the Thor bottom panel (L53)
         run: L53_CACHE="$RUNNER_TEMP/l53-pins" bash modules/linux/tests/l53/test.sh
+      - name: the container gets the Adreno GPU (L55)
+        run: L55_CACHE="$RUNNER_TEMP/l55-pins" bash modules/linux/tests/l55/test.sh
       # The platform policy needs a newer checkpolicy than the runner's distro release ships, so the
       # test runs in the moving ubuntu:rolling image.
       - name: the enforcing SELinux policy and the targeted exemptions (L18)

@@ -54,6 +54,8 @@ STEAMRT_VERSION = re.compile(r"\d+\.\d+\.\d{8}\.\d+")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 COMMIT_HEX = re.compile(r"[0-9a-f]{40}")
 LAUNCHER_TARBALL = re.compile(r"steam_(\d+(?:\.\d+)+)\.tar\.gz")
+MESA_ARCHIVE = "https://archive.mesa3d.org"
+MESA_TARBALL = re.compile(r"mesa-(\d+\.\d+(?:\.\d+)?)\.tar\.xz")
 
 
 class ResolveError(Exception):
@@ -426,6 +428,36 @@ def resolve_steam(fetcher, srcdest):
     return {"pkgver": pkgver, "block": render_block([("pkgver", pkgver)])}
 
 
+def mesa_version(listing):
+    """The newest Mesa release the tarball archive lists: the API of
+    gitlab.freedesktop.org answers 403 to non-browser clients, so the resolver
+    reads the archive index itself. Only the release names count: the pattern
+    never matches a -rcN tarball and the newest one wins, so the reading also
+    holds if the archive stops listing in one order."""
+    versions = MESA_TARBALL.findall(_text(listing))
+    if not versions:
+        raise ResolveError("no Mesa release in the archive listing")
+    return max(
+        versions, key=lambda version: tuple(int(part) for part in version.split("."))
+    )
+
+
+def resolve_turnip(fetcher, srcdest):
+    """The source of turnip-kgsl (L55): the newest Mesa release tarball."""
+    pkgver = mesa_version(_text(fetcher.get(MESA_ARCHIVE)))
+    tarball = f"mesa-{pkgver}.tar.xz"
+    url = f"{MESA_ARCHIVE}/{tarball}"
+    sha512 = ensure_source(fetcher, srcdest, url, tarball)
+    block = render_block(
+        [
+            ("pkgver", pkgver),
+            ("_mesa_url", url),
+            ("_mesa_sha512", sha512),
+        ]
+    )
+    return {"pkgver": pkgver, "block": block}
+
+
 def resolve_all(recipes, srcdest, fetcher):
     recipes = Path(recipes)
     Path(srcdest).mkdir(parents=True, exist_ok=True)
@@ -440,6 +472,9 @@ def resolve_all(recipes, srcdest, fetcher):
     steam = resolve_steam(fetcher, srcdest)
     apply_apkbuild(recipes / "steam" / "APKBUILD", steam["block"])
     versions["steam"] = steam["pkgver"]
+    turnip = resolve_turnip(fetcher, srcdest)
+    apply_apkbuild(recipes / "turnip-kgsl" / "APKBUILD", turnip["block"])
+    versions["turnip-kgsl"] = turnip["pkgver"]
     return versions
 
 

@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of system/sepolicy, applied by tools/platform_patches.py
+# at integration and undone before every repo sync.
+#
+# The GPU grant of the pc_containerd domain (L55): the daemon plans the mount of
+# /dev/kgsl-3d0 (PcTerminal 0016) and the containers' programs — which run in
+# this domain — open, map and ioctl the node the Turnip driver of the rootfs
+# renders with. gpu_device is the label of the node in the platform policy, so
+# the grant can only live in the platform copy of the domain.
+
+private/pc_containerd.te | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+--- Changes ---
+
+private/pc_containerd.te
+  @@ -135,3 +135,10 @@ allow pc_containerd tmpfs:sock_file { unlink };
+  +
+  +# The Adreno device node /dev/kgsl-3d0 (L55): the daemon bind-mounts it into the
+  +# containers (the mount clone needs the getattr of a device node, like the input
+  +# nodes), and the containers' programs — which run in this domain (the comment of
+  +# the execution grant above) — open, map and ioctl it through Turnip, the driver
+  +# the rootfs carries (the turnip-kgsl package of the project apk repository).
+  +allow pc_containerd gpu_device:chr_file { getattr open read write map ioctl };
+  +7 -0
+diff --git a/private/pc_containerd.te b/private/pc_containerd.te
+index a725d78..1244050 100644
+--- a/private/pc_containerd.te
++++ b/private/pc_containerd.te
+@@ -157,3 +157,10 @@ allow pc_containerd packages_list_file:file { getattr open read };
+ # only (no open, no read, no write; what walks them in init's boot work
+ # was not identified).
+ allow init pc_linux_data_file:chr_file getattr;
++
++# The Adreno device node /dev/kgsl-3d0 (L55): the daemon bind-mounts it into the
++# containers (the mount clone needs the getattr of a device node, like the input
++# nodes), and the containers' programs — which run in this domain (the comment of
++# the execution grant above) — open, map and ioctl it through Turnip, the driver
++# the rootfs carries (the turnip-kgsl package of the project apk repository).
++allow pc_containerd gpu_device:chr_file { getattr open read write map ioctl };
