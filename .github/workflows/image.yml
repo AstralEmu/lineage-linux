@@ -8,6 +8,15 @@ name: image
 # with a local build instead). The asset is replaced on the release it already
 # belongs to, and the body is rewritten after it: a build resolving the old body
 # between the two refuses the downloaded zip and fails loud.
+#
+# Publication state, read before debugging a ROM build: no pc-image release
+# exists until this workflow has run at least once, and the ROM supply
+# (tools/pc_image.py) refuses loud while it does not exist. The trigger only
+# matches a push by a person on flow touching image/** or this file: the
+# pushes of the tk automation carry the repository token and a
+# token push starts no workflow, so a merged image change publishes
+# nothing by itself. The weekly cron fires only once the default branch
+# carries this workflow; until then the roll comes from pushes.
 
 on:
   workflow_dispatch:

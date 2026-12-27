@@ -5,6 +5,11 @@ by `image/build-image.sh` (L36) and published once per build as the `pc-image.zi
 of the `pc-image` release of this repository (`.github/workflows/image.yml`, resolved at
 build time like every rolling artifact of the project).
 
+The release exists once `.github/workflows/image.yml` has run at least once on `flow`, and
+it refreshes on a person's push touching `image/**` or the workflow file: the pushes of the
+tk automation carry the repository token and a token push starts no workflow. Until the
+first run, the supply refuses loud instead of placing an unchecked archive.
+
 - Nothing is preinstalled that the owner kept out: the image holds Discover (the Linux app
   store, apk backend), the apk repositories of the channels and of the signed apk repository
   (`apk-repo/`), and the `steam` package comes from that repository and is installed at the

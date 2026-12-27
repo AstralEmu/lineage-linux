@@ -108,6 +108,12 @@ class ImageWorkflowTest(unittest.TestCase):
         note = (ROOT / "tools/pc_image.py").read_text(encoding="utf-8")
         self.assertIn('ZIP_NOTE = "pc-image.zip: sha256:"', note)
 
+    def test_the_publication_state_is_recorded_on_the_workflow(self):
+        """The trigger facts a ROM-build debugger needs are in the file itself."""
+        self.assertIn("until this workflow has run at least once", self.text)
+        self.assertIn("token push starts no workflow", self.text)
+        self.assertIn("until then the roll comes from pushes", self.text)
+
     def test_no_secret_and_no_prerelease_publishing(self):
         self.assertNotIn("pull_request", self.text)
         self.assertIn("contents: write", self.text)
