@@ -57,7 +57,7 @@ The daemon reads the conf at `/system_ext/etc/container-profile/options.conf`
 
 The conf is a plain file of `/system_ext` (the platform labels it `system_file`),
 so the daemon needs one targeted read rule on its dedicated domain (the
-PcTerminal patch `0008-containerd-profile-policy.patch`). No property, no
+PcTerminal patch `0009-containerd-profile-policy.patch`). No property, no
 property contexts, no new SELinux label.
 
 ## Tests

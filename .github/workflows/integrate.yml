@@ -155,6 +155,9 @@ jobs:
           esac
           mkdir -p "$tree"
           cd "$tree"
+          # The platform patches of a previous run come off before the sync.
+          python3 "$GITHUB_WORKSPACE/.linux-android-stack/tools/platform_patches.py" \
+              restore "$tree"
           if [ ! -d .repo/manifests ]; then
               repo init -u "$LINUX_ANDROID_MANIFEST_URL" -b "$LINUX_ANDROID_BRANCH" \
                   --git-lfs --depth=1 --no-clone-bundle

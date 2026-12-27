@@ -12,7 +12,10 @@ unchanged.
   `.repo/local_manifests/linux.xml`. The tree keeps its own LineageOS Launcher3:
   the module no longer replaces it (L49).
 - `patches/PcWayland`, `patches/PcTerminal`, `patches/zstd`: the patch sets
-  applied to those projects at their pins.
+  applied to those projects at their pins. The PcTerminal set ends with
+  `0015-containerd-policy-moves-to-the-platform.patch`, which empties the
+  system_ext declaration of the pc_containerd domain (the platform policy
+  owns it now).
 - `patches/frameworks`: every Linux app PcWayland publishes is a launcher entry
   of its own, label and icon included, for any launcher (L48): the entries come
   from the dynamic shortcuts the publisher sends in the
@@ -23,6 +26,16 @@ unchanged.
   patch was written against; before the first publication the manifest entries
   stand, and the source has `product_modules: false` in the contract: its Soong
   modules are never read and the product fragment installs nothing from it.
+- `platform-patches/`: the patches applied to the tree's `system/sepolicy` by
+  `tools/platform_patches.py` (applied at integration, undone before every
+  sync). `0001-pc-containerd-enforcing-policy.patch` declares the runtime
+  domain of pc-containerd in platform private policy and carries the six
+  targeted neverallow lines of the enforcing policy (L18); raw block device
+  access stays refused and every allow rule names its evidence in a comment.
+  `0002-pc-containerd-flow-grants.patch` carries on that platform copy the
+  three grants the flow series had added on the pin (the pty fd and the
+  daemon fds the system app receives, and the read of the rendered
+  container-profile options.conf).
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).
@@ -56,7 +69,9 @@ Or from the command line, on a synced tree:
 
 The module carries its own tests under `tests/`: `tests/kernel/test.sh`
 (kernel fragment and its merge), `tests/l6`, `tests/l7`, `tests/l8`,
-`tests/l9`, `tests/l10`, `tests/l11`, `tests/l13`, `tests/l14`, `tests/l35` and the container
+`tests/l9`, `tests/l10`, `tests/l11`, `tests/l13`, `tests/l14`, `tests/l35`,
+`tests/l18` (SELinux: the enforcing policy of pc-containerd, its six targeted
+neverallow exemptions on the platform and the refusal regressions) and the container
 definitions `tests/Containerfile.l*`. Run one from the repository root, for
 example `bash modules/linux/tests/kernel/test.sh`; CI runs the same scripts. The
 launch-chain suite also carries the SELinux test of the compositor grants,

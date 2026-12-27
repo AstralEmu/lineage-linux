@@ -246,7 +246,7 @@ The extra apk repository line is enabled only when its index is reachable and it
     bash tests/l36/test.sh                      # static, unit, red and end-to-end tests
     bash tests/l38/test.sh                      # the app store guard: discover, its apk backend, no flatpak, no steam
 
-`modules/linux/patches/PcTerminal/0010-pc-containerd-postmarketos-base-packages.patch`
+`modules/linux/patches/PcTerminal/0013-pc-containerd-postmarketos-base-packages.patch`
 teaches the daemon to provision the postmarketOS image like an Alpine one (apk, PipeWire): without
 it a first-boot container would install no sound or graphics stack. The daemon patch set
 (`modules/linux/patches`) is what a ROM build applies to the pinned daemon, so it carries the

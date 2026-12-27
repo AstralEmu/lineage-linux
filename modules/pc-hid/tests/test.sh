@@ -213,7 +213,7 @@ fetch_pin "$cache/pin-PcTerminal" "$pc_commit" "$pc_url" \
     || die "the PcTerminal pin is not reachable"
 mkdir "$work/full"
 pin=$cache/pin-PcTerminal
-profile_patch=$root/modules/linux/patches/PcTerminal/0008-containerd-profile-policy.patch
+profile_patch=$root/modules/linux/patches/PcTerminal/0009-containerd-profile-policy.patch
 # The profile conf read (modules/container-profile): the shipped PcTerminal
 # patch applies to the pin and stays one allow rule.
 git -C "$pin" reset -q --hard FETCH_HEAD

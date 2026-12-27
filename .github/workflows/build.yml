@@ -174,6 +174,8 @@ jobs:
               repo init -u "$LINUX_ANDROID_MANIFEST_URL" -b "$LINUX_ANDROID_BRANCH" \
                   --git-lfs --depth=1 --no-clone-bundle
           fi
+          # The platform patches of a previous run come off before the sync.
+          python3 /repo/tools/platform_patches.py restore /tree
           mkdir -p .repo/local_manifests
           cp "/repo/$LINUX_ANDROID_DEVICE_MANIFEST" .repo/local_manifests/device.xml
           for module in $LINUX_ANDROID_MODULES; do
