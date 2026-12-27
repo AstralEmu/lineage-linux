@@ -820,7 +820,8 @@ def apply(dest, text, abi, get=None):
         libs = dest / "shizuku-libs"
         if libs.is_dir() and any(name.startswith("shizuku-libs/") for name in stale):
             libs.rmdir()
-    _apply_sepolicy(dest.parent.parent, dest)
+    # The tree root: _patch_state reads <tree>/system/sepolicy.
+    _apply_sepolicy(dest.parent.parent.parent, dest)
     return [record["declared"]["name"] for record in records]
 
 
