@@ -47,7 +47,10 @@ jobs:
       - name: Install the tools of the assembly
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          # The efi-virtio.rom the virt devices want ships in qemu-efi-aarch64,
+          # a Recommends of qemu-system-arm; without it qemu refuses to start
+          # on the runner (run 52053620046).
+          sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-efi-aarch64
       - name: Restore the apk downloads of the assembly
         uses: actions/cache/restore@v4
         with:
