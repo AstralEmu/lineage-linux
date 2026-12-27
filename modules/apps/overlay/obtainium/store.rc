@@ -3,9 +3,10 @@
 # credential encrypted storage: wait for the end of boot and the first
 # unlock. media_rw owns internal storage, ext_data_rw is the group of
 # Android/data, package_info reads packages.list, and CHOWN hands the created
-# entries to Obtainium's UID. The seclabel runs every cycle in the domain of
-# modules/apps/overlay/sepolicy/obtainium_applist.te, which system_ext private
-# policy declares with the network access the fetches need.
+# entries to Obtainium's UID. The seclabel runs every cycle in the
+# obtainium_applist domain, which the module's sepolicy patch
+# (modules/apps/overlay/sepolicy-neverallows.patch) declares in platform
+# private policy, with the network access the fetches need.
 service obtainium-store /system_ext/bin/obtainium-store
     class late_start
     user media_rw

@@ -123,7 +123,7 @@ what the service wrote is left alone, and a removed entry is never re-added
   context, so no MLS category is broken.
 - The store service fetches URLs the caller declares: an HTTPS-only,
   size-capped, shape-validated fetch runs in the `obtainium_applist` domain
-  (the system_ext private policy the module ships), which carries the
+  (the platform private policy the module ships), which carries the
   `netdomain` attribute and reads internal storage. A malicious or lying
   source can only inject list entries Obtainium then downloads and verifies
   itself; it cannot run code in the ROM. Pin the content (`SHA256`) when the
