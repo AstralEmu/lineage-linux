@@ -390,9 +390,7 @@ class PatchsetTest(unittest.TestCase):
         self.add_patch("0003-change-again.patch", "change.txt", "two", "three")
         self.run_tool("restore", "--cache", self.cache())
         for name in ("0001-change.patch", "0003-change-again.patch"):
-            self.git(
-                f"{self.cache()}/Demo", "apply", str(self.patches / "Demo" / name)
-            )
+            self.git(f"{self.cache()}/Demo", "apply", str(self.patches / "Demo" / name))
         self.add_patch("0002-inserted.patch", "other.txt", "x", "y")
         code, out, err = self.run_tool("restore", "--cache", self.cache())
         self.assertEqual((code, err), (0, ""))
