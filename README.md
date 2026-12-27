@@ -22,6 +22,15 @@ reports as "ntfs" goes through the in-kernel driver) and the sepolicy type the
 NTFS3 superblock is labelled with, applied the same way with `modules:
 filesystems`.
 
+Two modules own the choice the owner asked for (ticket L39): the
+[container profile](modules/container-profile/README.md) (confined by
+default, privileged as a build option the caller passes through
+`module_options: container_profile=privileged`, applied by pc-containerd
+through the conf the image carries) and the
+[pc-hid helper](modules/pc-hid/README.md), a vendor daemon that builds the
+USB HID gadget in configfs, takes the USB controller on demand and relays
+to `/dev/hidg` the reports the containers send on the `pc-hid` socket.
+
 Everything is applied into an existing LineageOS tree by the tooling in this
 repository; nothing in the tree is edited by hand. Each extension module is
 installed on its own; see [Extension modules](#extension-modules).
@@ -235,6 +244,7 @@ The extra apk repository line is enabled only when its index is reachable and it
     bash image/build-image.sh                   # newest channel that answers (floor v25.06)
     bash image/verify-image.sh <image dir>      # the contract check, also run by the build
     bash tests/l36/test.sh                      # static, unit, red and end-to-end tests
+    bash tests/l38/test.sh                      # the app store guard: discover, its apk backend, no flatpak, no steam
 
 `modules/linux/patches/PcTerminal/0010-pc-containerd-postmarketos-base-packages.patch`
 teaches the daemon to provision the postmarketOS image like an Alpine one (apk, PipeWire): without

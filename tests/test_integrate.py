@@ -1762,3 +1762,178 @@ class DiagnosticPatchesTest(AssetModuleTest):
         code, _, err = self.check("--diagnostics", str(root))
         self.assertEqual(code, 1)
         self.assertIn("carries a change the diagnostics patches", err)
+
+
+class OverlaySepologyTest(unittest.TestCase):
+    """The module sepolicy: the flat files in one system_ext line, the
+    vendor/ subdirectory in one BOARD_VENDOR_SEPOLICY_DIRS line."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tree = Path(self.tmp.name) / "tree"
+        (self.tree / ".repo").mkdir(parents=True)
+        self.addCleanup(self.tmp.cleanup)
+
+    def selection(self, root, module="mine"):
+        directory = root / "modules" / module
+        return integrate.Selection(module, [], [], None, directory, None, {})
+
+    def stack(self, files):
+        root = Path(self.tmp.name) / "stack"
+        for name, body in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        return root
+
+    def test_the_flat_sepolicy_takes_one_system_ext_line(self):
+        root = self.stack(
+            {
+                "modules/mine/overlay/sepolicy/mine.te": "type mine_t;\n",
+            }
+        )
+        lines = integrate.overlay_files(self.tree, self.selection(root))
+        self.assertTrue((self.tree / "vendor/extra/mine/sepolicy/mine.te").is_file())
+        self.assertEqual(
+            lines, ["SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/extra/mine/sepolicy"]
+        )
+
+    def test_the_vendor_subdirectory_takes_one_vendor_line(self):
+        root = self.stack(
+            {
+                "modules/mine/overlay/sepolicy/vendor/mine.te": "type mine_t;\n",
+                "modules/mine/overlay/sepolicy/vendor/public/types.te": "type mine_pub;\n",
+            }
+        )
+        lines = integrate.overlay_files(self.tree, self.selection(root))
+        self.assertTrue(
+            (self.tree / "vendor/extra/mine/sepolicy/vendor/mine.te").is_file()
+        )
+        self.assertTrue(
+            (self.tree / "vendor/extra/mine/sepolicy/vendor/public/types.te").is_file()
+        )
+        self.assertEqual(
+            lines, ["BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/mine/sepolicy/vendor"]
+        )
+
+    def test_a_flat_file_beside_the_vendor_subdirectory_installs_both(self):
+        root = self.stack(
+            {
+                "modules/mine/overlay/sepolicy/mine.te": "type mine_t;\n",
+                "modules/mine/overlay/sepolicy/vendor/mine.te": "type mine_t;\n",
+            }
+        )
+        lines = integrate.overlay_files(self.tree, self.selection(root))
+        self.assertEqual(
+            lines,
+            [
+                "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += vendor/extra/mine/sepolicy",
+                "BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/mine/sepolicy/vendor",
+            ],
+        )
+
+    def test_an_empty_sepolicy_directory_writes_nothing(self):
+        root = self.stack({})
+        (root / "modules/mine/overlay/sepolicy").mkdir(parents=True)
+        lines = integrate.overlay_files(self.tree, self.selection(root))
+        self.assertEqual(lines, [])
+
+    def test_another_subdirectory_is_refused(self):
+        root = self.stack(
+            {
+                "modules/mine/overlay/sepolicy/other/mine.te": "type mine_t;\n",
+            }
+        )
+        with self.assertRaises(integrate.IntegrationError) as caught:
+            integrate.overlay_files(self.tree, self.selection(root))
+        self.assertIn("sepolicy subdirectory", str(caught.exception))
+
+
+class TargetAbiTest(unittest.TestCase):
+    """The ABI the apps module resolves, the rules the build applies to the
+    same board files: an explicit option wins, a single TARGET_CPU_ABI is
+    used, an ambiguous one refuses, and the ABI the build derives from
+    TARGET_ARCH when no board file sets one."""
+
+    def boards(self, name, text):
+        tree = self.tmp / name
+        (tree / "device/vendor/board").mkdir(parents=True)
+        (tree / "device/vendor/board/BoardConfig.mk").write_text(text, encoding="utf-8")
+        return tree
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def test_the_board_value_of_target_cpu_abi(self):
+        tree = self.boards("single", "TARGET_CPU_ABI := arm64-v8a\n")
+        self.assertEqual(integrate.target_abi(tree, "auto"), "arm64-v8a")
+
+    def test_an_ambiguous_board_value_refuses(self):
+        tree = self.boards(
+            "two", "TARGET_CPU_ABI := arm64-v8a\nTARGET_CPU_ABI := armeabi-v7a\n"
+        )
+        self.assertEqual(integrate.target_abi(tree, "auto"), "")
+
+    def test_the_arch_the_build_derives_the_abi_from(self):
+        tree = self.boards("arch", "TARGET_ARCH := arm64\n")
+        self.assertEqual(integrate.target_abi(tree, "auto"), "arm64-v8a")
+
+    def test_an_arch_the_toolchain_has_no_abi_for_stays_refused(self):
+        tree = self.boards("exotic", "TARGET_ARCH := riscv64\n")
+        self.assertEqual(integrate.target_abi(tree, "auto"), "")
+
+    def test_an_explicit_option_wins_without_board_files(self):
+        tree = self.tmp / "empty"
+        self.assertEqual(integrate.target_abi(tree, "x86"), "x86")
+
+    def test_no_board_words_and_no_explicit_option_stay_refused(self):
+        tree = self.boards("nothing", "# nothing sets the abi\n")
+        self.assertEqual(integrate.target_abi(tree, "auto"), "")
+
+
+class TargetAbiBuildAnswerTest(unittest.TestCase):
+    """The build's own TARGET_CPU_ABI wins over the board guessing: the value
+    the build itself exported is the one answer a full tree supports."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.board = self.tmp / "device/vendor/board"
+        self.board.mkdir(parents=True)
+        (self.board / "BoardConfig.mk").write_text(
+            "TARGET_CPU_ABI := arm64-v8a\n", encoding="utf-8"
+        )
+
+    def test_the_build_answer_wins_even_over_ambiguous_boards(self):
+        # The tree of a whole LineageOS checkout: many devices, many answers;
+        # the board guessing cannot answer, the build can.
+        (self.board / "BoardConfig.mk").write_text(
+            "TARGET_CPU_ABI := arm64-v8a\nTARGET_CPU_ABI := x86\n",
+            encoding="utf-8",
+        )
+        (self.tmp / "device/vendor/other").mkdir(parents=True)
+        (self.tmp / "device/vendor/other/BoardConfig.mk").write_text(
+            "TARGET_CPU_ABI := armeabi-v7a\n", encoding="utf-8"
+        )
+        with mock.patch.dict(os.environ, {"TARGET_CPU_ABI": "arm64-v8a"}):
+            self.assertEqual(integrate.target_abi(self.tmp, "auto"), "arm64-v8a")
+
+    def test_the_board_guessing_says_no_without_the_build_answer(self):
+        (self.board / "BoardConfig.mk").write_text(
+            "TARGET_CPU_ABI := arm64-v8a\nTARGET_CPU_ABI := x86\n",
+            encoding="utf-8",
+        )
+        env = {k: v for k, v in os.environ.items() if k != "TARGET_CPU_ABI"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(integrate.target_abi(self.tmp, "auto"), "")
+
+    def test_an_empty_build_answer_falls_back_to_the_boards(self):
+        with mock.patch.dict(os.environ, {"TARGET_CPU_ABI": ""}):
+            self.assertEqual(integrate.target_abi(self.tmp, "auto"), "arm64-v8a")
+
+    def test_an_explicit_option_beats_the_build_answer(self):
+        with mock.patch.dict(os.environ, {"TARGET_CPU_ABI": "arm64-v8a"}):
+            self.assertEqual(integrate.target_abi(self.tmp, "x86"), "x86")

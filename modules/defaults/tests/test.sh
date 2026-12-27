@@ -95,7 +95,12 @@ CEOF
 chmod +x "$shims/cmd"
 cat > "$shims/getprop" <<'GPS2EOF'
 #!/bin/sh
-val=$(cat "${DEFAULTS_SVC_FILE:-/dev/null}" 2>/dev/null)
+echo "$1" >> "$GETPROP_LOG"
+case $1 in
+    vendor.post_boot.parsed) f=${DEFAULTS_PARSED_FILE:-} ;;
+    *) f=${DEFAULTS_SVC_FILE:-} ;;
+esac
+val=$(cat "$f" 2>/dev/null)
 if [ -n "$val" ]; then printf '%s\n' "$val"; fi
 GPS2EOF
 chmod +x "$shims/getprop"
@@ -111,6 +116,14 @@ LOG2EOF
 chmod +x "$shims/log"
 : > "$work/sleeps"
 export SLEEP_LOG="$work/sleeps"
+: > "$work/parsed-unset"
+: > "$work/parsed-set"
+printf 1 > "$work/parsed-set"
+export DEFAULTS_PARSED_FILE="$work/parsed-unset"
+# every getprop read is logged, so a test can pin which signal was polled
+GETPROP_LOG=$work/getprops.log
+: > "$GETPROP_LOG"
+export GETPROP_LOG
 printf stopped > "$work/init_svc"
 export DEFAULTS_SVC_FILE="$work/init_svc"
 
@@ -204,10 +217,18 @@ run_swap() {
     sh "$root/modules/defaults/overlay/init/defaults-swappiness.sh" 2>"$work/err2" >/dev/null
 }
 
-# 7. the configured value is written
+# 7. the configured value is written, resolved by the vendor completion prop:
+# no kernel-post-boot state read behind it (the svc read is denied to the
+# helper's domain on the Thor, tk-ef0a60)
 printf 'vm_swappiness=7\n' >> "$conf"
-run_swap || fail "swappiness run failed"
+: > "$GETPROP_LOG"
+DEFAULTS_PARSED_FILE="$work/parsed-set" run_swap || fail "swappiness run failed"
 [ "$(cat "$proc")" = 7 ] || fail "swappiness value"
+[ "$(head -n 1 "$GETPROP_LOG")" = vendor.post_boot.parsed ] \
+    || fail "swappiness wait: the vendor completion prop is not polled first ($(head -n 1 "$GETPROP_LOG"))"
+if grep -q 'init.svc.kernel-post-boot' "$GETPROP_LOG"; then
+    fail "swappiness wait: the svc state was polled although the prop resolved"
+fi
 
 # 8. without the key: the old value kept and a log line
 cp "$conf" "$conf.bak"
@@ -222,9 +243,10 @@ DEFAULTS_PROC="$work/absent/swappiness" run_swap || fail "swappiness unwritable 
 has "$work/err2" 'not writable' 'swappiness unwritable stderr'
 [ "$(cat "$proc")" = 7 ] || fail "the unwritable run touched the node"
 
-# 10. the boot race (backport of the tk-ef0a60 boot gating): the helper
-# waits for the vendor kernel-post-boot oneshot (bounded 120 s) and the rc
-# triggers only what init dispatches: boot_completed and charger, never an
+# 10. the boot race (backport of the tk-ef0a60 gating): the helper polls the
+# vendor completion prop first (set after the vendor's swappiness and governor
+# writes, readable where the init.svc status is denied to the domain) and the
+# rc triggers only what init dispatches: boot_completed and charger, never an
 # init.svc property.
 printf stopped > "$DEFAULTS_SVC_FILE"
 rc_path=$root/modules/defaults/overlay/init/defaults-swappiness.rc
@@ -232,15 +254,24 @@ has "$rc_path" 'on property:sys.boot_completed=1' 'rc (boot_completed trigger)'
 ! grep -qE "on property:init.svc" "$rc_path" || fail "rc: an init.svc trigger never acts (tk-ef0a60)"
 has "$rc_path" 'on charger' 'rc (charger trigger)'
 helper=$root/modules/defaults/overlay/init/defaults-swappiness.sh
-has "$helper" 'getprop init.svc.kernel-post-boot' 'helper (waits on the property value)'
+p=$(grep -n -F 'vendor.post_boot.parsed' "$helper" | head -n 1 | cut -d: -f1 || :)
+s=$(grep -n -F 'init.svc.kernel-post-boot' "$helper" | head -n 1 | cut -d: -f1 || :)
+[ -n "$p" ] && [ -n "$s" ] && [ "$p" -lt "$s" ] \
+    || fail "helper: the vendor completion prop is not polled before the svc state (parsed=$p svc=$s)"
+has "$helper" 'getprop vendor.post_boot.parsed' 'helper (waits on the vendor completion prop)'
+has "$helper" 'getprop init.svc.kernel-post-boot' 'helper (the svc state stays the fallback)'
 has "$helper" '-ge 120' 'helper (bounded wait)'
-# 11. the vendor post-boot already stopped: the helper writes its value
-DEFAULTS_SVC_FILE_READY=1 run_swap || fail "swappiness post-boot run failed"
+# 11. a tree without the parsed prop: the kernel-post-boot state is the
+# fallback signal, still after the prop was polled first
+: > "$GETPROP_LOG"
+DEFAULTS_PARSED_FILE="$work/parsed-unset" run_swap || fail "swappiness post-boot run failed"
 [ "$(cat "$proc")" = 12 ] || fail "swappiness post-boot value"
-# 12. the vendor oneshot never stops: bounded wait, no write, exit 1
+[ "$(head -n 1 "$GETPROP_LOG")" = vendor.post_boot.parsed ] \
+    || fail "fallback: the vendor completion prop is not polled first"
+# 12. neither signal: bounded wait, no write, exit 1
 printf running > "$DEFAULTS_SVC_FILE"
 : > "$SLEEP_LOG"
-DEFAULTS_SVC_FILE_READY=1 run_swap && fail "swappiness timeout run must fail"
+DEFAULTS_PARSED_FILE="$work/parsed-unset" run_swap && fail "swappiness timeout run must fail"
 has "$work/err2" 'never stopped' 'swappiness timeout stderr'
 [ "$(cat "$proc")" = 12 ] || fail "swappiness timeout kept the value"
 [ "$(wc -l < "$SLEEP_LOG")" -ge 120 ] || fail "the wait is bounded at 120 s"
