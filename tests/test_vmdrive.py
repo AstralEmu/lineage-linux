@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """The VM driver: an exited qemu is loud instead of a silent wait (L37)."""
 
@@ -31,11 +30,8 @@ class ReadUntilTest(unittest.TestCase):
         marker = vmdrive.read_until(proc, ["login:"], time.time() + 5)
         elapsed = time.monotonic() - started
         proc.kill()
-        proc.stdin.close()  # type: ignore[union-attr]
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.close()
         proc.stdout.close()
         self.assertIsNone(marker)
         self.assertLess(elapsed, 2.0, f"the wait ignored EOF for {elapsed:.1f}s")
-
-
-if __name__ == "__main__":
-    unittest.main()
