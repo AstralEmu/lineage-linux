@@ -115,7 +115,7 @@ checks() { # <terminal pinned checkout> <sepolicy pinned checkout> <staged input
     grep -Fq 'allow pc_containerd gpu_device:chr_file { getattr open read write map ioctl };' \
         "$sepolicy/private/pc_containerd.te" \
         || { printf "FAIL S3 the platform policy grants no GPU device access\n"; failed=1; }
-    if grep -qF 'turnip-kgsl' "$apk/build.sh" \
+    if grep -qF 'steam turnip-kgsl; do' "$apk/build.sh" \
         && grep -qF 'expected 4 packages' "$apk/build.sh"; then
         printf "%s\n" "ok S4 the apk repository builds the KGSL driver package"
     else
@@ -185,7 +185,7 @@ red no-kgsl-mount S1 containerd/src/mounts.c '/kgsl-3d0/d'
 red no-vulkan-list S2 containerd/src/basepkgs.c '/vulkan-loader vulkan-tools turnip-kgsl/s/vulkan-loader vulkan-tools//'
 red no-driver-name S2 containerd/src/basepkgs.c '/vulkan-loader vulkan-tools turnip-kgsl/s/ turnip-kgsl//'
 red no-gpu-policy S3 platform-patches/pc_containerd.te '/allow pc_containerd gpu_device:chr_file { getattr open read write map ioctl };/d'
-red no-build-entry S4 apk-repo/build.sh '/steam turnip-kgsl/s/ turnip-kgsl//'
+red no-build-entry S4 apk-repo/build.sh '/steam turnip-kgsl; do/s/ turnip-kgsl//'
 red no-apk-driver S5 apk-repo/turnip-kgsl/APKBUILD '/-Dfreedreno-kmds=kgsl/d'
 red no-resolver S6 apk-repo/apkrepo.py '/def resolve_turnip/ { s/def resolve_turnip/def resolve_xturnip/; }'
 red no-image-vulkan S7 image/build-image.sh '/packages_graphics/d'
