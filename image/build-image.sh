@@ -221,7 +221,8 @@ bash "$here/verify-image.sh" "$img_dir"
 	printf "apk-repo=%s (%s)\n" "$apk_repo" "$apk_repo_policy"
 	printf "distro=%s arch=arm64 variant=default\n" postmarketos
 } > "$out_dir/image-manifest.txt"
+mkdir -p "$out_dir/meta/1.0"
 printf "postmarketos;%s;arm64;default;%s;/images/postmarketos/%s/arm64/default/%s/\n" \
-	"${channel#v}" "$serial" "${channel#v}" "$serial" > "$out_dir/meta-index.txt"
+	"${channel#v}" "$serial" "${channel#v}" "$serial" > "$out_dir/meta/1.0/index-system"
 say "image: $img_dir/rootfs.tar.xz"
-say "index line: $(cat "$out_dir/meta-index.txt")"
+say "index line: $(cat "$out_dir/meta/1.0/index-system")"
