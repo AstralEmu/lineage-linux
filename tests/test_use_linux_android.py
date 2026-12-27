@@ -430,7 +430,7 @@ class IntegrateTest(Fixture):
             self.assertIn("exit 4", str(raised.exception))
             calls = log.read_text(encoding="utf-8").splitlines()
             joined = "\n".join(calls)
-            self.assertEqual(len(calls), 5, joined)
+            self.assertEqual(len(calls), 6, joined)
             self.assertIn("myimage", calls[0])
             self.assertIn(f"{self.tree.resolve()}:/tree", calls[0])
             self.assertIn("/stack/tools/platform_patches.py restore /tree", calls[0])
@@ -440,15 +440,15 @@ class IntegrateTest(Fixture):
             )
             self.assertIn("/stack/tools/local_manifest.py", calls[2])
             self.assertIn(
-                "/stack/tools/apps_module.py sepolicy-restore --tree /tree", calls[2]
+                "/stack/tools/apps_module.py sepolicy-restore --tree /tree", calls[3]
             )
             self.assertIn(
                 "/stack/tools/integrate.py apply /tree --source App --source Daemon",
-                calls[3],
+                calls[4],
             )
             self.assertIn(
                 "/stack/tools/integrate.py verify /tree --source App --source Daemon",
-                calls[4],
+                calls[5],
             )
             log.write_text("", encoding="utf-8")
             use_linux_android.run(
@@ -633,7 +633,7 @@ class AssetModuleTest(Fixture):
             for argv in calls
             if any("integrate.py" in str(token) for token in argv)
         ]
-        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(calls), 5)
         for argv in tools:
             self.assertIn(f"{anim.resolve()}:/assets/0:ro", argv)
             self.assertIn(f"{art.resolve()}:/assets/1:ro", argv)

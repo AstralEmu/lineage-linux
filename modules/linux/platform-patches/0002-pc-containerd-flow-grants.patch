@@ -34,10 +34,10 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
  # The daemon's listening socket (server.c) and its own stream sockets.
  allow pc_containerd pc_containerd_socket:sock_file { append getattr read write };
  allow pc_containerd self:unix_stream_socket create_stream_socket_perms;
-@@ -111,3 +123,11 @@ allow pc_containerd tmpfs:dir { write remove_name };
+@@ -110,3 +122,11 @@ allow pc_containerd self:netlink_audit_socket { create };
+ allow pc_containerd tmpfs:dir { write remove_name };
  allow pc_containerd tmpfs:file { append getattr ioctl unlink };
  allow pc_containerd tmpfs:sock_file { unlink };
- allow pc_containerd tmpfs:lnk_file { read };
 +
 +# The conf of the container profile (modules/container-profile): the ROM
 +# build puts the rendered options.conf at

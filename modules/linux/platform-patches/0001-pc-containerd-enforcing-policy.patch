@@ -189,4 +189,3 @@ new file mode 100644
 +allow pc_containerd tmpfs:dir { write remove_name };
 +allow pc_containerd tmpfs:file { append getattr ioctl unlink };
 +allow pc_containerd tmpfs:sock_file { unlink };
-+allow pc_containerd tmpfs:lnk_file { read };
