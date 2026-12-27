@@ -291,18 +291,6 @@ def set_state(dest, files):
     return "partial", applied
 
 
-def applied_prefix(dest, files):
-    """How many leading patches of the ordered set are applied (0 when none)."""
-    for count in range(len(files) - 1, 0, -1):
-        combined = combined_patch(files[:count])
-        try:
-            if git("apply", "-R", "--check", str(combined), cwd=str(dest))[0] == 0:
-                return count
-        finally:
-            combined.unlink()
-    return 0
-
-
 def restore_set(dest, files):
     """Take the patches off in reverse order; return (restored, already off)."""
     restored, already = 0, 0
@@ -319,25 +307,21 @@ def restore_set(dest, files):
         already = len(files)
     else:
         # A partly applied set (an apply killed midway, or a tree left by an older
-        # pin whose set was shorter) or a moved checkout. The set is an ordered
-        # chain: its leading patches are on, the rest are off, and an off patch may
-        # need the one before it, so each patch cannot be judged on its own. Take
-        # the applied prefix off as one patch, then the whole set must be off.
-        restored = applied_prefix(dest, files)
-        if restored:
-            combined = combined_patch(files[:restored])
-            try:
-                code, _, err = git("apply", "-R", str(combined), cwd=str(dest))
-            finally:
-                combined.unlink()
+        # pin) or a moved checkout. A pin can add patches anywhere in the order, so
+        # the applied ones are not always the leading ones: peel from the last one
+        # and take off each patch that reverses; what is absent does not reverse.
+        for patch in reversed(files):
+            if git("apply", "-R", "--check", str(patch), cwd=str(dest))[0] != 0:
+                continue
+            code, _, err = git("apply", "-R", str(patch), cwd=str(dest))
             if code != 0:
                 raise CheckError(
-                    f"{files[restored - 1].name}: git apply -R failed in {dest}: "
-                    f"{err.strip()}"
+                    f"{patch.name}: git apply -R failed in {dest}: {err.strip()}"
                 )
+            restored += 1
         if whole_set(dest, files) != "off":
             raise CheckError(
-                f"{files[restored].name}: {dest} holds neither side of this patch: "
+                f"{files[0].name}: {dest} holds neither side of this patch set: "
                 "the checkout moved or something else changed it"
             )
         already = len(files) - restored

@@ -384,6 +384,23 @@ class PatchsetTest(unittest.TestCase):
             self.git(self.tmp / "cache" / "Demo", "status", "--porcelain"), ""
         )
 
+    def test_restore_takes_off_a_set_that_gained_a_patch_in_its_middle(self):
+        # A pin bump can add a patch that sorts between two patches the tree already
+        # carries (duplicate numbers in PcTerminal): the applied set has a hole.
+        self.add_patch("0003-change-again.patch", "change.txt", "two", "three")
+        self.run_tool("restore", "--cache", self.cache())
+        for name in ("0001-change.patch", "0003-change-again.patch"):
+            self.git(
+                f"{self.cache()}/Demo", "apply", str(self.patches / "Demo" / name)
+            )
+        self.add_patch("0002-inserted.patch", "other.txt", "x", "y")
+        code, out, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("2 restored, 1 already off", out)
+        self.assertEqual(
+            self.git(self.tmp / "cache" / "Demo", "status", "--porcelain"), ""
+        )
+
     def test_restore_reports_a_checkout_that_moved(self):
         self.run_tool("apply", "--cache", self.cache())
         self.cached_file().write_text("other\n", encoding="utf-8")
