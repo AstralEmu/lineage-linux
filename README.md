@@ -250,7 +250,21 @@ The extra apk repository line is enabled only when its index is reachable and it
 teaches the daemon to provision the postmarketOS image like an Alpine one (apk, PipeWire): without
 it a first-boot container would install no sound or graphics stack. The daemon patch set
 (`modules/linux/patches`) is what a ROM build applies to the pinned daemon, so it carries the
-postmarketOS profile and the embedded-image provisioning (0010 and 0009).
+postmarketOS profile, the Vulkan stack the containers install (L55), and the
+embedded-image provisioning (0013 and 0012).
+
+The Adreno GPU of the console reaches the containers: `pc-containerd` bind-mounts
+`/dev/kgsl-3d0` next to the other host devices
+(`modules/linux/patches/PcTerminal/0016-containerd-kgsl-host-device.patch`, an optional
+node, and the mount plan of the daemon is only as wide as the node list), the platform
+policy of the daemon grants the node the Vulkan driver opens
+(`modules/linux/platform-patches/0003-pc-containerd-gpu-device.patch`), and the pmOS
+profile installs `vulkan-loader`, `vulkan-tools` and the `turnip-kgsl` driver package of
+the project apk repository (0017 and above; the image adds the two distro packages and the
+driver when that repository is enabled). The driver is a package of the project apk
+repository because Alpine's `mesa-vulkan-freedreno` 26.3.2 (v3.25, read from the package
+2026-12-27) is built with `-Dfreedreno-kmds=msm,virtio` and carries no KGSL backend: the
+flags the device run of L1 proved are the recipe's.
 
 ## The container shipped in the ROM (L37)
 

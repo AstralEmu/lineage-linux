@@ -54,6 +54,9 @@ STEAMRT_VERSION = re.compile(r"\d+\.\d+\.\d{8}\.\d+")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 COMMIT_HEX = re.compile(r"[0-9a-f]{40}")
 LAUNCHER_TARBALL = re.compile(r"steam_(\d+(?:\.\d+)+)\.tar\.gz")
+MESA_RELEASES = "https://gitlab.freedesktop.org/api/v4/projects/mesa%2Fmesa/releases"
+MESA_ARCHIVE = "https://archive.mesa3d.org"
+MESA_TAG = re.compile(r"mesa-(\d+(?:\.\d+)+)$")
 
 
 class ResolveError(Exception):
@@ -426,6 +429,36 @@ def resolve_steam(fetcher, srcdest):
     return {"pkgver": pkgver, "block": render_block([("pkgver", pkgver)])}
 
 
+def mesa_version(text):
+    """The newest Mesa release the FDO API lists: the first release-candidate
+    skip makes the tag of the newest real release the driver (the list is
+    ordered newest first)."""
+    releases = json.loads(_text(text))
+    if not isinstance(releases, list) or not releases:
+        raise ResolveError("the Mesa releases response is not a list")
+    for release in releases:
+        match = MESA_TAG.fullmatch(str((release or {}).get("tag_name") or ""))
+        if match:
+            return match.group(1)
+    raise ResolveError("no Mesa release in the FDO API response")
+
+
+def resolve_turnip(fetcher, srcdest):
+    """The source of turnip-kgsl (L55): the newest Mesa release tarball."""
+    pkgver = mesa_version(_text(fetcher.get(f"{MESA_RELEASES}?per_page=20")))
+    tarball = f"mesa-{pkgver}.tar.xz"
+    url = f"{MESA_ARCHIVE}/{tarball}"
+    sha512 = ensure_source(fetcher, srcdest, url, tarball)
+    block = render_block(
+        [
+            ("pkgver", pkgver),
+            ("_mesa_url", url),
+            ("_mesa_sha512", sha512),
+        ]
+    )
+    return {"pkgver": pkgver, "block": block}
+
+
 def resolve_all(recipes, srcdest, fetcher):
     recipes = Path(recipes)
     Path(srcdest).mkdir(parents=True, exist_ok=True)
@@ -440,6 +473,9 @@ def resolve_all(recipes, srcdest, fetcher):
     steam = resolve_steam(fetcher, srcdest)
     apply_apkbuild(recipes / "steam" / "APKBUILD", steam["block"])
     versions["steam"] = steam["pkgver"]
+    turnip = resolve_turnip(fetcher, srcdest)
+    apply_apkbuild(recipes / "turnip-kgsl" / "APKBUILD", turnip["block"])
+    versions["turnip-kgsl"] = turnip["pkgver"]
     return versions
 
 

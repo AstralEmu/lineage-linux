@@ -5,7 +5,8 @@ name: apk-repo
 #
 # What rolls: the latest FEX release tag and its submodules, the SteamRT4
 # arm64 SDK sysroot, Valve Steam Linux Runtime 4 for arm64 from
-# latest-public-stable, and the newest Valve steam-launcher version. The
+# latest-public-stable, the newest Valve steam-launcher version and the
+# newest Mesa release (the turnip-kgsl driver of the containers, L55). The
 # versions are resolved at build time (apk-repo/apkrepo.py resolve); nothing
 # is pinned in the repository. Weekly cron, pushes and manual runs rebuild.
 # There is no pull-request trigger: the signing secrets are only exposed to
@@ -23,8 +24,8 @@ name: apk-repo
 # Where the repository is meant to be used: a distro image adds
 # https://astralemu.github.io/lineage-linux/apk/$arch as an apk repository
 # (with the published linux-android.rsa.pub in /etc/apk/keys), so Discover and
-# PackageKit list fex-emu, steam-runtime-arm64 and steam and installing Steam
-# stays the user choice. That image wiring is not in this repository yet.
+# PackageKit list fex-emu, steam-runtime-arm64, steam and turnip-kgsl and
+# installing Steam stays the user choice. That image wiring is not in this repository yet.
 # The Steam client is not redistributed: the steam package downloads it from
 # Valve at install time.
 on:
