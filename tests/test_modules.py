@@ -235,6 +235,10 @@ class DeclarationTest(FakeRepo):
             (lambda c: c["modules"][0]["sources"].append("App"), "listed twice"),
             (lambda c: c["modules"][0]["sources"].append("Nope"), "unknown source"),
             (
+                lambda c: c["modules"][0].__setitem__("sources", "App"),
+                "sources must be a list of source names",
+            ),
+            (
                 lambda c: c["modules"][0].__setitem__("sources", []),
                 "without sources declares no patches",
             ),
@@ -243,6 +247,10 @@ class DeclarationTest(FakeRepo):
                 "patches must be",
             ),
             (lambda c: c["modules"][0].__setitem__("patches", "../x"), "relative path"),
+            (
+                lambda c: c["modules"][1].pop("patches"),
+                "must declare exactly",
+            ),
             (
                 lambda c: c["modules"][0].__setitem__("files", "x"),
                 "files must be a list",
@@ -648,6 +656,11 @@ class RealLinuxModuleTest(unittest.TestCase):
         shutil.copytree(ROOT / "modules", self.stack / "modules")
         shutil.rmtree(self.stack / "modules/linux/patches")
         (self.stack / "modules/linux/patches").mkdir()
+        shutil.copytree(
+            ROOT / "modules/branding",
+            self.stack / "modules/branding",
+            dirs_exist_ok=True,
+        )
         self.tree = self.tmp / "tree"
         (self.tree / ".repo").mkdir(parents=True)
         device = self.tree / "device/vendor/board"
@@ -679,9 +692,9 @@ class RealLinuxModuleTest(unittest.TestCase):
                 "external/zstd/Android.bp",
                 'cc_library {\n    name: "libzstd",\n}\n',
             ),
-            "Launcher3": (
-                "packages/apps/Launcher3/Android.bp",
-                APP_BP.replace('name: "App"', 'name: "Launcher3QuickStep"'),
+            "frameworks": (
+                "frameworks/base/README.txt",
+                "frameworks/base is a patch-only source: no product module.\n",
             ),
         }
         for name, (rel, text) in blueprints.items():
@@ -734,6 +747,7 @@ class RealLinuxModuleTest(unittest.TestCase):
             "packages/apps/PcWayland",
             "packages/apps/PcTerminal",
             "external/zstd",
+            "frameworks/base",
         ):
             self.assertIn(f'path="{path}"', manifest)
         product = (self.tree / "vendor/extra/linux/product.mk").read_text(
@@ -800,7 +814,8 @@ class RealLinuxModuleTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn(
             "no module named nope in the contract "
-            "(declared: apps, defaults, dock, filesystems, linux, pixel-shift)",
+            "(declared: adaptive-refresh, apps, branding, container-profile, "
+            "defaults, dock, filesystems, linux, pc-hid, pc-image, pixel-shift)",
             err,
         )
 
@@ -808,11 +823,23 @@ class RealLinuxModuleTest(unittest.TestCase):
         declared = modules.load(ROOT / "contract/interfaces.json")
         self.assertEqual(
             sorted(declared),
-            ["apps", "defaults", "dock", "filesystems", "linux", "pixel-shift"],
+            [
+                "adaptive-refresh",
+                "apps",
+                "branding",
+                "container-profile",
+                "defaults",
+                "dock",
+                "filesystems",
+                "linux",
+                "pc-hid",
+                "pc-image",
+                "pixel-shift",
+            ],
         )
         self.assertEqual(
             declared["linux"]["sources"],
-            ["PcWayland", "PcTerminal", "zstd", "Launcher3"],
+            ["PcWayland", "PcTerminal", "zstd", "frameworks"],
         )
         self.assertEqual(declared["filesystems"]["sources"], ["vold"])
         code, out, err = run_tool(local_manifest, ["--module", "linux", "--check"])
@@ -972,7 +999,7 @@ class RealFilesystemsModuleTest(unittest.TestCase):
         self.assertEqual(before, self.tree_bytes())
 
     def test_a_sepolicy_subdirectory_is_refused(self):
-        self.stack_mkdir = self.stack / "modules/filesystems/overlay/sepolicy/vendor"
+        self.stack_mkdir = self.stack / "modules/filesystems/overlay/sepolicy/stray"
         self.stack_mkdir.mkdir(parents=True)
         (self.stack_mkdir / "stray.te").write_text("x\n", encoding="utf-8")
         code, _, err = self.call_integrate(
@@ -985,6 +1012,37 @@ class RealFilesystemsModuleTest(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("a sepolicy subdirectory of module filesystems", err)
+
+    def test_the_vendor_subdirectory_installs_and_applies(self):
+        self.stack_mkdir = self.stack / "modules/filesystems/overlay/sepolicy/vendor"
+        self.stack_mkdir.mkdir(parents=True)
+        (self.stack_mkdir / "files.te").write_text("x\n", encoding="utf-8")
+        (self.stack_mkdir / "public").mkdir()
+        (self.stack_mkdir / "public" / "types.te").write_text("y\n", encoding="utf-8")
+        code, _, err = self.call_integrate(
+            "apply", str(self.tree), "--module", "filesystems"
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertTrue(
+            (self.tree / "vendor/extra/filesystems/sepolicy/vendor/files.te").is_file()
+        )
+        self.assertTrue(
+            (
+                self.tree / "vendor/extra/filesystems/sepolicy/vendor/public/types.te"
+            ).is_file()
+        )
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/filesystems/sepolicy/vendor",
+            board,
+        )
+        code, out, err = self.call_integrate(
+            "verify", str(self.tree), "--module", "filesystems"
+        )
+        self.assertEqual((code, err), (0, ""), err)
+        self.assertIn("matches this repository", out)
 
     def test_verify_reports_a_changed_sepolicy_file(self):
         self.call_integrate("apply", str(self.tree), "--module", "filesystems")

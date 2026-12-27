@@ -1,0 +1,15 @@
+diff --git a/containerd/sepolicy/private/pc_containerd.te b/containerd/sepolicy/private/pc_containerd.te
+--- a/containerd/sepolicy/private/pc_containerd.te
++++ b/containerd/sepolicy/private/pc_containerd.te
+@@ -54,3 +54,11 @@
+ #   domain.te forbids to every domain but init, kernel and recovery (neverallow ... block_device:blk_file
+ #   { open read write }): the watcher needs a domain of its own that is not a coredomain, or a relabel of the
+ #   disks it reads.
++
++# The conf of the container profile (modules/container-profile): the ROM
++# build puts the rendered options.conf at
++# /system_ext/etc/container-profile/options.conf, a plain file of
++# /system_ext that the platform labels system_file, and the daemon reads
++# the container_profile key at every start and exec. The one rule the
++# profile needs, on its dedicated domain.
++allow pc_containerd system_file:file { getattr open read };

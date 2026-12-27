@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -355,7 +356,7 @@ class IntegrateTest(Fixture):
         log = self.tmp / "nopatch.log"
         bindir = self.tmp / "bin-nopatch"
         bindir.mkdir()
-        # A failing podman proves no restore call was made: the first call is the manifest.
+        # The source has no patch set: no per-source restore call, and the whole caller list is asserted below.
         engine = bindir / "podman"
         engine.write_text(
             f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log}\nexit 0\n",
@@ -375,11 +376,14 @@ class IntegrateTest(Fixture):
                 out=lambda _l: None,
             )
         lines = log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(len(lines), 4, lines)
         self.assertIn("/stack/tools/platform_patches.py restore /tree", lines[0])
         self.assertIn("/stack/tools/local_manifest.py", lines[1])
         self.assertIn(
-            "/stack/tools/integrate.py apply /tree --source NoPatch", lines[2]
+            "/stack/tools/apps_module.py sepolicy-restore --tree /tree", lines[2]
+        )
+        self.assertIn(
+            "/stack/tools/integrate.py apply /tree --source NoPatch", lines[3]
         )
 
     def test_unknown_sources_and_bad_engine_are_refused(self):
@@ -436,6 +440,9 @@ class IntegrateTest(Fixture):
             )
             self.assertIn("/stack/tools/local_manifest.py", calls[2])
             self.assertIn(
+                "/stack/tools/apps_module.py sepolicy-restore --tree /tree", calls[2]
+            )
+            self.assertIn(
                 "/stack/tools/integrate.py apply /tree --source App --source Daemon",
                 calls[3],
             )
@@ -455,7 +462,10 @@ class IntegrateTest(Fixture):
                 out=lambda _l: None,
             )
             calls = log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len([c for c in calls if "verify" in c]), 0)
+            # The engine records its $PWD before the arguments: a checkout path
+            # that carries "verify" must not read as a verify call.
+            args = [" ".join(c.split()[1:]) for c in calls]
+        self.assertEqual(len([c for c in args if "verify" in c]), 0)
 
 
 class MainTest(Fixture):
@@ -520,6 +530,168 @@ class MainTest(Fixture):
         self.assertEqual(exited.exception.code, 0)
 
 
+class AssetModuleTest(Fixture):
+    """The asset module of the contract: no manifest, no sync, the options go through."""
+
+    def setUp(self):
+        super().setUp()
+        contract_file = self.stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        contract["modules"] = [
+            {
+                "name": "branding",
+                "description": "the caller's own branding",
+                "sources": [],
+                "files": ["modules/branding/README.md"],
+            }
+        ]
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+        (self.stack / "modules/branding").mkdir(parents=True)
+        (self.stack / "modules/branding/README.md").write_text(
+            "# branding\n", encoding="utf-8"
+        )
+        self.recovery = self.tree / "bootable/recovery"
+        (self.recovery / "recovery_ui").mkdir(parents=True)
+        (self.recovery / "recovery_ui/screen_ui.cpp").write_text(
+            "void ScreenRecoveryUI::SetColor(UIElement e) const {\n}\n",
+            encoding="utf-8",
+        )
+        git("init", "-q", ".", cwd=self.recovery)
+        git("add", "-A", cwd=self.recovery)
+        git(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+            cwd=self.recovery,
+        )
+
+    def run_asset(self, **kwargs):
+        out = io.StringIO()
+        options = {
+            "engine": "host",
+            "sync": False,
+            "module": "branding",
+            "out": out.write,
+        }
+        options.update(kwargs)
+        use_linux_android.run(self.tree, self.stack, **options)
+        return out.getvalue()
+
+    def test_an_asset_module_runs_without_a_manifest_or_a_sync(self):
+        out = self.run_asset()
+        self.assertEqual(
+            sorted(p.name for p in (self.tree / ".repo/local_manifests").iterdir()),
+            ["branding.xml", "caller.xml"],
+        )
+        self.assertIn("use_linux_android: ", out)
+        self.assertIn(": branding", out)
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("branding", board)
+        self.assertNotIn("TARGET_BOOTANIMATION", board)
+
+    def test_the_options_reach_the_tree(self):
+        anim = self.tmp / "bootanimation.zip"
+        with zipfile.ZipFile(anim, "w") as archive:
+            archive.writestr("desc.txt", "10 10 1\np 0 0 p0\n")
+        self.run_asset(bootanimation=str(anim))
+        board = (self.tree / "vendor/extra/BoardConfigExtra.mk").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "TARGET_BOOTANIMATION := vendor/extra/branding/bootanimation.zip",
+            board,
+        )
+        self.assertEqual(
+            (self.tree / "vendor/extra/branding/bootanimation.zip").read_bytes(),
+            anim.read_bytes(),
+        )
+
+    def test_a_container_sees_the_assets_of_the_caller(self):
+        anim = self.tmp / "outside" / "bootanimation.zip"
+        art = self.tmp / "outside" / "art"
+        art.mkdir(parents=True)
+        anim.write_bytes(b"zip")
+        calls = []
+        with mock.patch.object(
+            use_linux_android.subprocess,
+            "run",
+            lambda argv, **_: calls.append(argv) or mock.Mock(returncode=0),
+        ):
+            self.run_asset(
+                engine="podman",
+                bootanimation=os.path.relpath(anim),
+                recovery_images=str(art),
+            )
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
+        self.assertEqual(len(calls), 4)
+        for argv in tools:
+            self.assertIn(f"{anim.resolve()}:/assets/0:ro", argv)
+            self.assertIn(f"{art.resolve()}:/assets/1:ro", argv)
+            self.assertEqual(argv[argv.index("--bootanimation") + 1], "/assets/0")
+            self.assertEqual(argv[argv.index("--recovery-images") + 1], "/assets/1")
+
+    def test_a_missing_asset_is_refused_before_the_engine_runs(self):
+        for name in ("bootanimation", "recovery_images"):
+            with self.assertRaises(use_linux_android.StackError) as raised:
+                self.run_asset(**{name: str(self.tmp / "absent")})
+            self.assertIn("no such file or directory", str(raised.exception))
+
+    def test_the_picture_and_colour_options_reach_the_tools(self):
+        art = self.tmp / "art"
+        art.mkdir()
+        calls = []
+        with mock.patch.object(
+            use_linux_android.subprocess,
+            "run",
+            lambda argv, **_: calls.append(argv) or mock.Mock(returncode=0),
+        ):
+            self.run_asset(recovery_images=str(art), recovery_colors="HEADER=#111111")
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
+        for argv in tools:
+            self.assertEqual(argv[argv.index("--recovery-images") + 1], str(art))
+            self.assertEqual(
+                argv[argv.index("--recovery-colors") + 1], "HEADER=#111111"
+            )
+
+    def test_the_diagnostics_directory_reaches_the_tools(self):
+        root = self.tmp / "diag"
+        (root / "packages/apps/SetupWizard").mkdir(parents=True)
+        calls = []
+        with mock.patch.object(
+            use_linux_android.subprocess,
+            "run",
+            lambda argv, **_: calls.append(argv) or mock.Mock(returncode=0),
+        ):
+            self.run_asset(diagnostics=str(root))
+        tools = [
+            argv
+            for argv in calls
+            if any("integrate.py" in str(token) for token in argv)
+        ]
+        self.assertTrue(tools, calls)
+        for argv in tools:
+            self.assertEqual(argv[argv.index("--diagnostics") + 1], str(root))
+
+    def test_the_sources_of_an_asset_module_are_refused(self):
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            self.run_asset(sources="App")
+        self.assertIn("has no sources", str(raised.exception))
+
+
 class ModulesPlanTest(unittest.TestCase):
     """The --modules plan: every declared module, or the named ones (L31)."""
 
@@ -567,8 +739,8 @@ class ModulesPlanTest(unittest.TestCase):
         self.assertEqual(
             use_linux_android.plan_modules(stack, "alpha", "", ""),
             [
-                ("alpha", stack / "modules/alpha/patches", ["App"], True),
-                ("beta", None, [], True),
+                ("alpha", stack / "modules/alpha/patches", ["App"], True, False),
+                ("beta", None, [], True, False),
             ],
         )
 
@@ -577,8 +749,8 @@ class ModulesPlanTest(unittest.TestCase):
         self.assertEqual(
             use_linux_android.plan_modules(stack, "alpha", "", "beta alpha"),
             [
-                ("beta", None, [], True),
-                ("alpha", stack / "modules/alpha/patches", ["App"], True),
+                ("beta", None, [], True, False),
+                ("alpha", stack / "modules/alpha/patches", ["App"], True, False),
             ],
         )
 
@@ -616,7 +788,7 @@ class ModulesPlanTest(unittest.TestCase):
         )
         self.assertEqual(
             use_linux_android.plan_modules(stack, "linux", "App"),
-            [("linux", None, ["App"], False)],
+            [("linux", None, ["App"], False, False)],
         )
 
 
@@ -657,6 +829,35 @@ class ModulesRunTest(Fixture):
         options.update(kwargs)
         use_linux_android.run(self.tree, self.stack, "", **options)
         return out.getvalue()
+
+    def test_the_assets_apply_to_a_single_module_only(self):
+        """The caller's asset options cannot mix into several modules."""
+        stack = self.stack
+        (stack / "modules/also/patches/App").mkdir(parents=True)
+        shutil.copy(
+            stack / "modules/both/patches/App/0001-app-readme.patch",
+            stack / "modules/also/patches/App/0001-app-readme.patch",
+        )
+        shutil.copy(stack / "modules/both/README.md", stack / "modules/also/README.md")
+        shutil.copy(
+            stack / "modules/both/manifest.xml", stack / "modules/also/manifest.xml"
+        )
+        contract_file = stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        also = dict(contract["modules"][0])
+        also["name"] = "also"
+        also["files"] = [
+            relative.replace("modules/both", "modules/also")
+            for relative in also["files"]
+        ]
+        also["patches"] = also["patches"].replace("modules/both", "modules/also")
+        contract["modules"].append(also)
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+        anim = self.tmp / "bootanimation.zip"
+        anim.write_bytes(b"zip")
+        with self.assertRaises(use_linux_android.StackError) as raised:
+            self.run_tool(modules_text="both also", bootanimation=str(anim))
+        self.assertIn("the caller's assets apply to one module", str(raised.exception))
 
     def test_modules_run_writes_the_module_manifest_and_the_patch(self):
         out = self.run_tool(modules_text="both")
@@ -732,3 +933,137 @@ class ModulesRunTest(Fixture):
             (self.tree / "apps/App/README.md").read_text(encoding="utf-8"),
             "app\n",
         )
+
+
+class AppsFixture(Fixture):
+    """A contract with a generator module (the apps module of the ROM) and a
+    plain module besides it: the shapes the ROM run feeds (ROM run
+    51881721606's follow-up)."""
+
+    def setUp(self):
+        super().setUp()
+        stack = self.stack
+        (stack / "modules/other/patches/App").mkdir(parents=True)
+        shutil.copy(
+            stack / "patches/App/0001-app-readme.patch",
+            stack / "modules/other/patches/App/0001-app-readme.patch",
+        )
+        (stack / "modules/other/README.md").write_text("other\n", encoding="utf-8")
+        (stack / "modules/other/manifest.xml").write_text(
+            "<manifest />\n", encoding="utf-8"
+        )
+        (stack / "modules/store").mkdir()
+        (stack / "modules/store/README.md").write_text("store\n", encoding="utf-8")
+        (stack / "modules/store/manifest.xml").write_text(
+            "<manifest />\n", encoding="utf-8"
+        )
+        contract_file = stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        contract["modules"] = [
+            {
+                "name": "store",
+                "description": "the generator module",
+                "sources": [],
+                "files": [
+                    "modules/store/README.md",
+                    "modules/store/manifest.xml",
+                ],
+                "options": {
+                    "abi": {"description": "the target abi", "default": "auto"}
+                },
+                "generator": "apps",
+            },
+            {
+                "name": "other",
+                "description": "App and Daemon",
+                "sources": ["App", "Daemon"],
+                "patches": "modules/other/patches",
+                "files": [
+                    "modules/other/README.md",
+                    "modules/other/manifest.xml",
+                ],
+            },
+        ]
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+
+    def run_recorded(self, **kwargs):
+        """Run the driver behind a stub engine; return the recorded calls."""
+        log = self.tmp / "engine.log"
+        bindir = self.tmp / "bin-store"
+        bindir.mkdir()
+        engine = bindir / "podman"
+        engine.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + str(log) + "\nexit 0\n",
+            encoding="utf-8",
+        )
+        engine.chmod(0o755)
+        env = {"PATH": str(bindir) + os.pathsep + os.environ["PATH"]}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env):
+            use_linux_android.run(
+                self.tree,
+                self.stack,
+                "",
+                sync=False,
+                out=out.write,
+                engine="podman",
+                **kwargs,
+            )
+        return log.read_text(encoding="utf-8").splitlines()
+
+
+class AppsDeclarationRunTest(AppsFixture):
+    """The apps declaration travels to the generator module only."""
+
+    def test_the_store_json_reaches_only_the_generator_module(self):
+        calls = self.run_recorded(
+            apps='{"sources": [], "apps": [], "shizuku": true}',
+            modules_text="store other",
+        )
+        store = [line for line in calls if "--module store" in line]
+        other = [line for line in calls if "--module other" in line]
+        self.assertTrue(store, calls)
+        self.assertTrue(other, calls)
+        self.assertTrue(
+            [line for line in store if "--apps" in line],
+            "the generator module lost the apps declaration",
+        )
+        self.assertFalse(
+            [line for line in other if "--apps" in line],
+            "a module that is no generator received the apps declaration",
+        )
+
+    def test_the_single_generator_module_keeps_the_declaration(self):
+        calls = self.run_recorded(
+            module="store",
+            apps='{"sources": [], "apps": [], "shizuku": true}',
+        )
+        self.assertTrue(
+            [line for line in calls if "--apps" in line],
+            "the single generator module lost the apps declaration",
+        )
+
+    def test_an_empty_store_json_reaches_nobody(self):
+        calls = self.run_recorded(apps="", modules_text="store")
+        self.assertFalse([line for line in calls if "--apps" in line])
+
+
+class AppsPlanTest(AppsFixture):
+    """plan_modules carries the generator flag per module."""
+
+    def test_the_plan_carries_the_generator_flag_per_module(self):
+        plan = use_linux_android.plan_modules(self.stack, "store", "", "store other")
+        self.assertEqual((plan[0][0], plan[0][4]), ("store", True))
+        self.assertEqual((plan[1][0], plan[1][4]), ("other", False))
+
+    def test_the_single_named_generator_module_carries_the_flag(self):
+        plan = use_linux_android.plan_modules(self.stack, "store", "")
+        self.assertEqual((plan[0][0], plan[0][4]), ("store", True))
+
+    def test_the_unnamed_source_run_carries_no_flag(self):
+        (self.stack / "contract/interfaces.json").write_text(
+            json.dumps({"sources": self.contract}), encoding="utf-8"
+        )
+        plan = use_linux_android.plan_modules(self.stack, "App", "App")
+        self.assertFalse(plan[0][3])
+        self.assertFalse(plan[0][4])

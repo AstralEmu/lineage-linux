@@ -111,6 +111,76 @@ class PatchsetTest(unittest.TestCase):
         sets, problems = patchset.all_sets(contract, self.contract)
         self.assertEqual((sorted(sets), problems), (["Demo"], []))
 
+    def run_any_tool(self, command, contract, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = patchset.main([command, "--contract", str(contract), *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def add_patch_at(self, base, name, target, old, new, directory="Demo"):
+        body = (
+            f"diff --git a/{target} b/{target}\n--- a/{target}\n+++ b/{target}\n"
+            f"@@ -1 +1 @@\n-{old}\n+{new}\n"
+        )
+        destination = base / directory / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(body, encoding="utf-8")
+
+    def test_a_legacy_contract_reads_the_patches_of_its_own_repository(self):
+        saved = patchset.ROOT
+        self.addCleanup(setattr, patchset, "ROOT", saved)
+        patchset.ROOT = self.tmp
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        sources = json.loads(self.contract.read_text(encoding="utf-8"))["sources"]
+        contract = repo / "contract.json"
+        contract.write_text(json.dumps({"sources": sources}), encoding="utf-8")
+        self.add_patch_at(
+            repo / "patches", "0002-from-the-repo.patch", "change.txt", "one", "two"
+        )
+        sets, problems = patchset.all_sets(projects.load(str(contract)), contract)
+        self.assertEqual(
+            [patch.name for patch in sets["Demo"]], ["0002-from-the-repo.patch"]
+        )
+        self.assertEqual(problems, [])
+
+    def test_a_contract_in_the_contract_directory_reads_the_top_patches(self):
+        saved = patchset.ROOT
+        self.addCleanup(setattr, patchset, "ROOT", saved)
+        patchset.ROOT = self.tmp
+        repo = self.tmp / "contract-top"
+        (repo / "contract").mkdir(parents=True)
+        sources = json.loads(self.contract.read_text(encoding="utf-8"))["sources"]
+        contract = repo / "contract" / "interfaces.json"
+        contract.write_text(json.dumps({"sources": sources}), encoding="utf-8")
+        self.add_patch_at(
+            repo / "patches",
+            "0003-from-the-contract-top.patch",
+            "change.txt",
+            "one",
+            "two",
+        )
+        sets, problems = patchset.all_sets(projects.load(str(contract)), contract)
+        self.assertEqual(
+            [patch.name for patch in sets["Demo"]],
+            ["0003-from-the-contract-top.patch"],
+        )
+        self.assertEqual(problems, [])
+
+    def test_a_legacy_contract_is_refused_without_patches_of_its_repository(self):
+        saved = patchset.ROOT
+        self.addCleanup(setattr, patchset, "ROOT", saved)
+        patchset.ROOT = self.tmp
+        self.add_patch("0001-odd.patch", "change.txt", "one", "two", directory="Odd")
+        repo = self.tmp / "foreign"
+        repo.mkdir()
+        sources = json.loads(self.contract.read_text(encoding="utf-8"))["sources"]
+        contract = repo / "contract.json"
+        contract.write_text(json.dumps({"sources": sources}), encoding="utf-8")
+        code, _, err = self.run_any_tool("check", contract)
+        self.assertEqual(code, 2)
+        self.assertIn("no modules declared; pass --patches DIR", err)
+
     # -- check -----------------------------------------------------------------
     def test_check_accepts_a_valid_set(self):
         code, out, err = self.run_tool("check")
@@ -293,6 +363,41 @@ class PatchsetTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("1 restored, 1 already off", out)
         self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
+
+    def test_restore_takes_off_the_applied_prefix_before_a_dependent_patch(self):
+        # A runner tree keeps the patches of the previous pin (0001); the new set adds
+        # 0002 and 0003, and 0003 edits the line 0002 wrote. While 0002 is absent, 0003
+        # applies neither forward nor reversed, so it was reported as a moved checkout.
+        self.add_patch("0002-change-again.patch", "change.txt", "two", "three")
+        self.add_patch("0003-change-last.patch", "change.txt", "three", "four")
+        self.run_tool("restore", "--cache", self.cache())
+        self.git(
+            f"{self.cache()}/Demo",
+            "apply",
+            str(self.patches / "Demo" / "0001-change.patch"),
+        )
+        code, out, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("1 restored, 2 already off", out)
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
+        self.assertEqual(
+            self.git(self.tmp / "cache" / "Demo", "status", "--porcelain"), ""
+        )
+
+    def test_restore_takes_off_a_set_that_gained_a_patch_in_its_middle(self):
+        # A pin bump can add a patch that sorts between two patches the tree already
+        # carries (duplicate numbers in PcTerminal): the applied set has a hole.
+        self.add_patch("0003-change-again.patch", "change.txt", "two", "three")
+        self.run_tool("restore", "--cache", self.cache())
+        for name in ("0001-change.patch", "0003-change-again.patch"):
+            self.git(f"{self.cache()}/Demo", "apply", str(self.patches / "Demo" / name))
+        self.add_patch("0002-inserted.patch", "other.txt", "x", "y")
+        code, out, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("2 restored, 1 already off", out)
+        self.assertEqual(
+            self.git(self.tmp / "cache" / "Demo", "status", "--porcelain"), ""
+        )
 
     def test_restore_reports_a_checkout_that_moved(self):
         self.run_tool("apply", "--cache", self.cache())
@@ -483,7 +588,9 @@ class PatchsetTest(unittest.TestCase):
         notrepo = self.tmp / "notrepo"
         notrepo.mkdir()
         with self.assertRaises(patchset.projects.ProjectError) as caught:
-            patchset.require_clean(notrepo, "apply")
+            patchset.require_clean(
+                notrepo, "apply", [self.patches / "Demo" / "0001-change.patch"]
+            )
         self.assertIn("cannot read the working tree status", str(caught.exception))
 
     def test_a_rollback_failure_is_reported(self):
@@ -533,17 +640,41 @@ class PatchsetTest(unittest.TestCase):
             mock.patch.object(patchset, "git", side_effect=answers),
             self.assertRaises(patchset.CheckError) as caught,
         ):
-            patchset.restore_set(self.tmp, [patch])
+            patchset.restore_set(self.tmp, [patch, patch])
         self.assertIn("git apply -R failed", str(caught.exception))
 
-    def test_restore_refuses_changes_left_after_it(self):
+    def test_restore_refuses_a_change_left_in_a_patched_file(self):
+        patch = self.patches / "Demo" / "0001-change.patch"
+        answers = [(0, "", ""), (0, "", ""), (0, " M change.txt\n", "")]
+        with (
+            mock.patch.object(patchset, "git", side_effect=answers),
+            self.assertRaises(patchset.CheckError) as caught,
+        ):
+            patchset.restore_set(self.tmp, [patch])
+        self.assertIn("changes remain after the restore", str(caught.exception))
+
+    # A repository can be patched by two tools (the Astraloid branding patches and
+    # the Linux launcher patch share frameworks/base): a change in a file this set
+    # does not patch belongs to the other tool and is neither refused nor touched.
+    def test_restore_leaves_a_change_outside_the_patched_files(self):
         self.run_tool("apply", "--cache", self.cache())
-        (self.tmp / "cache" / "Demo" / "other.txt").write_text(
-            "changed\n", encoding="utf-8"
-        )
-        code, _, err = self.run_tool("restore", "--cache", self.cache())
-        self.assertEqual(code, 1)
-        self.assertIn("changes remain after the restore", err)
+        other = self.tmp / "cache" / "Demo" / "other.txt"
+        other.write_text("changed\n", encoding="utf-8")
+        code, out, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("1 restored, 0 already off", out)
+        self.assertEqual(other.read_text(encoding="utf-8"), "changed\n")
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
+
+    def test_apply_tolerates_a_change_outside_the_patched_files(self):
+        other = self.tmp / "cache" / "Demo" / "other.txt"
+        other.parent.mkdir(parents=True, exist_ok=True)
+        self.run_tool("restore", "--cache", self.cache())
+        other.write_text("changed\n", encoding="utf-8")
+        code, _, err = self.run_tool("apply", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "two\n")
+        self.assertEqual(other.read_text(encoding="utf-8"), "changed\n")
 
     def test_status_reports_a_patch_that_matches_neither_side(self):
         self.run_tool("apply", "--cache", self.cache())

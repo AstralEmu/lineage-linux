@@ -28,6 +28,7 @@ into the container for the sync.
 
   use_linux_android.py --tree DIR --stack DIR [--modules "M1 M2"]
       [--manifest-only] [--module NAME] [--sources "A B C"] [--option KEY=VALUE]
+      [--bootanimation FILE] [--recovery-images DIR] [--recovery-colors COLOURS]
       [--apps JSON] [--engine host|podman|docker] [--image IMAGE]
       [--no-sync] [--no-verify]
 """
@@ -122,7 +123,8 @@ def selection(stack, module, sources):
 
 def plan_modules(stack, module, sources, modules_text=None):
     """The integration plan: one entry per module, each
-    (module name, patches directory or None, source names, module named).
+    (module name, patches directory or None, module named, and whether the
+    module takes the apps declaration).
 
     A --modules run holds one entry per module, and empty picks every
     declared module; a --module run (the default) holds one entry, named
@@ -132,7 +134,11 @@ def plan_modules(stack, module, sources, modules_text=None):
     """
     if modules_text is None:
         names, patches, named = selection(stack, module, sources)
-        return [(module, patches, names, named)]
+        takes_apps = False
+        if named:
+            declared = modules.load(Path(stack) / "contract/interfaces.json")
+            takes_apps = bool(declared[module].get("generator"))
+        return [(module, patches, names, named, takes_apps)]
     if sources and sources.strip():
         raise StackError("--sources restricts one module: drop it for --modules")
     contract_file = Path(stack) / "contract/interfaces.json"
@@ -154,6 +160,7 @@ def plan_modules(stack, module, sources, modules_text=None):
             declared[name].get("patches"),
             list(declared[name]["sources"]),
             True,
+            bool(declared[name].get("generator")),
         )
         for name in (names or sorted(declared))
     ]
@@ -162,14 +169,18 @@ def plan_modules(stack, module, sources, modules_text=None):
 class Runner:
     """Runs one tool either on the host or inside a podman/docker container."""
 
-    def __init__(self, engine, image, tree, stack):
+    def __init__(self, engine, image, tree, stack, assets=()):
         self.engine = engine
         self.image = image
         self.tree = tree.resolve()
         self.stack = stack.resolve()
+        # The files and directories of the caller's options, outside both.
+        self.assets = [Path(asset).resolve() for asset in assets]
 
     def translate(self, token):
-        """Map a host path of the tree or the stack to its container path."""
+        """Map a host path of the tree, the stack or an asset to its container path."""
+        if token in [str(asset) for asset in self.assets]:
+            return f"/assets/{[str(asset) for asset in self.assets].index(token)}"
         if token == str(self.tree) or token.startswith(f"{self.tree}{os.sep}"):
             return "/tree" + token[len(str(self.tree)) :]
         if token == str(self.stack) or token.startswith(f"{self.stack}{os.sep}"):
@@ -193,6 +204,8 @@ class Runner:
             "-v",
             f"{self.stack}:/stack:ro",
         ]
+        for index, asset in enumerate(self.assets):
+            mounts += ["-v", f"{asset}:/assets/{index}:ro"]
         if needs_repo:
             repo = shutil.which("repo")
             if not repo:
@@ -235,6 +248,14 @@ class Runner:
             raise StackError(f"{shown}: exit {done.returncode}")
 
 
+def asset_path(text):
+    """The absolute path of a caller's asset option, which must exist."""
+    path = Path(text).resolve()
+    if not path.exists():
+        raise StackError(f"{text}: no such file or directory")
+    return str(path)
+
+
 def stack_dir(stack):
     """Validate the lineage-linux checkout that holds the tools."""
     stack = Path(stack).resolve()
@@ -261,6 +282,10 @@ def run(
     options=None,
     apps="",
     out=print,
+    bootanimation="",
+    recovery_images="",
+    recovery_colors="",
+    diagnostics="",
     modules_text=None,
     manifest_only=False,
 ):
@@ -272,10 +297,18 @@ def run(
     if not (tree / ".repo").is_dir():
         raise StackError(f"{tree}: not a synced LineageOS tree (no .repo)")
     plan = plan_modules(stack, module, sources or "", modules_text)
-    all_names = [name for _, _, names, _ in plan for name in names]
+    all_names = [name for _, _, names, _, _ in plan for name in names]
     paths = contract_paths(stack, all_names)
     py = python or sys.executable
-    runner = Runner(engine, image, tree, stack)
+    bootanimation = asset_path(bootanimation) if bootanimation else ""
+    recovery_images = asset_path(recovery_images) if recovery_images else ""
+    diagnostics = asset_path(diagnostics) if diagnostics else ""
+    assets = [path for path in (bootanimation, recovery_images, diagnostics) if path]
+    if assets and len(plan) != 1:
+        raise StackError(
+            "the caller's assets apply to one module: pass one module name"
+        )
+    runner = Runner(engine, image, tree, stack, assets)
     # The platform patches of a previous run come off before any sync (the
     # caller of --manifest-only syncs after this too).
     runner.run(
@@ -286,11 +319,11 @@ def run(
             str(tree),
         ]
     )
-    picked = ", ".join(name for name, _, _, _ in plan)
+    picked = ", ".join(name for name, _, _, _, _ in plan)
     present = all(
         (tree / path).exists() and (tree / path / ".git").exists() for path in paths
     )
-    for name, patches, names, named in plan:
+    for name, patches, names, named, _ in plan:
         patch_dirs = [patches] if patches is not None else [stack / "patches"]
         with_patches = [
             source
@@ -326,6 +359,18 @@ def run(
                 str(tree / f".repo/local_manifests/{name}.xml"),
             ]
         )
+    # The neverallow patch of the apps module rides on the tree's
+    # system/sepolicy checkout: take it off before a sync, the way the patch
+    # sets above are taken off. A module without it answers nothing to do.
+    runner.run(
+        [
+            py,
+            str(stack / "tools/apps_module.py"),
+            "sepolicy-restore",
+            "--tree",
+            str(tree),
+        ]
+    )
     if manifest_only:
         # The manifest prep of the shared action: the caller syncs and applies.
         out(
@@ -335,12 +380,21 @@ def run(
         return
     if sync and paths:
         runner.run(["repo", *SYNC_ARGS, *paths], cwd=tree, needs_repo=True)
+    asset_args = []
+    if bootanimation:
+        asset_args += ["--bootanimation", bootanimation]
+    if recovery_images:
+        asset_args += ["--recovery-images", recovery_images]
+    if recovery_colors:
+        asset_args += ["--recovery-colors", recovery_colors]
+    if diagnostics:
+        asset_args += ["--diagnostics", diagnostics]
     option_args = [
         argument
         for key, value in (options or {}).items()
         for argument in ("--option", f"{key}={value}")
     ]
-    for name, _, sources_of, named in plan:
+    for name, _, sources_of, named, takes_apps in plan:
         choose = ["--module", name] if named else []
         if not named:
             for source in sources_of:
@@ -353,11 +407,12 @@ def run(
                 str(tree),
                 *choose,
                 *option_args,
-                *(["--apps", apps] if apps else []),
+                *asset_args,
+                *(["--apps", apps] if apps and takes_apps else []),
             ]
         )
     if verify:
-        for name, _, sources_of, named in plan:
+        for name, _, sources_of, named, _ in plan:
             choose = ["--module", name] if named else []
             if not named:
                 for source in sources_of:
@@ -370,6 +425,7 @@ def run(
                     str(tree),
                     *choose,
                     *option_args,
+                    *asset_args,
                 ]
             )
     out(f"use_linux_android: {tree}: {picked}: {', '.join(all_names) or 'no source'}")
@@ -424,6 +480,22 @@ def main(argv=None):
     parser.add_argument(
         "--image", default=os.environ.get("LINUX_ANDROID_IMAGE", DEFAULT_IMAGE)
     )
+    parser.add_argument(
+        "--bootanimation", default=os.environ.get("LINUX_ANDROID_BOOTANIMATION", "")
+    )
+    parser.add_argument(
+        "--recovery-images",
+        default=os.environ.get("LINUX_ANDROID_RECOVERY_IMAGES", ""),
+        dest="recovery_images",
+    )
+    parser.add_argument(
+        "--recovery-colors",
+        default=os.environ.get("LINUX_ANDROID_RECOVERY_COLORS", ""),
+        dest="recovery_colors",
+    )
+    parser.add_argument(
+        "--diagnostics", default=os.environ.get("LINUX_ANDROID_DIAGNOSTICS", "")
+    )
     parser.add_argument("--no-sync", action="store_true")
     parser.add_argument("--no-verify", action="store_true")
     args = parser.parse_args(argv)
@@ -445,6 +517,10 @@ def main(argv=None):
             image=args.image,
             sync=not args.no_sync,
             verify=not args.no_verify,
+            bootanimation=args.bootanimation,
+            recovery_images=args.recovery_images,
+            recovery_colors=args.recovery_colors,
+            diagnostics=args.diagnostics,
             options=option_values(pairs),
             apps=args.apps,
         )

@@ -12,6 +12,28 @@
 CONF=${DEFAULTS_OPTIONS:-/vendor/etc/defaults/options.conf}
 PROC=${DEFAULTS_PROC:-/proc/sys/vm/swappiness}
 
+# The vendor post-boot chain (init.kernel.post_boot.sh and the per-SoC
+# post_boot scripts it calls) writes swappiness and the CPU governors and sets
+# vendor.post_boot.parsed only after those writes (ROM cfaedd4: the governor
+# writes, then setprop at the end of the script), so the property is the
+# vendor's own completion signal, readable where the init.svc.* status of the
+# same chain is refused (a platform-private type: the ROM refused it to the
+# helper's domain and the governor daemon, permissive=0, tk-ef0a60). The
+# property is polled first and the kernel-post-boot state keeps the same
+# bounded wait as the fallback for trees without it; on time out the value
+# stays untouched.
+slept=0
+while :; do
+    [ "$(getprop vendor.post_boot.parsed)" = 1 ] && break
+    [ "$(getprop init.svc.kernel-post-boot)" = stopped ] && break
+    if [ "$slept" -ge 120 ]; then
+        log -t defaults-swappiness "kernel-post-boot never stopped; swappiness left untouched"
+        exit 1
+    fi
+    sleep 1
+    slept=$((slept + 1))
+done
+
 value=
 if [ -r "$CONF" ]; then
     value=$(sed -n 's/^vm_swappiness=//p' "$CONF" | head -n 1)
