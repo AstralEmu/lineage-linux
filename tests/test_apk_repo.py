@@ -630,7 +630,8 @@ class RecipeTest(unittest.TestCase):
         # meson line carries it, in build code (not a comment), and it turns it
         # on for KGSL.
         flagged = [
-            line for line in text.splitlines()
+            line
+            for line in text.splitlines()
             if not line.lstrip().startswith("#") and "-Dfreedreno-kmds=" in line
         ]
         self.assertEqual(len(flagged), 1, flagged)
