@@ -41,6 +41,52 @@ ADD = [
 ]
 
 
+# The hunks a second set needs: they compose over the first set's content in
+# either order, so the test can apply the sets one after the other.
+THIRD = [
+    "diff --git a/private/a.te b/private/a.te",
+    "--- a/private/a.te",
+    "+++ b/private/a.te",
+    "@@ -1,3 +1,4 @@",
+    " first",
+    " second",
+    " last2",
+    "+third",
+]
+EXTRA = [
+    "diff --git a/private/b.te b/private/b.te",
+    "--- a/private/b.te",
+    "+++ b/private/b.te",
+    "@@ -1 +1,2 @@",
+    " new",
+    "+extra",
+]
+BEYOND = [
+    "diff --git a/private/a.te b/private/a.te",
+    "--- a/private/a.te",
+    "+++ b/private/a.te",
+    "@@ -1,3 +1,4 @@",
+    " first",
+    " second",
+    " last2",
+    "+beyond",
+    "diff --git a/private/c.te b/private/c.te",
+    "--- a/private/c.te",
+    "+++ b/private/c.te",
+    "@@ -1,2 +1,3 @@",
+    " old",
+    "+touched",
+    " hand",
+    "diff --git a/private/c2.te b/private/c2.te",
+    "--- a/private/c2.te",
+    "+++ b/private/c2.te",
+    "@@ -1,2 +1,3 @@",
+    " old2",
+    "+touched",
+    " hand",
+]
+
+
 def load():
     """The module under test, with tools/ on the path for its siblings."""
     sys.path.insert(0, str(ROOT / "tools"))
@@ -143,6 +189,75 @@ class PlatformPatchesTest(unittest.TestCase):
         self.assertEqual(
             self.pp.states(self.root, str(self.tree), ["pc"]), {"pc": "off"}
         )
+
+    def test_an_applied_sibling_set_is_a_legal_preimage(self):
+        """The sets stack: another module's applied set is a legal pre-image."""
+        share = self.root / "modules/pd/platform-patches"
+        share.mkdir(parents=True)
+        # The pd set shares private/a.te with the pc set and gets the file
+        # that the pc set created: both hunks compose over the pc content.
+        write_patch(share / "0001-share-the-file.patch", THIRD)
+        write_patch(share / "0002-share-the-added-file.patch", EXTRA)
+        out, code = self.stack_run("apply_tree")
+        self.assertEqual(code, None)
+        self.assertIn("pc: 2 platform patch(es) applied", out)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(
+                self.pp.apply_tree(self.root, str(self.tree), ["pd"], out=buf.write),
+                None,
+            )
+        self.assertIn("pd: 2 platform patch(es) applied", buf.getvalue())
+        self.assertEqual(
+            (self.tree / "system/sepolicy/private/a.te").read_text(encoding="utf-8"),
+            "first\nsecond\nlast2\nthird\n",
+        )
+        self.assertEqual(
+            (self.tree / "system/sepolicy/private/b.te").read_text(encoding="utf-8"),
+            "new\nextra\n",
+        )
+        # pc reads as moved from here on: pd stands on its own files. The
+        # restore runs the whole stack: the sets come off in the reverse
+        # order and the changes of the sets still standing are not the
+        # restored set's leftover.
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.pp.restore_tree(self.root, str(self.tree), out=buf.write)
+        out = buf.getvalue()
+        self.assertEqual(
+            (self.tree / "system/sepolicy/private/a.te").read_text(encoding="utf-8"),
+            "first\nlast2\n",
+        )
+        self.assertFalse((self.tree / "system/sepolicy/private/b.te").exists())
+        self.assertEqual(
+            self.pp.states(self.root, str(self.tree), ["pc"]), {"pc": "off"}
+        )
+
+    def test_a_hand_edit_that_no_set_explains_refuses_the_apply(self):
+        """A modification by nobody of the stack still refuses the apply."""
+        (
+            self.tree
+            / "system/sepology".replace("sepology", "sepolicy")
+            / "private/a.te"
+        ).write_text("first\nlast2\nhand\n", encoding="utf-8")
+        with self.assertRaises(self.pp.patchset.CheckError) as raised:
+            self.stack_run("apply_tree")
+        self.assertIn("modified before apply", str(raised.exception))
+
+    def test_a_hand_edit_beyond_the_applied_sets_refuses_the_apply(self):
+        """An applied set explains its own files, not the rest of the tree."""
+        _out, code = self.stack_run("apply_tree")
+        self.assertEqual(code, None)
+        beyond = self.root / "modules/pz/platform-patches"
+        beyond.mkdir(parents=True)
+        write_patch(beyond / "0001-beyond.patch", BEYOND)
+        policy = self.tree / "system/sepolicy/private"
+        (policy / "c.te").write_text("old\nhand\n", encoding="utf-8")
+        (policy / "c2.te").write_text("old2\nhand\n", encoding="utf-8")
+        with self.assertRaises(self.pp.patchset.CheckError) as raised:
+            self.pp.apply_tree(self.root, str(self.tree), ["pz"], out=lambda _l: None)
+        self.assertIn("modified before apply: M private/c.te", str(raised.exception))
+        self.assertIn("(and 1 more)", str(raised.exception))
 
     def test_apply_is_idempotent(self):
         self.stack_run("apply_tree")
