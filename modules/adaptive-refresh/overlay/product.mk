@@ -7,4 +7,4 @@ PRODUCT_PACKAGES += \
     adaptive-refresh-settings
 
 PRODUCT_COPY_FILES += \
-    vendor/extra/adaptive-refresh/options.conf:\$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/adaptive-refresh/options.conf
+    vendor/extra/adaptive-refresh/options.conf:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/adaptive-refresh/options.conf

@@ -256,6 +256,27 @@ class SupplyTest(unittest.TestCase):
             os.environ["LINUX_ANDROID_REPOSITORY"] = "not-a-slug"
             self.assertIsNone(pi.env_slug(os.environ["LINUX_ANDROID_REPOSITORY"]))
 
+    def test_slug_of_git_refusal_without_a_named_repository_is_loud(self) -> None:
+        """A git that refuses and an env that names nothing end in the reason."""
+        stack = self.tmp_path / "stack-refusing-git-unnamed"
+        stack.mkdir()
+        (stack / ".git").mkdir()
+
+        def refuses(argv, **kwargs):
+            return subprocess.CompletedProcess(
+                argv, 128, stdout="", stderr="fatal: not a git repository"
+            )
+
+        with mock.patch.dict(os.environ):
+            for name in pi.REPO_ENV_VARS:
+                os.environ.pop(name, None)
+            os.environ["LINUX_ANDROID_REPOSITORY"] = "not-a-slug"
+            with (
+                mock.patch.object(pi.subprocess, "run", refuses),
+                self.assertRaisesRegex(pi.PcImageError, "fatal: not a git"),
+            ):
+                pi.slug_of(stack)
+
     def test_slug_of_git_refusal_falls_back_to_the_env(self) -> None:
         """A git that refuses the checkout is answered by the env, not by a crash."""
         stack = self.tmp_path / "stack-refusing-git"

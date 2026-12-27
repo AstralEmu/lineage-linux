@@ -227,6 +227,9 @@ has "$d/product.mk" 'options.conf' 'product fragment'
 has "$d/adaptive-refresh.rc" 'service adaptive-refresh' 'service rc'
 has "$d/adaptive-refresh.rc" 'user shell' 'service rc'
 has "$d/adaptive-refresh.rc" 'on property:sys.boot_completed=1' 'service rc'
+# An escaped make variable reaches the copy list literally: the destination becomes
+# \system_ext and Soong refuses its variables file (ROM run 52054263069).
+lacks "$module/overlay/product.mk" "\\\$(" 'product.mk (make variables are expanded, not escaped)'
 lacks "$d/adaptive-refresh.rc" 'oneshot' 'service rc'
 has "$d/adaptive-refresh.sh" 'ADAPTIVE_CONF:-/system_ext/etc/adaptive-refresh/options.conf' 'service conf path'
 has "$d/adaptive-refresh.sh" 'dumpsys display' 'service runtime mode list'
