@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of system/sepolicy, applied by tools/platform_patches.py
+# at integration and undone before every repo sync (the machinery of 0001
+# and 0002).
+#
+# pc-containerd enforcing (L18): the grants the enforcing runtime asked for
+# with the alpine container on the flashed ROM 241e684 (build run
+# 52082744385, console 156ea02; the boot denials were read off the device
+# with adb on 2026-12-27, the two denials of the failed container start are
+# the ones recorded on the ticket). Every rule quotes the denial it answers;
+# no other domain is named and the six neverallow exemptions stay in 0001.
+
+diff --git a/private/pc_containerd.te b/private/pc_containerd.te
+--- a/private/pc_containerd.te
++++ b/private/pc_containerd.te
+@@ -52,7 +52,10 @@
+ allow pc_containerd pc_linux_data_file:dir { search getattr open read write watch add_name remove_name create rmdir rename setattr lock };
+ allow pc_containerd pc_linux_data_file:file { getattr open read write append create rename unlink setattr lock watch ioctl execute execute_no_trans map };
+ allow pc_containerd pc_linux_data_file:fifo_file { getattr open read write append setattr ioctl };
+-allow pc_containerd pc_linux_data_file:lnk_file { create getattr read unlink };
++# lchown of the trees' symlinks asks setattr: the same boot's { setattr }
++# denial on the alpine tree's var/run -> ../run symlink (name=run,
++# lnk_file, ROM 241e684, audit serial 53).
++allow pc_containerd pc_linux_data_file:lnk_file { create getattr read unlink setattr };
+ 
+ # /data/misc/pc-wayland/<user> (server.c, prepare_wayland_dir): the folder, the
+ # chown, the audio FIFOs and the sockets; the app passes its fifo fds across.
+@@ -88,6 +88,8 @@
+ # evidence), the DAC reads the kernel does before dac_override and the
+ # dac_override the trees' DAC-restricted work still asks for (both DAC
+ # neverallow lists carry the domain; cfaedd4 2026-12-26: dac_override 5x).
++# fsetid: the boot chown walk of the created trees asks it 40 times per boot
++# (ROM 241e684, audit serials from 23, capability=4, comm pc-containerd).
+ # cap_userns: what the work inside the user namespace exercises (the container
+ # start of sysops_linux.c:440 and the mount plan that runs inside it). No
+ # platform neverallow covers cap_userns off appdomain.
+@@ -98,7 +98,7 @@
+ # CLONE_NEWUSER, and the kernel gates just that start with CAP_SYS_ADMIN in
+ # the real set (bench 2026-12-27: the probe sits refused after a cap-drop,
+ # RC=2, and runs with SYS_ADMIN, RC=0). No new namespace identity involved.
+-allow pc_containerd self:capability { chown dac_override dac_read_search fowner setuid setgid sys_admin sys_ptrace };
++allow pc_containerd self:capability { chown dac_override dac_read_search fowner fsetid setuid setgid sys_admin sys_ptrace };
+ allow pc_containerd self:cap_userns { chown fowner fsetid kill setuid setgid sys_admin sys_ptrace };
+ 
+ # The mount plan (mounts.h, sysops_linux.c): the container's proc, sysfs,
+@@ -110,7 +110,10 @@
+ # trees. No context= mount anywhere: relabelfrom/relabelto stay refused by the
+ # platform neverallow (domain.te) for this domain too.
+ allow pc_containerd { cgroup_v2 devpts labeledfs mqueue proc sysfs tmpfs }:filesystem { mount remount };
+-allow pc_containerd { pc_linux_data_file pc_wayland_data_file tmpfs }:dir mounton;
++# rootfs: the container's own / of the mount namespace is mounted upon at
++# start (the recorded denial of the same ROM: { mounton } on rootfs, dir,
++# path /); the same neverallow exemption line carries the fs mounts.
++allow pc_containerd { pc_linux_data_file pc_wayland_data_file rootfs tmpfs }:dir mounton;
+ allow pc_containerd { pc_linux_data_file tmpfs }:file mounton;
+ 
+ # cgroup2: the container group folders and their procs files (join_cgroup).
+@@ -146,3 +146,17 @@
+ # the container_profile key at every start and exec. The one rule the
+ # profile needs, on its dedicated domain.
+ allow pc_containerd system_file:file { getattr open read };
++
++# The Android user list the daemon reads at start (the recorded { read }
++# denial of the same ROM on /data/system/packages.list, class file): a
++# public platform type (public/file.te:325), the object the Obtainium
++# helpers of the sibling apps module read too. getattr and open ride the
++# same file descriptor the first read denial comes through.
++allow pc_containerd packages_list_file:file { getattr open read };
++
++# The device nodes of the container trees are stat'ed by Android init at
++# early boot (pid 1, audit serials 6-9 of the same ROM: zero, random,
++# urandom and ptmx of /data/linux/0/alpine/rootfs/dev): a metadata read
++# only (no open, no read, no write; what walks them in init's boot work
++# was not identified).
++allow init pc_linux_data_file:chr_file getattr;

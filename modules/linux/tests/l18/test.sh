@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # L18: the enforcing policy of pc-containerd. The platform patch
-# (platform-patches/0001 enforcing policy, 0002 flow grants) apply to the
+# enforcing policy, 0002 flow grants, 0003 start denials) apply to the
 # pinned platform policy and the patched policy compiles with its neverallows
 # on; the pin patch 0015 empties the
 # system_ext declaration that the platform can no longer carry. The same
@@ -79,7 +79,7 @@ absent 'relabelto\|relabelfrom' 'the policy asks for a superblock relabel'
 # capability denied in every fresh window once a container runs, the daemon's
 # own "tmpmounts: permission denied" mkdir among them); dac_read_search alone
 # misses its writes and removes.
-present 'self:capability { chown dac_override dac_read_search fowner setuid setgid sys_admin sys_ptrace };' \
+present 'self:capability { chown dac_override dac_read_search fowner fsetid setuid setgid sys_admin sys_ptrace };' \
     'the policy lost the evidence-backed dac_override'
 absent 'setfscreate\|setcurrent\|dyntransition\|type_transition' \
     'the policy asks for a domain change the stack does not use'
@@ -91,6 +91,18 @@ present '{ block_device vold_device }:blk_file getattr;' \
     'the policy lost the device node clone getattr'
 present 'usb_device:chr_file getattr;' \
     'the policy lost the input node clone getattr'
+# The enforcing boot of the runtime (ROM 241e684, 0003): the chown walk's
+# fsetid, the lchown setattr of the trees' symlinks, the container-root
+# mounton, the read of the Android user list and the init stat of the
+# trees' device nodes.
+present 'pc_linux_data_file:lnk_file { create getattr read unlink setattr };' \
+    'the policy lost the symlink lchown'
+present '{ pc_linux_data_file pc_wayland_data_file rootfs tmpfs }:dir mounton;' \
+    'the policy lost the container-root mounton'
+present 'packages_list_file:file { getattr open read };' \
+    'the policy lost the Android user list read'
+present 'allow init pc_linux_data_file:chr_file getattr;' \
+    'the policy lost the boot stat of the container trees device nodes'
 [ "$(grep -c 'blk_file' "$te")" = 1 ] \
     || die 'the policy grants more than getattr on block devices'
 
