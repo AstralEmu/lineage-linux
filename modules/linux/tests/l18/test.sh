@@ -112,7 +112,7 @@ python3 "$root/tools/platform_patches.py" check || die 'the platform patch layou
 # compile <name> <extra private dir>: assemble and run checkpolicy; neverallows on.
 compile() {
     bash "$here/build.sh" "$1" "$work/$2.conf" ${3:+"$3"} >/dev/null 2>"$work/$2.m4"
-    python3 -I "$here/strip_xperm.py" "$work/$2.conf" 2>"$work/$2.strip"
+    python3 -I "$here/strip_xperm_l18.py" "$work/$2.conf" 2>"$work/$2.strip"
     "$checkpolicy" -M -c 30 -o "$work/$2.bin" "$work/$2.conf" >"$work/$2.log" 2>&1
 }
 

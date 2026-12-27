@@ -142,7 +142,7 @@ def apply_tree(
             raise patchset.CheckError(
                 f"{name}: platform patches {state} in {dest}: restore first"
             )
-        patchset.require_clean(dest, "apply")
+        patchset.require_clean(dest, "apply", files)
         patchset.apply_set(dest, files)
         out(f"{name}: {len(files)} platform patch(es) applied")
 
