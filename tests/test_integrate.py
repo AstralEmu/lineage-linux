@@ -1832,6 +1832,34 @@ class OverlaySepologyTest(unittest.TestCase):
             ],
         )
 
+    def verify_lines(self, files, board_lines):
+        """Problems verify finds for a module installed by apply's own function."""
+        root = self.stack(files)
+        integrate.overlay_files(self.tree, self.selection(root))
+        problems: list[str] = []
+        integrate.verify_overlay_sepolicy(
+            self.tree, self.selection(root), "\n".join(board_lines), problems
+        )
+        return problems
+
+    def test_verify_accepts_a_vendor_only_module(self):
+        # ROM run 52187154950: pc-hid has only vendor policy, verify asked the private line.
+        files = {"modules/mine/overlay/sepolicy/vendor/mine.te": "type mine_t;\n"}
+        line = "BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/mine/sepolicy/vendor"
+        self.assertEqual(self.verify_lines(files, [line]), [])
+
+    def test_verify_asks_the_vendor_line_and_the_vendor_files(self):
+        files = {"modules/mine/overlay/sepolicy/vendor/mine.te": "type mine_t;\n"}
+        self.assertTrue(self.verify_lines(files, []))
+        line = "BOARD_VENDOR_SEPOLICY_DIRS += vendor/extra/mine/sepolicy/vendor"
+        root = self.stack(files)
+        (self.tree / "vendor/extra/mine/sepolicy/vendor/mine.te").write_text("noise\n")
+        problems: list[str] = []
+        integrate.verify_overlay_sepolicy(
+            self.tree, self.selection(root), line, problems
+        )
+        self.assertTrue(problems)
+
     def test_an_empty_sepolicy_directory_writes_nothing(self):
         root = self.stack({})
         (root / "modules/mine/overlay/sepolicy").mkdir(parents=True)
