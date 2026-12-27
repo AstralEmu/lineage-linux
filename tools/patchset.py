@@ -357,13 +357,16 @@ def set_state(dest, files):
     return "partial", applied
 
 
-def restore_set(dest, files, name=None):
+def restore_set(dest, files, name=None, besides=None):
     """Take the patches off in reverse order; return (restored, already off).
 
     The record of the last apply describes the checkout even after the set
     changed between pins: when the recorded patches reverse they are taken off,
     the record is dropped, and nothing of the set is left; a record that
     describes nothing is dropped when the set is off, and stays on any refusal.
+    besides lists repository paths whose changes are not this restore's
+    leftover (a stacking tool restores several sets of the same checkout, the
+    later set standing on the files of the earlier one).
     """
     restored, already = 0, 0
     record_files = recorded(dest, name) if name is not None else []
@@ -413,6 +416,11 @@ def restore_set(dest, files, name=None):
     if record:
         check += record_files
     lines = changes_in(dest, check)
+    if besides:
+        # A stacking tool restores several sets of the same checkout, the
+        # later one standing on the files of the earlier: the changes of the
+        # sets that still stand are not this restore's leftover.
+        lines = [line for line in lines if line.split(" ", 1)[-1] not in besides]
     if lines:
         more = f" (and {len(lines) - 1} more)" if len(lines) > 1 else ""
         raise CheckError(f"{dest}: changes remain after the restore: {lines[0]}{more}")

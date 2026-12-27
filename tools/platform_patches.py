@@ -8,7 +8,15 @@ file-name order. The platform policy is not a source of the contract (no pin
 replaces the tree's own project), so a set cannot ride tools/patchset.py; it
 applies at integration time, next to the patch sets of the pinned sources, and
 comes off before every repo sync like they do, with tools/patchset.py carrying
-the whole set state. The restore is safe on a tree that carries no platform
+the whole set state.
+
+The sets are the base layer of the policy: the set of one module is a legal
+pre-image for the set of another (the files they patch may overlap: the
+shared neverallow sets carry several modules' lines), and the run
+(use_linux_android) applies the sets before any module tooling of the plan,
+so a module's own policy patcher (the apps module and its neverallow patch)
+stacks on top of them. A modification on a set's files that no applied set
+of the stack explains is still refused. The restore is safe on a tree that carries no platform
 patch, and it runs quietly on a system/sepolicy the tree does not have yet.
 
 The set the linux module carries (L18) declares the runtime domain of
@@ -94,6 +102,40 @@ def selected(
     return sets
 
 
+def require_clean_or_stacked(
+    dest: Path, stack: Path, name: str, files: list[Path]
+) -> None:
+    """Refuse anything on the set's files but the pristine state and the applied sets.
+
+    patchset.require_clean answers for a set applied to a project at its
+    pin; the platform policy is one tree whose base layer is the stack
+    itself. The applied sets of the other modules are the legal pre-image of
+    a set (the hunks compose, then the content check of the apply has the
+    word), and the run orders the sets before the module tooling, so what
+    stands on a set's files is the pin state, the other sets, or an edit
+    nobody of the stack explains -- and only the last one refuses. It runs
+    on a dirty tree only: the clean applies never read the other sets.
+    """
+    lines = patchset.changes_in(dest, files)
+    if not lines:
+        return
+    covered: set[str] = set()
+    for other, other_files in selected(stack):
+        if other != name and patchset.whole_set(dest, other_files) == "applied":
+            covered.update(patchset.patched_paths(other_files))
+    # A rename line or a quoted path (a space in a file name) reads as an
+    # unknown path and refuses; git apply renames nothing, and the policy
+    # patches rename no file. The status column ends at the first space
+    # either way (changes_in strips the whole output, so the first line
+    # carries its status without its leading space).
+    left = [line for line in lines if line.split(" ", 1)[-1] not in covered]
+    if left:
+        detail = left[0].strip() + (
+            f" (and {len(left) - 1} more)" if len(left) > 1 else ""
+        )
+        raise patchset.CheckError(f"{dest}: modified before apply: {detail}")
+
+
 def dest_of(tree: str) -> Path | None:
     """system/sepolicy of the tree, or None before its first sync."""
     dest = Path(tree) / SEPOLICY
@@ -142,7 +184,7 @@ def apply_tree(
             raise patchset.CheckError(
                 f"{name}: platform patches {state} in {dest}: restore first"
             )
-        patchset.require_clean(dest, "apply", files)
+        require_clean_or_stacked(dest, stack, name, files)
         patchset.apply_set(dest, files)
         out(f"{name}: {len(files)} platform patch(es) applied")
 
@@ -160,8 +202,16 @@ def restore_tree(
         return
     if patchset.git("rev-parse", "--git-dir", cwd=str(dest))[0] != 0:
         return
-    for name, files in sets:
-        restored, _ = patchset.restore_set(dest, files)
+    # The sets stack, so they come off in the reverse of the apply order:
+    # a later set may stand on the files of an earlier one, and the earlier
+    # one reads as moved until the later one is off (selected answers them
+    # sorted, the apply order of an unfiltered restore).
+    pending = list(reversed(sets))
+    for index, (name, files) in enumerate(pending):
+        besides = set()
+        for _other, other_files in pending[index + 1 :]:
+            besides.update(patchset.patched_paths(other_files))
+        restored, _ = patchset.restore_set(dest, files, besides=besides or None)
         out(f"{name}: {restored} platform patch(es) restored")
 
 

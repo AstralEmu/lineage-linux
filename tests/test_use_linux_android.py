@@ -57,6 +57,18 @@ def git(*args, cwd):
     return done.stdout.strip()
 
 
+# A minimal valid policy patch for the module that carries platform patches;
+# the fake engine only logs the command, never applies it.
+POLICY_PATCH = [
+    "diff --git a/private/p.te b/private/p.te",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/private/p.te",
+    "@@ -0,0 +1 @@",
+    "+policy",
+]
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -858,6 +870,72 @@ class ModulesRunTest(Fixture):
         with self.assertRaises(use_linux_android.StackError) as raised:
             self.run_tool(modules_text="both also", bootanimation=str(anim))
         self.assertIn("the caller's assets apply to one module", str(raised.exception))
+
+    def test_the_platform_policy_sets_apply_before_the_module_tooling(self):
+        """A module carrying platform patches applies before the others.
+
+        The sets are the base layer of system/sepolicy: a module tool that
+        patches the policy itself (the apps module and its neverallow patch)
+        stacks on top of them, and platform_patches refuses a set whose files
+        carry a modification no set explains.
+        """
+        stack = self.stack
+        (stack / "modules/polf").mkdir()
+        for relative in ("README.md", "manifest.xml"):
+            shutil.copy(
+                stack / f"modules/both/{relative}",
+                stack / f"modules/polf/{relative}",
+            )
+        shutil.copytree(stack / "modules/both/patches", stack / "modules/polf/patches")
+        carrier = stack / "modules/polf/platform-patches"
+        carrier.mkdir(parents=True)
+        (carrier / "0001-policy.patch").write_text(
+            "\n".join(POLICY_PATCH) + "\n", encoding="utf-8"
+        )
+        contract_file = stack / "contract/interfaces.json"
+        contract = json.loads(contract_file.read_text(encoding="utf-8"))
+        polf = dict(contract["modules"][0])
+        polf["name"] = "polf"
+        polf["files"] = [
+            relative.replace("modules/both", "modules/polf")
+            for relative in polf["files"]
+        ]
+        polf["patches"] = polf["patches"].replace("modules/both", "modules/polf")
+        polf["files"].append("modules/polf/platform-patches/0001-policy.patch")
+        contract["modules"].append(polf)
+        contract_file.write_text(json.dumps(contract), encoding="utf-8")
+        log = self.tmp / "order.log"
+        bindir = self.tmp / "bin-podman"
+        bindir.mkdir()
+        engine = bindir / "podman"
+        engine.write_text(
+            "#!/bin/sh\n"
+            "{ printf '%s' \"$PWD\"; for a in \"$@\"; do printf ' %s' \"$a\"; done; printf '\\n'; } >> "
+            + str(log)
+            + "\n",
+            encoding="utf-8",
+        )
+        engine.chmod(0o755)
+        env = {"PATH": str(bindir) + os.pathsep + os.environ["PATH"]}
+        with mock.patch.dict(os.environ, env):
+            self.run_tool(
+                modules_text="both polf",
+                engine="podman",
+                image="animage",
+                verify=False,
+            )
+        calls = log.read_text(encoding="utf-8").splitlines()
+        polf_apply = min(
+            index
+            for index, call in enumerate(calls)
+            if "integrate.py apply" in call and "--module polf" in call
+        )
+        both_apply = max(
+            index
+            for index, call in enumerate(calls)
+            if "integrate.py apply" in call and "--module both" in call
+        )
+        self.assertLess(polf_apply, both_apply, "\n".join(calls))
 
     def test_modules_run_writes_the_module_manifest_and_the_patch(self):
         out = self.run_tool(modules_text="both")
