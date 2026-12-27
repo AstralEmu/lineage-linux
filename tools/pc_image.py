@@ -92,8 +92,37 @@ def fetch(url: str, token: str, dest: Path, opener=None) -> None:
     os.replace(tmp, dest)
 
 
+REPO_ENV_VARS = (
+    "LINUX_ANDROID_REPOSITORY",  # the repository the runner already names for the stack
+    "GITHUB_ACTION_REPOSITORY",  # the repository the action runs on
+    "GITHUB_REPOSITORY",         # the caller of the workflow
+)
+
+
+def env_slug(value: str) -> str | None:
+    """owner/name of the env value, plain or as the tail of any remote URL."""
+    value = value.strip().rstrip("/")
+    if value.endswith(".git"):
+        value = value[: -len(".git")]
+    owner, _, name = value.replace(":", "/").replace("@", "/").rpartition("/")
+    if not owner:
+        return None
+    return f"{owner.rsplit('/', 1)[-1]}/{name}"
+
+
 def slug_of(stack: Path) -> str:
-    """owner/name of the stack checkout's origin remote."""
+    """owner/name of the stack checkout: its origin remote, or, when the
+    checkout carries no .git (ROM run 52053113996: an artifact checkout is not
+    a git repository), the repository the runner already names in the env."""
+    if not (stack / ".git").exists():
+        for name in REPO_ENV_VARS:
+            slug = env_slug(os.environ.get(name, ""))
+            if slug:
+                return slug
+        raise PcImageError(
+            f"{stack}: not a git repository (no .git);"
+            f" export one of {', '.join(REPO_ENV_VARS)} or restore .git"
+        )
     remote = subprocess.run(
         ["git", "-C", str(stack), "remote", "get-url", "origin"],
         check=False,
@@ -101,7 +130,14 @@ def slug_of(stack: Path) -> str:
         text=True,
     )
     if remote.returncode != 0:
-        raise PcImageError(remote.stderr.strip() or f"{stack}: no origin remote")
+        for name in REPO_ENV_VARS:
+            slug = env_slug(os.environ.get(name, ""))
+            if slug:
+                return slug
+        raise PcImageError(
+            f"{stack}: not a git repository ({remote.stderr.strip() or 'no origin remote'});"
+            f" export one of {', '.join(REPO_ENV_VARS)} or restore .git"
+        )
     found = re.search(
         r"github[.\w-]*[:/]([^/:]+?)/(\w[^/]*?)(?:\.git)?/?$", remote.stdout.strip()
     )

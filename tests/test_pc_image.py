@@ -238,8 +238,41 @@ class SupplyTest(unittest.TestCase):
             pi.slug_of(self.stack)
 
     def test_slug_of_refuses_a_stack_without_origin(self) -> None:
-        with self.assertRaises(pi.PcImageError):
-            pi.slug_of(self.tmp_path / "absent")
+        """With no repository named in the environment, a non-repo stack is still a refusal."""
+        with mock.patch.dict(os.environ):
+            for name in pi.REPO_ENV_VARS:
+                os.environ.pop(name, None)
+            with self.assertRaises(pi.PcImageError) as caught:
+                pi.slug_of(self.tmp_path / "absent")
+            self.assertIn("LINUX_ANDROID_REPOSITORY", str(caught.exception))
+
+    def test_slug_of_falls_back_to_the_repository_env(self) -> None:
+        """ROM run 52053113996: the stack checkout arrived without .git; the
+        action named the repository in its environment."""
+        stack = self.tmp_path / "stack-env"
+        stack.mkdir()
+        with mock.patch.dict(os.environ):
+            for name in ("LINUX_ANDROID_REPOSITORY", "GITHUB_REPOSITORY"):
+                os.environ.pop(name, None)
+            os.environ["GITHUB_ACTION_REPOSITORY"] = "github.com/AstralEmu/lineage-linux"
+            self.assertEqual(pi.slug_of(stack), "AstralEmu/lineage-linux")
+
+    def test_slug_of_env_reads_a_plain_owner_name(self) -> None:
+        stack = self.tmp_path / "stack-plain"
+        stack.mkdir()
+        with mock.patch.dict(os.environ):
+            for name in ("GITHUB_ACTION_REPOSITORY", "GITHUB_REPOSITORY"):
+                os.environ.pop(name, None)
+            os.environ["LINUX_ANDROID_REPOSITORY"] = "AstralEmu/lineage-linux"
+            self.assertEqual(pi.slug_of(stack), "AstralEmu/lineage-linux")
+
+    def test_slug_of_env_prefers_the_stack_repository(self) -> None:
+        stack = self.tmp_path / "stack-precedence"
+        stack.mkdir()
+        with mock.patch.dict(os.environ):
+            os.environ["LINUX_ANDROID_REPOSITORY"] = "LineageOS/lineage-linux"
+            os.environ["GITHUB_REPOSITORY"] = "AstralEmu/lineage-linux"
+            self.assertEqual(pi.slug_of(stack), "LineageOS/lineage-linux")
 
     def test_verify_image_returns_none_without_an_archive(self) -> None:
         image = pi.image_of(self.tree, "pc-image")
