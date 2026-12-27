@@ -962,7 +962,7 @@ def apply_patches(tree, contract, patch_dirs, names):
                 f"{name}: {applied} of {len(files)} patches applied in {dest}: restore first"
             )
         patchset.require_clean(dest, "apply", files)
-        patchset.apply_set(dest, files)
+        patchset.apply_set(dest, files, name)
 
 
 def parse_option_arguments(pairs):

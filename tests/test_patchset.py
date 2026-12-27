@@ -716,6 +716,128 @@ class PatchsetTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, 0)
         self.assertIn("0001-change.patch", out.getvalue())
 
+    def record_dir(self, project):
+        return (
+            Path(self.git(project, "rev-parse", "--absolute-git-dir"))
+            / "patchsets"
+            / "Demo"
+        )
+
+    def test_the_apply_records_its_patches_and_the_restore_reverses_the_record(self):
+        code, _, err = self.run_tool("apply", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        record = self.record_dir(self.tmp / "cache" / "Demo")
+        self.assertEqual(
+            [patch.name for patch in sorted(record.iterdir())], ["0001-change.patch"]
+        )
+        # A new pin moves and rewrites the set: the record still describes what
+        # the checkout holds, so the restore uses it instead of the set.
+        self.add_patch("0001-change.patch", "change.txt", "one", "other")
+        code, out, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("1 restored, 0 already off", out)
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
+        self.assertFalse(record.exists())
+        code, out, _ = self.run_tool("restore", "--cache", self.cache())
+        self.assertIn("0 restored, 1 already off", out)
+
+    def test_the_record_survives_a_renamed_and_rewritten_patch(self):
+        self.run_tool("apply", "--cache", self.cache())
+        moved = self.patches / "Demo" / "0002-moved.patch"
+        (self.patches / "Demo" / "0001-change.patch").rename(moved)
+        self.add_patch("0002-moved.patch", "change.txt", "two", "three")
+        code, _, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.cached_file().read_text(encoding="utf-8"), "one\n")
+
+    def test_a_stale_record_is_dropped_when_the_set_is_off(self):
+        self.run_tool("apply", "--cache", self.cache())
+        record = self.record_dir(self.tmp / "cache" / "Demo")
+        self.assertTrue(record.exists())
+        self.git(self.tmp / "cache" / "Demo", "checkout", "--", ".")
+        code, out, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("0 restored, 1 already off", out)
+        self.assertFalse(record.exists())
+
+    def test_a_record_stays_behind_on_a_refused_restore(self):
+        self.run_tool("apply", "--cache", self.cache())
+        record = self.record_dir(self.tmp / "cache" / "Demo")
+        self.cached_file().write_text("weird\n", encoding="utf-8")
+        code, _, err = self.run_tool("restore", "--cache", self.cache())
+        self.assertEqual(code, 1)
+        self.assertIn("holds neither side", err)
+        self.assertEqual(
+            [patch.name for patch in sorted(record.iterdir())], ["0001-change.patch"]
+        )
+
+    def test_a_recorded_set_that_checks_but_fails_to_reverse_is_reported(self):
+        repo = self.tmp / "realrepo"
+        repo.mkdir()
+        self.git(repo, "init", "-q")
+        record = repo / ".git" / "patchsets" / "Demo"
+        record.mkdir(parents=True)
+        (record / "0001-change.patch").write_text("x\n", encoding="utf-8")
+        answers = [(0, str(repo / ".git"), ""), (0, "", ""), (1, "", "boom")]
+        with (
+            mock.patch.object(patchset, "git", side_effect=answers),
+            self.assertRaises(patchset.CheckError) as caught,
+        ):
+            patchset.restore_set(repo, [], "Demo")
+        self.assertIn("the recorded set failed to reverse", str(caught.exception))
+
+    def test_changes_left_in_a_recorded_file_are_refused(self):
+        repo = self.tmp / "realrepo"
+        repo.mkdir()
+        self.git(repo, "init", "-q")
+        record = repo / ".git" / "patchsets" / "Demo"
+        record.mkdir(parents=True)
+        (record / "0001-other.patch").write_text("y\n", encoding="utf-8")
+        self.add_patch("0001-other.patch", "other.txt", "x", "y")
+        answers = [
+            (0, str(repo / ".git"), ""),
+            (0, "", ""),
+            (0, "", ""),
+            (0, " M change.txt\n", ""),
+        ]
+        with (
+            mock.patch.object(patchset, "git", side_effect=answers),
+            self.assertRaises(patchset.CheckError) as caught,
+        ):
+            patchset.restore_set(
+                repo, [self.patches / "Demo" / "0001-other.patch"], "Demo"
+            )
+        self.assertIn("changes remain after the restore", str(caught.exception))
+        self.assertTrue((record / "0001-other.patch").exists())
+
+    def test_a_new_apply_replaces_the_whole_record(self):
+        self.run_tool("apply", "--cache", self.cache())
+        record = self.record_dir(self.tmp / "cache" / "Demo")
+        (record / "9999-stale.patch").write_text("z\n", encoding="utf-8")
+        self.git(self.tmp / "cache" / "Demo", "checkout", "--", ".")
+        code, _, err = self.run_tool("apply", "--cache", self.cache())
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(
+            [patch.name for patch in sorted(record.iterdir())], ["0001-change.patch"]
+        )
+
+    def test_the_record_reaches_a_separated_git_directory(self):
+        tree = self.tmp / "tree"
+        project = tree / "packages" / "apps" / "Demo"
+        project.mkdir(parents=True)
+        other = self.tmp / "elsewhere"
+        self.git(project, "init", "-q", "--separate-git-dir", str(other))
+        self.git(project, "fetch", "-q", str(self.origin), self.commit)
+        self.git(project, "checkout", "-q", "FETCH_HEAD")
+        code, _, err = self.run_tool("apply", "--tree", str(tree))
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue((other / "patchsets" / "Demo" / "0001-change.patch").exists())
+        self.add_patch("0001-change.patch", "change.txt", "one", "other")
+        code, _, err = self.run_tool("restore", "--tree", str(tree))
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((project / "change.txt").read_text(encoding="utf-8"), "one\n")
+        self.assertFalse((other / "patchsets" / "Demo").exists())
+
 
 class CommittedLayoutTest(unittest.TestCase):
     def test_the_committed_layout_is_valid(self):
