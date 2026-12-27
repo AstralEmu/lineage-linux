@@ -994,6 +994,21 @@ class StorePatchFlowTest(Temp):
         code = apps.main(["sepolicy-restore", "--tree", str(self.root)])
         self.assertEqual(code, 0)
 
+    def test_the_apply_passes_the_tree_root(self):
+        # The caller's own computation: dest.parent.parent.parent is the
+        # tree root; the previous parent stopped at vendor, the patch state
+        # answered notree and the labels never landed in the build
+        # (Astraloid ROM 52082744385).
+        self.assertEqual(
+            apps.apply(self.dest, decl(), "arm64-v8a", Upstream()),
+            ["Obtainium"],
+        )
+        self.assertEqual(
+            apps._patch_state(self.root, self.dest / apps.PATCH), "applied"
+        )
+        self.assertEqual(apps.sepolicy_restore(self.root, self.dest), "restored")
+        self.assertEqual(apps._patch_state(self.root, self.dest / apps.PATCH), "off")
+
 
 class UpstreamRules(unittest.TestCase):
     """Every upstream rule of acquire, unit, with Upstream pages."""
