@@ -84,6 +84,25 @@ def run_tool(mod, argv):
     return code, out.getvalue(), err.getvalue()
 
 
+class ModulePolicyPatchTest(unittest.TestCase):
+    """ROM run 52192938499: a new .te file whose rules were joined with '+' on one line
+    applies with git and only fails hours later in checkpolicy."""
+
+    def test_no_added_policy_line_holds_two_statements(self):
+        patches = sorted((ROOT / "modules").glob("*/**/*.patch"))
+        self.assertTrue(patches)
+        broken = []
+        for patch in patches:
+            policy = False
+            for line in patch.read_text(encoding="utf-8").splitlines():
+                if line.startswith("+++ "):
+                    policy = line.endswith(".te")
+                elif policy and line.startswith("+") and not line[1:].startswith("#"):
+                    if line[1:].startswith("+") or ";+" in line:
+                        broken.append(f"{patch.name}: {line[:60]}")
+        self.assertEqual(broken, [])
+
+
 class FakeRepo(unittest.TestCase):
     """A repository with two declared modules, demo and other, and a synced tree."""
 
