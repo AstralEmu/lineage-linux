@@ -46,6 +46,9 @@ done
 k=$work/pcwayland/src/org/lineageos/pcwayland
 grep -Fq 'FEATURE_FREEFORM_WINDOW_MANAGEMENT' "$k/Freeform.kt" || die "Freeform.kt does not read the system feature"
 grep -Fq 'Freeform.isSupported' "$k/TaskBounds.kt" || die "TaskBounds does not ask Freeform"
+# An Activity's field initializers run before it is attached to a context: asking there throws.
+grep -Fq 'val isFreeform by lazy { Freeform.isSupported(activity) }' "$k/TaskBounds.kt" \
+    || die "TaskBounds asks the package manager while the Activity is being constructed"
 grep -Fq 'Freeform.isSupported' "$k/WindowHub.kt" || die "WindowHub does not ask Freeform"
 python3 - "$k" <<'PY' || exit 1
 import pathlib, re, sys

@@ -31,7 +31,7 @@ index 9411c48..3214b88 100644
 + * fills its display and has no bounds to move: moveTo only runs its continuation.
   */
  class TaskBounds(private val activity: Activity) {
-+    private val isFreeform = Freeform.isSupported(activity)
++    private val isFreeform by lazy { Freeform.isSupported(activity) }
 +
 +    /** Whether the task can be placed at bounds of its own: freeform window management only. */
 +    fun canMove(): Boolean = isFreeform

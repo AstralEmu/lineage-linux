@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of system/sepolicy, applied by tools/platform_patches.py
+# at integration and undone before every repo sync.
+#
+# The grants the alpine container start asked for on ROM 2e88659 that 0001 to
+# 0004 lack: with them missing the start fails in enforcing mode; the same
+# console starts it in permissive mode and those are the denials it logs.
+
+diff --git a/private/pc_containerd.te b/private/pc_containerd.te
+--- a/private/pc_containerd.te
++++ b/private/pc_containerd.te
+@@ -164,3 +164,19 @@ allow init pc_linux_data_file:chr_file getattr;
+ # the execution grant above) — open, map and ioctl it through Turnip, the driver
+ # the rootfs carries (the turnip-kgsl package of the project apk repository).
+ allow pc_containerd gpu_device:chr_file { getattr open read write map ioctl };
++
++# The container start of ROM 2e88659 (console 156ea02, 2026-12-28), every rule
++# quoting the denial it answers.
++# The DAC work inside the user namespace: { dac_read_search dac_override }
++# cap_userns, the start process exits 1 at once without them.
++allow pc_containerd self:cap_userns { dac_override dac_read_search };
++# The hard links of the rootfs extraction: { link } name="Zulu" (zoneinfo).
++allow pc_containerd pc_linux_data_file:file link;
++# { mounton } path=".../rootfs/sys/fs/cgroup" dev="cgroup2".
++allow pc_containerd cgroup_v2:dir mounton;
++# The container's /dev on its own tmpfs: { add_name create setattr } on the
++# directories (pts), { create write open } on the node files (null), and the
++# ptmx symlink ({ create }, then read and getattr to follow it).
++allow pc_containerd tmpfs:dir { add_name create setattr };
++allow pc_containerd tmpfs:file { create write open };
++allow pc_containerd tmpfs:lnk_file { create getattr read };
+

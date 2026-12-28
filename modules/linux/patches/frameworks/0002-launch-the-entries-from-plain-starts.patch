@@ -115,7 +115,7 @@ new file mode 100644
 + * the caller package, id and uid kept, so only a shortcut host (the launcher that
 + * listed the entry) gets the launch.
 + */
-+final class PcWaylandLaunchers {
++public final class PcWaylandLaunchers {
 +    private static final String TAG = "PcWaylandLaunchers";
 +
 +    private PcWaylandLaunchers() {}
@@ -134,7 +134,7 @@ new file mode 100644
 +     *         (no shortcut access, entry gone): the plain start continues and fails
 +     *         as it does today. The result code of the publisher launch otherwise.
 +     */
-+    static Integer startPlainEntry(ComponentName component, int userId, String callingPackage,
++    public static Integer startPlainEntry(ComponentName component, int userId, String callingPackage,
 +            int callingPid, int callingUid, Bundle options,
 +            ActivityTaskManagerInternal activityTaskManager) {
 +        if (component == null || callingPackage == null) {

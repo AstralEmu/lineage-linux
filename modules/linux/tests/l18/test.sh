@@ -104,6 +104,16 @@ present 'packages_list_file:file { getattr open read };' \
     'the policy lost the Android user list read'
 present 'allow init pc_linux_data_file:chr_file getattr;' \
     'the policy lost the boot stat of the container trees device nodes'
+# The container start of ROM 2e88659 (console 156ea02, 2026-12-28, 0005): the
+# DAC work inside the user namespace, the rootfs hard links, the cgroup2 mount
+# point and the container's own /dev built on its tmpfs.
+present 'self:cap_userns { dac_override dac_read_search };' \
+    'the policy lost the user namespace DAC capabilities'
+present 'pc_linux_data_file:file link;' 'the policy lost the rootfs hard links'
+present 'cgroup_v2:dir mounton;' 'the policy lost the cgroup2 mount point'
+present 'tmpfs:dir { add_name create setattr };' 'the policy lost the container /dev folders'
+present 'tmpfs:file { create write open };' 'the policy lost the container /dev nodes'
+present 'tmpfs:lnk_file { create getattr read };' 'the policy lost the container /dev links'
 [ "$(grep -c 'blk_file' "$te")" = 1 ] \
     || die 'the policy grants more than getattr on block devices'
 

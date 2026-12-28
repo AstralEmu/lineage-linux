@@ -42,7 +42,10 @@ unchanged.
   `0002-pc-containerd-flow-grants.patch` carries on that platform copy the
   three grants the flow series had added on the pin (the pty fd and the
   daemon fds the system app receives, and the read of the rendered
-  container-profile options.conf).
+  container-profile options.conf). `0005-pc-containerd-console-start.patch`
+  holds what the alpine start still asked for on ROM 2e88659: the DAC work in
+  the user namespace, the rootfs hard links, the cgroup2 mount point and the
+  container's own /dev.
   `0003-pc-containerd-start-denials.patch` carries the grants the enforcing
   boot of the runtime asked for with the alpine container (ROM 241e684): the
   chown walk's fsetid, the lchown setattr of the trees' symlinks, the
