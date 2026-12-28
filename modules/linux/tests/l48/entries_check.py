@@ -24,6 +24,16 @@ from pathlib import Path
 
 MARKS = (
     (
+        "the activity start service of another package can name the class",
+        "services/core/java/com/android/server/pm/PcWaylandLaunchers.java",
+        "public final class PcWaylandLaunchers {",
+    ),
+    (
+        "and call its plain-start entry",
+        "services/core/java/com/android/server/pm/PcWaylandLaunchers.java",
+        "public static Integer startPlainEntry(",
+    ),
+    (
         "the list asks the shortcuts",
         "services/core/java/com/android/server/pm/LauncherAppsService.java",
         "withPcWaylandLaunchers(callingPackage, packageName, user,",
