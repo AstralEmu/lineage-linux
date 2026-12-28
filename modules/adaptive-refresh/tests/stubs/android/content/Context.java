@@ -10,7 +10,8 @@ public class Context {
     }
 
     public Object getSystemService(Class<?> serviceClass) {
-        return null;
+        return serviceClass == android.hardware.display.DisplayManager.class
+            ? new android.hardware.display.DisplayManager() : null;
     }
 
     public String getString(int resId) {
@@ -18,6 +19,6 @@ public class Context {
     }
 
     public Resources getResources() {
-        return null;
+        return new Resources();
     }
 }
