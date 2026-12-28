@@ -12,4 +12,10 @@ service obtainium-prefs /system_ext/bin/obtainium-prefs /product/etc/obtainium/o
     group media_rw package_info
     capabilities SETUID SETGID
     seclabel u:r:obtainium_prefs:s0
+    disabled
+    oneshot
+    stdio_to_kmsg
+
+on property:sys.boot_completed=1 && property:sys.user.0.ce_available=true
+    start obtainium-prefs
 

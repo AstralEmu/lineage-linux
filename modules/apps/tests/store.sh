@@ -53,6 +53,13 @@ android_stub=$root/modules/apps/tests/stub
     "$overlay/obtainium/prefs/obtainium-prefs.c"
 has "$overlay/obtainium/prefs/obtainium-prefs.c" '#if defined(OBTAINIUM_ANDROID)' "obtainium-prefs.c (device path)"
 lacks "$overlay/obtainium/prefs/obtainium-prefs.c" dac_override "obtainium-prefs.c (no DAC bypass)"
+# The helper merges once and exits 0: without oneshot init restarts it every five seconds, and
+# the person's storage (packages.list, Obtainium's data) is there only once the user is unlocked.
+prefs_rc=$overlay/obtainium/prefs/obtainium-prefs.rc
+for want in '    disabled' '    oneshot' '    stdio_to_kmsg' \
+    'on property:sys.boot_completed=1 && property:sys.user.0.ce_available=true' '    start obtainium-prefs'; do
+    has "$prefs_rc" "$want" "obtainium-prefs.rc (one run after unlock)"
+done
 
 # The service script itself: no host path, no root.
 for absent in "/home/" "/tmp/" "su " "setenforce"; do
