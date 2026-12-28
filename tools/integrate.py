@@ -1301,6 +1301,52 @@ def install(tree, contract, selection, device=None):
     return packages, wired
 
 
+def verify_overlay_sepolicy(tree, selection, board, problems):
+    """What overlay_files installs, and nothing it does not: the private line
+    only for a module with flat policy files, the vendor line and copies only
+    for a module with a vendor/ directory."""
+    if selection.directory is None:
+        return
+    module_sep = selection.directory / "overlay" / "sepolicy"
+    if not module_sep.is_dir():
+        return
+    copy_dir = tree / EXTRA / selection.module / "sepolicy"
+    flat, vendor = [], None
+    for path in sorted(module_sep.iterdir()):
+        if not path.is_dir():
+            flat.append(path)
+        elif path.name == "vendor":
+            vendor = path
+        else:
+            problems.append(
+                f"{path.name}: a sepolicy subdirectory of module "
+                f"{selection.module} is not installed"
+            )
+    sources = list(flat)
+    lines = []
+    if flat:
+        lines.append(
+            f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"
+        )
+    if vendor:
+        sources += [p for p in sorted(vendor.rglob("*")) if p.is_file()]
+        lines.append(
+            f"BOARD_VENDOR_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy/vendor"
+        )
+    for path in sources:
+        copy = copy_dir / path.relative_to(module_sep)
+        try:
+            if copy.read_text(encoding="utf-8") != path.read_text(encoding="utf-8"):
+                problems.append(
+                    f"{copy.relative_to(tree)}: not the sepolicy file of this module"
+                )
+        except OSError:
+            problems.append(f"{copy.relative_to(tree)}: missing")
+    for line in lines:
+        if line not in board:
+            problems.append(f"{BOARD}: does not export {line.split(' += ')[1]}")
+
+
 def verify(tree, contract, selection, device=None, options=None):
     """Every difference between the tree and what apply writes, in reading order."""
     tree = Path(tree)
@@ -1436,36 +1482,7 @@ def verify(tree, contract, selection, device=None, options=None):
                 problems.append(f"{BOARD}: does not export {policy}")
         except IntegrationError as error:
             problems.append(str(error))
-    if selection.directory is not None:
-        module_sep = selection.directory / "overlay" / "sepolicy"
-        if module_sep.is_dir():
-            copy_dir = tree / EXTRA / selection.module / "sepolicy"
-            for path in sorted(module_sep.iterdir()):
-                if path.is_dir():
-                    if path.name == "vendor":
-                        # The vendor policy of the module, exported by its own
-                        # BOARD line; the tree copy below carries it.
-                        continue
-                    problems.append(
-                        f"{path.name}: a sepolicy subdirectory of module "
-                        f"{selection.module} is not installed"
-                    )
-                    continue
-                copy = copy_dir / path.name
-                try:
-                    if copy.read_text(encoding="utf-8") != path.read_text(
-                        encoding="utf-8"
-                    ):
-                        problems.append(
-                            f"{copy.relative_to(tree)}: not the sepolicy file of this module"
-                        )
-                except OSError:
-                    problems.append(f"{copy.relative_to(tree)}: missing")
-            line = f"SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += {EXTRA}/{selection.module}/sepolicy"
-            if line not in board:
-                problems.append(
-                    f"{BOARD}: does not export {EXTRA}/{selection.module}/sepolicy"
-                )
+    verify_overlay_sepolicy(tree, selection, board, problems)
     platform_patches.verify(ROOT, str(tree), [selection.module], problems)
     if names:
         sets, _ = patchset.load_dirs(contract, selection.patches)
