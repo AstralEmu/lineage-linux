@@ -47,6 +47,11 @@ public final class AdaptiveRefreshEntryActivity extends Activity {
             button.setText(label(mValues[i]));
             group.addView(button);
         }
+        // The current choice is shown first: a check from the code also calls the
+        // listener, which would write the value back and close the picker.
+        group.check(ModePolicy.selection(
+            Settings.System.getString(getContentResolver(), ModePolicy.MODE_KEY),
+            mRates) + 1);
         group.setOnCheckedChangeListener(new RadioGroup.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(RadioGroup group2, int checkedId) {
@@ -64,9 +69,6 @@ public final class AdaptiveRefreshEntryActivity extends Activity {
         });
         layout.addView(group);
         setContentView(layout);
-        group.check(ModePolicy.selection(
-            Settings.System.getString(getContentResolver(), ModePolicy.MODE_KEY),
-            mRates) + 1);
     }
 
     private String label(String value) {

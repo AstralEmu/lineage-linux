@@ -13,6 +13,9 @@ public class Activity extends Context {
     public void setContentView(View view) {
     }
 
+    public int finishCount;
+
     public void finish() {
+        finishCount++;
     }
 }

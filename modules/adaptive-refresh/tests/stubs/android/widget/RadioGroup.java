@@ -9,10 +9,22 @@ public class RadioGroup extends LinearLayout {
         super(context);
     }
 
+    private OnCheckedChangeListener mListener;
+    private int mChecked = -1;
+
     public void setOnCheckedChangeListener(OnCheckedChangeListener listener) {
+        mListener = listener;
     }
 
+    /** As on the platform, a check from the code calls the listener already set. */
     public void check(int id) {
+        if (id == mChecked) {
+            return;
+        }
+        mChecked = id;
+        if (mListener != null) {
+            mListener.onCheckedChanged(this, id);
+        }
     }
 
     public interface OnCheckedChangeListener {

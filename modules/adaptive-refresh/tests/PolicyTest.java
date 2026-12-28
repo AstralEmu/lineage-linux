@@ -54,7 +54,15 @@ public final class PolicyTest {
         check(!ModePolicy.selectable("banana", rates()), "a non numeric value");
     }
 
+    private static void testOpeningThePickerDoesNotCloseIt() {
+        AdaptiveRefreshEntryActivity picker = new AdaptiveRefreshEntryActivity();
+        picker.onCreate(null);
+        check(picker.finishCount == 0,
+            "showing the current choice closed the picker " + picker.finishCount + " time(s)");
+    }
+
     public static void main(String[] args) {
+        testOpeningThePickerDoesNotCloseIt();
         testTheRatesAreRoundedSortedUnique();
         testTheValueListIsAutoThenOnePerRate();
         testTheSelectionIsAccepted();
