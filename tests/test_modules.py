@@ -84,22 +84,43 @@ def run_tool(mod, argv):
     return code, out.getvalue(), err.getvalue()
 
 
+def _joined_policy_lines(patch):
+    """Added lines of the patch's .te files that hold more than one statement."""
+    policy = False
+    for line in patch.read_text(encoding="utf-8").splitlines():
+        if line.startswith("+++ "):
+            policy = line.endswith(".te")
+            continue
+        body = line[1:]
+        added = policy and line.startswith("+") and not body.startswith("#")
+        if added and (body.startswith("+") or ";+" in body):
+            yield line
+
+
 class ModulePolicyPatchTest(unittest.TestCase):
+    def test_joined_rules_are_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            patch = Path(directory) / "joined.patch"
+            patch.write_text(
+                "+++ b/private/a.te\n+allow a b:file r;+allow a c:file r;\n+allow a d:file r;\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                list(_joined_policy_lines(patch)),
+                ["+allow a b:file r;+allow a c:file r;"],
+            )
+
     """ROM run 52192938499: a new .te file whose rules were joined with '+' on one line
     applies with git and only fails hours later in checkpolicy."""
 
     def test_no_added_policy_line_holds_two_statements(self):
         patches = sorted((ROOT / "modules").glob("*/**/*.patch"))
         self.assertTrue(patches)
-        broken = []
-        for patch in patches:
-            policy = False
-            for line in patch.read_text(encoding="utf-8").splitlines():
-                if line.startswith("+++ "):
-                    policy = line.endswith(".te")
-                elif policy and line.startswith("+") and not line[1:].startswith("#"):
-                    if line[1:].startswith("+") or ";+" in line:
-                        broken.append(f"{patch.name}: {line[:60]}")
+        broken = [
+            f"{patch.name}: {line[:60]}"
+            for patch in patches
+            for line in _joined_policy_lines(patch)
+        ]
         self.assertEqual(broken, [])
 
 
