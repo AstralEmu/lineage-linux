@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <!-- The picker follows the system dark mode and draws no action bar of
+         its own: the stock bar of the unthemed activity overlays the content
+         and hid the Automatic row (console 156ea02, ROM 2e88659, uiautomator
+         dump of 2026-12-29). -->
+    <style name="PickerTheme" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>
