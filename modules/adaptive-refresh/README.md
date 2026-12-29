@@ -27,6 +27,11 @@ panel, 60/120 Hz or otherwise.
   `EXTRA_SETTINGS` tile, the tile mechanism the ROM verified with its Shizuku
   tile) shows `Automatic` and one row per runtime rate, and writes
   `Settings.System adaptive_refresh_mode` (`auto`, or the rate in Hz);
+- the picker follows the system dark mode (`Theme.DeviceDefault.DayNight`,
+  no action bar of its own: the stock bar of the unthemed activity overlays
+  the content and hid the Automatic row on the console) and its rows read the
+  localized strings (`values-fr` shipped; every locale covers exactly the
+  default set);
 - a fixed value in that key overrides the app logic until the user changes
   it, and an unusable value is refused instead of being applied;
 - at first boot the service seeds the key from the `mode` option of the

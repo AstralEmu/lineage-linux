@@ -132,6 +132,8 @@
         "modules/adaptive-refresh/overlay/entry/Android.bp",
         "modules/adaptive-refresh/overlay/entry/AndroidManifest.xml",
         "modules/adaptive-refresh/overlay/entry/res/values/strings.xml",
+        "modules/adaptive-refresh/overlay/entry/res/values/themes.xml",
+        "modules/adaptive-refresh/overlay/entry/res/values-fr/strings.xml",
         "modules/adaptive-refresh/overlay/entry/src/org/lineageos/refresh/entry/ModePolicy.java",
         "modules/adaptive-refresh/overlay/entry/src/org/lineageos/refresh/entry/AdaptiveRefreshEntryActivity.java"
       ]
