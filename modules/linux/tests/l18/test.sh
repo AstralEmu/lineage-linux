@@ -86,6 +86,17 @@ absent 'setfscreate\|setcurrent\|dyntransition\|type_transition' \
     'the policy asks for a domain change the stack does not use'
 present 'init_daemon_domain(pc_containerd)' 'the daemon is not an init daemon domain'
 present ':filesystem { mount remount };' 'the policy lost the container mount plan'
+# ROM 2e88659, enforcing: without it pivot_root fails on the detach of the old root; the stat of the
+# sound and FUSE nodes hides them from the container.
+present 'allow pc_containerd labeledfs:filesystem unmount;' \
+    'the policy lost the detach of the old root'
+present 'allow pc_containerd audio_device:dir getattr;' 'the policy lost the sound node getattr'
+present 'allow pc_containerd fuse_device:chr_file getattr;' 'the policy lost the FUSE node getattr'
+# Denials of the permissive start of the same ROM that 0005 did not carry over.
+present 'allow pc_containerd mnt_media_rw_file:dir { open read lock };' 'the policy lost the removable volume walk'
+present 'allow pc_containerd sysfs:dir { open read };' 'the policy lost the input class listing'
+present 'allow pc_containerd pc_wayland_data_file:fifo_file create;' 'the policy lost the session FIFO creation'
+present 'allow pc_containerd self:file ioctl;' 'the policy lost the tty probe of its own proc files'
 present 'execute execute_no_trans' 'the policy lost the /data execution'
 present 'cap_userns' 'the policy lost the user namespace capabilities'
 present '{ block_device vold_device }:blk_file getattr;' \
