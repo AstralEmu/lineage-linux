@@ -74,6 +74,18 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         || { printf "FAIL S5 the removable volume walk cannot search the mount folder\n"; failed=1; }
     grep -Eq "^allow pc_containerd sysfs:file { open read };$" "$te" \
         || { printf "FAIL S6 the gamepad probe cannot read the capabilities key\n"; failed=1; }
+    grep -qxF "allow pc_containerd tmpfs:dir create_dir_perms;" "$te" \
+        || { printf "FAIL S8 the folders of /run and /dev/shm cannot be removed or renamed\n"; failed=1; }
+    grep -qxF "allow pc_containerd tmpfs:{ file lnk_file sock_file fifo_file } create_file_perms;" "$te" \
+        || { printf "FAIL S9 files, links, sockets and pipes of /run and /dev/shm are refused (flock of the base packages)\n"; failed=1; }
+    grep -qxF "allow pc_containerd pc_linux_data_file:{ sock_file fifo_file } create_file_perms;" "$te" \
+        || { printf "FAIL S10 no pipe or socket can be made in the container tree (/tmp)\n"; failed=1; }
+    grep -qxF "allow pc_containerd media_rw_data_file:dir create_dir_perms;" "$te" \
+        || { printf "FAIL S11 the folders of the home cannot be removed or renamed\n"; failed=1; }
+    grep -qxF "allow pc_containerd media_rw_data_file:file { create_file_perms map };" "$te" \
+        || { printf "FAIL S12 no file of the home can be created or read\n"; failed=1; }
+    grep -qxF "typeattribute pc_containerd mlstrustedsubject;" "$te" \
+        || { printf "FAIL S13 the files the Android apps left in the home carry categories the daemon cannot read\n"; failed=1; }
     if grep -Eq "^permissive pc_containerd;$" "$te"; then
         printf "FAIL S7 the daemon stayed permissive (no permissive statement)\n"
         failed=1
@@ -86,12 +98,18 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
     printf "%s\n" "ok S5 the removable volume walk searches the mount folder"
     printf "%s\n" "ok S6 the gamepad probe reads the capabilities key"
     printf "%s\n" "ok S7 the daemon stays enforced (no permissive statement)"
-    printf "%s\n" "7 checks, 0 failed"
+    printf "%s\n" "ok S8 allow pc_containerd tmpfs:dir create_dir_perms"
+    printf "%s\n" "ok S9 allow pc_containerd tmpfs:{ file lnk_file sock_file fifo_file } create_file_perms"
+    printf "%s\n" "ok S10 allow pc_containerd pc_linux_data_file:{ sock_file fifo_file } create_file_perms"
+    printf "%s\n" "ok S11 allow pc_containerd media_rw_data_file:dir create_dir_perms"
+    printf "%s\n" "ok S12 allow pc_containerd media_rw_data_file:file { create_file_perms map }"
+    printf "%s\n" "ok S13 typeattribute pc_containerd mlstrustedsubject"
+    printf "%s\n" "13 checks, 0 failed"
 }
 
 prepare_platform "$work/platform"
 out=$(checks "$work/platform") || { printf "%s\n" "$out" >&2; die "a check fails on the patched platform policy"; }
-grep -Eq "^7 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
+grep -Eq "^13 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
 printf "%s\n" "$out"
 
 # The composed policy still compiles, neverallows on: build.sh of tests/l18
@@ -125,6 +143,12 @@ red no-userns-chroot S3 "/^allow pc_containerd self:cap_userns sys_chroot;$/d"
 red no-own-home S4 "/^allow pc_containerd media_rw_data_file:dir { write add_name create setattr };$/d"
 red no-volume-search S5 "/^allow pc_containerd mnt_media_rw_file:dir search;$/d"
 red no-key-read S6 "/^allow pc_containerd sysfs:file { open read };$/d"
+red no-own-tmpfs-dirs S8 "/^allow pc_containerd tmpfs:dir create_dir_perms;$/d"
+red no-own-tmpfs-files S9 "/^allow pc_containerd tmpfs:{ file lnk_file sock_file fifo_file } create_file_perms;$/d"
+red no-tree-pipes S10 "/^allow pc_containerd pc_linux_data_file:{ sock_file fifo_file } create_file_perms;$/d"
+red no-home-dirs S11 "/^allow pc_containerd media_rw_data_file:dir create_dir_perms;$/d"
+red no-home-files S12 "/^allow pc_containerd media_rw_data_file:file { create_file_perms map };$/d"
+red no-home-categories S13 "/^typeattribute pc_containerd mlstrustedsubject;$/d"
 red permissive-back S7 '$ a\permissive pc_containerd;'
 
 # The layout of every platform patch set, through the tool itself.

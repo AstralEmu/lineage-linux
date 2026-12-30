@@ -21,7 +21,7 @@
 diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 --- a/private/pc_containerd.te
 +++ b/private/pc_containerd.te
-@@ -197,3 +197,37 @@
+@@ -197,3 +197,52 @@
  allow pc_containerd pc_wayland_data_file:fifo_file create;
  # { ioctl } (TCGETS probe of the shadow tools) on the domain's /proc files.
  allow pc_containerd self:file ioctl;
@@ -59,3 +59,18 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 +# devices through read_text_file (util.c: open, read). Serial 52:
 +# { read } on the sysfs file named key.
 +allow pc_containerd sysfs:file { open read };
++# The container's own tmpfs (/run, /dev/shm; console 156ea02, ROM a102494, 2026-12-30): { read rename } file,
++# { rmdir } dir, { unlink } lnk_file, { create } fifo_file, and { lock } on /run/pc-base-packages.lock, whose
++# refusal made the base package script exit 0 before installing anything.
++allow pc_containerd tmpfs:dir create_dir_perms;
++allow pc_containerd tmpfs:{ file lnk_file sock_file fifo_file } create_file_perms;
++# Pipes and sockets in the container tree (/tmp): { create } fifo_file.
++allow pc_containerd pc_linux_data_file:{ sock_file fifo_file } create_file_perms;
++# The home is the person's storage (/data/media/<user> idmapped on /home): { create } .ash_history and
++# { getattr } on the files already there: the shell works on them as a file manager does.
++allow pc_containerd media_rw_data_file:dir create_dir_perms;
++allow pc_containerd media_rw_data_file:file { create_file_perms map };
++# Files written by the apps through MediaProvider carry their MLS categories (s0:c121,...): without the
++# attribute private/mls refuses their read. TE still limits the domain to the types granted here. The
++# containers' programs run in this domain, so this is a widening to state in the report.
++typeattribute pc_containerd mlstrustedsubject;
