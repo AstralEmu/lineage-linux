@@ -173,3 +173,15 @@ index 0000000..b2124da
 +    }
 +}
 \ No newline at end of file
+diff --git a/src/com/android/settings/display/DisplayScreen.kt b/src/com/android/settings/display/DisplayScreen.kt
+index 9847182..267e7f3 100644
+--- a/src/com/android/settings/display/DisplayScreen.kt
++++ b/src/com/android/settings/display/DisplayScreen.kt
+@@ -108,7 +108,6 @@ open class DisplayScreen :
+                 R.string.category_name_display_controls,
+             ) order -150 +=
+                 {
+-                    +PeakRefreshRateSwitchPreference()
+                     if (Flags.catalystScreensaver()) +ScreensaverScreen.KEY
+                 }
+         }
