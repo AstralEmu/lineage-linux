@@ -448,4 +448,4 @@ class PlatformPatchesTest(unittest.TestCase):
         ):
             runpy.run_path(str(ROOT / "tools/platform_patches.py"), run_name="__main__")
         self.assertEqual(exited.exception.code, 0)
-        self.assertIn("linux: 6 platform patch(es)", out.getvalue())
+        self.assertIn("linux: 7 platform patch(es)", out.getvalue())
