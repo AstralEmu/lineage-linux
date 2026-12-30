@@ -1,0 +1,76 @@
+diff --git a/containerd/src/provision.c b/containerd/src/provision.c
+index c1d6f7d..acd1781 100644
+--- a/containerd/src/provision.c
++++ b/containerd/src/provision.c
+@@ -1,6 +1,7 @@
+ #define _GNU_SOURCE
+ #include "provision.h"
+ 
++#include <signal.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <limits.h>
+@@ -229,6 +230,8 @@ static int join_image_path(char *out, size_t cap, const char *dir, const char *n
+ int provision_boot(const struct sys_ops *ops, const char *dir, struct store *st, unsigned user, int *provisioned)
+ {
+ 	*provisioned = 0;
++	/* The decoder child has to be waited for: the daemon ignores SIGCHLD, and its forks inherit that. */
++	signal(SIGCHLD, SIG_DFL);
+ 	char index_path[PATH_MAX];
+ 	snprintf(index_path, sizeof index_path, "%s/meta/1.0/index-system", dir);
+ 	char text[INDEX_MAX];
+diff --git a/containerd/tests/test_provision.c b/containerd/tests/test_provision.c
+index 908174b..80c1522 100644
+--- a/containerd/tests/test_provision.c
++++ b/containerd/tests/test_provision.c
+@@ -3,6 +3,7 @@
+ 
+ #include <fcntl.h>
+ #include <limits.h>
++#include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -122,6 +123,34 @@ static void sha_vectors(void)
+ 	CHECK_STR(hex, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+ }
+ 
++/* The daemon forks the provisioning with SIGCHLD ignored: the kernel then reaps the decoder itself. */
++static void provisions_while_the_daemon_ignores_its_children(void)
++{
++	signal(SIGCHLD, SIG_IGN);
++	char dir[128];
++	fresh(dir, sizeof dir, "good");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(made);
++	struct container c;
++	CHECK(!find_container(&st, 0, "postmarketos", &c));
++	CHECK_STR(c.distro, "postmarketos");
++	CHECK_STR(c.release, "26.12");
++	CHECK(c.id_base == HOST_ID_START);
++	char rootfs[PATH_MAX], file[PATH_MAX + 32], text[64];
++	build_container_path(&st, 0, "postmarketos", "rootfs", rootfs, sizeof rootfs);
++	CHECK(snprintf(file, sizeof file, "%s/etc/os-release", rootfs) < (int)sizeof file);
++	CHECK(!read_text_file(file, text, sizeof text));
++	CHECK_STR(text, "ID_LIKE=alpine\n");
++	CHECK(fake.last_chown_uid == HOST_ID_START && fake.last_chown_gid == HOST_ID_START);
++	struct stat a;
++	CHECK(!stat(file, &a) && S_ISREG(a.st_mode));
++	fake_cleanup();
++	signal(SIGCHLD, SIG_DFL);
++}
++
+ static void provisions_the_embedded_image(void)
+ {
+ 	char dir[128];
+@@ -348,6 +377,7 @@ int main(void)
+ 	snprintf(other_arch, sizeof other_arch, "%s", strcmp(machine_arch, "arm64") ? "arm64" : "amd64");
+ 	RUN(sha_vectors);
+ 	RUN(provisions_the_embedded_image);
++	RUN(provisions_while_the_daemon_ignores_its_children);
+ 	RUN(marks_the_base_packages);
+ 	RUN(is_idempotent);
+ 	RUN(refuses_a_corrupted_archive);

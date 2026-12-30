@@ -16,7 +16,9 @@ unchanged.
   `0019-containerd-map-the-default-project.patch` (the id-mapped home carries a project map, without which f2fs
   refuses every new file, L66), after
   `0018-pcterminal-termius-touch-gestures.patch`, the Termius touch gestures
-  of the terminal view (L58); the earlier
+  of the terminal view (L58); `0020-containerd-provision-waits-for-its-decoder.patch` lets the provisioning of the
+  embedded image wait for its zstd child (the daemon ignores SIGCHLD, so the image was extracted then discarded as
+  `bad_archive`, L37/L66); the earlier
   `0015-containerd-policy-moves-to-the-platform.patch` empties the
   system_ext declaration of the pc_containerd domain (the platform policy
   owns it now).
