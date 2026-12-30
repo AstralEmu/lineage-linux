@@ -232,14 +232,21 @@ The assembly runs in a real aarch64 VM (`qemu-system-aarch64`, the Alpine netboo
 paired Alpine release): every package script and systemd preset of the target executes natively,
 and the host needs no binfmt_misc entry and no privileged container. The packages come from the
 pmOS release channel and Alpine mirrors that `pmaports/channels.cfg` pairs; the pmOS key is read
-from the channel branch of pmaports. The host compresses the streamed tar and writes:
+from the channel branch of pmaports, whose commit the manifest records: a later build
+refuses loud when that commit moved, instead of silently re-basing the trust root
+(audit L61 3.1). The host compresses the streamed tar and writes:
 
     out/pc-image/meta/1.0/index-system          (lines: distro;release;arch;variant;serial;path)
     out/pc-image/images/postmarketos/<rel>/arm64/default/<serial>/{rootfs.tar.xz,SHA256SUMS}
-    out/pc-image/image-manifest.txt              (channel, Alpine pairing, serial, key, pkgs)
+    out/pc-image/image-manifest.txt              (channel, pmaports, Alpine pairing, serial, key, pkgs)
 
-The extra apk repository line is enabled only when its index is reachable and its key was given
-(`--apk-repo-key URL`); otherwise it stays a comment that apk skips, and the manifest records it.
+The extra apk repository line turns into a repository only when its index is reachable, its
+key is given (`--apk-repo-key URL`) and the sha256 of that key matches
+`contract/interfaces.json` (`apk_repository.pubkey_sha256`, audit L61 3.2): a different key
+refuses the build instead of silently re-anchoring the packages, and the digest is recorded
+in the manifest. Until the key is really published, the pin stays empty and every build
+consuming the key refuses: commit the digest the key publisher prints
+(`linux-android.rsa.pub.sha256` is deployed beside the key) once that publication exists.
 
     bash image/build-image.sh                   # newest channel that answers (floor v25.06)
     bash image/verify-image.sh <image dir>      # the contract check, also run by the build

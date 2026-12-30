@@ -90,4 +90,6 @@ apk verify "$apk_dir/APKINDEX.tar.gz" >/dev/null || { echo "error: APKINDEX.tar.
 mkdir -p "$out/site/apk/aarch64"
 cp "$apk_dir/APKINDEX.tar.gz" "$apk_dir"/*.apk "$out/site/apk/aarch64/"
 install -m 644 /home/builder/.keys/linux-android.rsa.pub "$out/site/apk/linux-android.rsa.pub"
+sha256sum "$out/site/apk/linux-android.rsa.pub" > "$out/site/apk/linux-android.rsa.pub.sha256"
+echo "==> public key sha256 (the value the contract pin takes): $(cut -d" " -f1 "$out/site/apk/linux-android.rsa.pub.sha256")"
 echo "==> signed repository ready in $out/site/apk/aarch64"

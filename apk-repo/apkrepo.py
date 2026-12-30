@@ -9,8 +9,9 @@ Two commands are run by apk-repo/build.sh:
       gitlink submodules, the SteamRT4 arm64 SDK sysroot from Valve's
       latest-public-stable directory, the Steam Linux Runtime 4 arm64 tarball
       and the latest Valve steam-launcher version), download each source into
-      srcdest, verify the SHA-256 that upstream publishes where one exists,
-      and rewrite the "resolved" block of each APKBUILD in place (pkgver,
+      srcdest, verify the SHA-256 that upstream publishes (the FEX release
+      digest, audit L61 3.3, and Valve's SHA256SUMS), and rewrite the
+      "resolved" block of each APKBUILD in place (pkgver,
       source, sha512sums and the FEX helper variables). No version or hash is
       committed in the APKBUILDs: the repository rolls at build time.
 
@@ -185,6 +186,23 @@ def parse_fex_tag(tag):
     return match.group(1)
 
 
+def release_archive_digest(release, tag):
+    """The sha256 the release API publishes for its source archive, when it does."""
+    value = release.get("digest")
+    if not isinstance(value, str) or not value.startswith("sha256:"):
+        raise ResolveError(
+            f"FEX-Emu/FEX release {tag}: the release API publishes no sha256"
+            " digest for its source archive, so nothing vouches for the"
+            " tarball; refusing it (audit L61 3.3)"
+        )
+    hexdigest = value[len("sha256:") :].strip()
+    if not SHA256_HEX.fullmatch(hexdigest):
+        raise ResolveError(
+            f"FEX-Emu/FEX release {tag}: malformed release digest {value!r}"
+        )
+    return hexdigest
+
+
 def parse_steamrt_version(text):
     lines = [line.strip() for line in _text(text).splitlines() if line.strip()]
     if not lines or not STEAMRT_VERSION.fullmatch(lines[0]):
@@ -350,6 +368,7 @@ def resolve_fex(fetcher, srcdest):
     )
     tag = release.get("tag_name")
     pkgver = parse_fex_tag(tag)
+    digest = release_archive_digest(release, tag)
     commit = github_tag_commit(fetcher, FEX_REPO, tag)
     tree = json.loads(
         _text(fetcher.get(f"{GITHUB_API}/repos/{FEX_REPO}/git/trees/{tag}?recursive=1"))
@@ -365,7 +384,7 @@ def resolve_fex(fetcher, srcdest):
         {
             "alias": f"FEX-{pkgver}.tar.gz",
             "url": f"https://github.com/{FEX_REPO}/archive/refs/tags/{tag}.tar.gz",
-            "sha256": None,
+            "sha256": digest,
         }
     ]
     submodules = submodule_sources(tree, modules)

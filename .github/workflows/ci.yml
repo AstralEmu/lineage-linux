@@ -69,10 +69,12 @@ jobs:
       - name: the container profile (L39)
         run: bash modules/container-profile/tests/test.sh
       # The SELinux compile probes need a newer checkpolicy than the runner's
-      # distro ships, so the pc-hid suite runs in the moving ubuntu:rolling image.
+      # distro ships, so the pc-hid policy compiles in the ubuntu:rolling image,
+      # pinned by digest (audit L61 4.5). Refresh the pin with:
+      # docker buildx imagetools inspect docker.io/library/ubuntu:rolling
       - name: the ROM helper of the containers for USB HID (L39)
         run: >-
-          docker run --rm -v "$PWD:/src:ro" docker.io/library/ubuntu:rolling bash -c
+          docker run --rm -v "$PWD:/src:ro" docker.io/library/ubuntu:rolling@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd bash -c
           'apt-get update -qq && apt-get install -y -qq --no-install-recommends
           checkpolicy git ca-certificates python3 m4 gcc libc6-dev >/dev/null &&
           bash /src/modules/pc-hid/tests/test.sh'
@@ -89,10 +91,11 @@ jobs:
       - name: the touch gestures of Termius (L58)
         run: L58_CACHE="$RUNNER_TEMP/l58-pins" bash modules/linux/tests/l58/test.sh
       # The platform policy needs a newer checkpolicy than the runner's distro release ships, so the
-      # test runs in the moving ubuntu:rolling image.
+      # test compiles in the ubuntu:rolling image, pinned by digest (audit L61 4.5).
+      # Refresh the pin with docker buildx imagetools inspect docker.io/library/ubuntu:rolling
       - name: the enforcing SELinux policy and the targeted exemptions (L18)
         run: >-
-          docker run --rm -v "$PWD:/src:ro" docker.io/library/ubuntu:rolling bash -c
+          docker run --rm -v "$PWD:/src:ro" docker.io/library/ubuntu:rolling@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd bash -c
           'apt-get update -qq && apt-get install -y -qq --no-install-recommends
           checkpolicy git ca-certificates python3 m4 >/dev/null &&
           bash /src/modules/linux/tests/l18/test.sh'

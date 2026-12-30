@@ -34,6 +34,11 @@
       "product_modules": false
     }
   },
+  "apk_repository": {
+    "url": "https://astralemu.github.io/lineage-linux/apk/aarch64/",
+    "key": "linux-android.rsa.pub",
+    "pubkey_sha256": ""
+  },
   "modules": [
     {
       "name": "linux",

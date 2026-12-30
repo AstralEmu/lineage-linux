@@ -45,9 +45,12 @@ packages_appstore() { # L38: the app store slice; discover and its native apk ba
 	printf "discover,discover-backend-apk"
 }
 packages=$(packages_postmarketos),$(packages_appstore),$(packages_graphics)
-apk_repo=https://astralemu.github.io/lineage-linux/apk/aarch64/
+apk_repo=
 apk_repo_key=
 apk_repo_key_name=
+contract_key_sha=
+pmaports_commit=
+apk_key_sha=
 cache=${L36_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lineage-linux/l36}
 boot_timeout=420
 pmos_mirror=https://mirror.nura.eco/postmarketos
@@ -71,6 +74,32 @@ done
 for tool in qemu-system-aarch64 python3 git curl xz tar sha256sum; do
 	command -v "$tool" >/dev/null || die "$tool is missing from the host (see the header of this script)"
 done
+
+# ---- the trust roots of the distribution, anchored in the contract (audit L61 3.2) ----
+contract=$root/contract/interfaces.json
+[ -s "$contract" ] \
+	|| die "the contract $contract is missing: the build refuses to guess its trust roots"
+apk_entry=$(python3 - "$contract" <<'PY'
+import json, sys
+try:
+    entry = json.load(open(sys.argv[1]))["apk_repository"]
+    for field in ("url", "key", "pubkey_sha256"):
+        value = entry[field]
+        if not isinstance(value, str):
+            raise SystemExit(1)
+        print(value)
+except (OSError, ValueError, KeyError, TypeError):
+    raise SystemExit(1)
+PY
+) || die "the contract carries no usable apk_repository entry (url, key, pubkey_sha256): audit L61 3.2"
+contract_url=$(sed -n 1p <<<"$apk_entry")
+contract_key=$(sed -n 2p <<<"$apk_entry")
+contract_key_sha=$(sed -n 3p <<<"$apk_entry")
+: "${apk_repo:=$contract_url}"
+case $contract_url in
+	https://*) ;;
+	*) die "the contract apk_repository url must be https: $contract_url" ;;
+esac
 
 # ---- the channel: pairing with Alpine and reachability -----------------------------------
 mkdir -p "$cache"
@@ -136,7 +165,10 @@ if [ -n "$apk_repo" ]; then
 			curl -sf --max-time 30 -o "$cache/apk-repo.pub" "$apk_repo_key"
 			[ -s "$cache/apk-repo.pub" ] \
 				|| die "the apk repository key answers empty: $apk_repo_key"
-			: "${apk_repo_key_name:=apk-repo.pub}"
+			apk_key_sha=$(sha256sum "$cache/apk-repo.pub" | cut -d" " -f1)
+			[ "$apk_key_sha" = "$contract_key_sha" ] \
+				|| die "the key of $apk_repo_key is not the one the contract pins: fetched sha256 $apk_key_sha, pinned sha256 ${contract_key_sha:-<empty>}; commit the fetched digest in contract/interfaces.json apk_repository.pubkey_sha256 only when it is the deliberate trust root (audit L61 3.2)"
+			: "${apk_repo_key_name:=$contract_key}"
 			apk_repo_policy=enabled
 		else
 			apk_repo_policy=index-ok-no-key
@@ -154,6 +186,19 @@ fi
 # ---- the key of the pmOS repositories: taken from the pmaports branch of the channel ------
 git -C "$aports" fetch -q origin "+refs/heads/$channel:refs/remotes/origin/$channel" \
 	|| die "cannot fetch the pmaports branch of the channel $channel"
+pmaports_commit=$(git -C "$aports" rev-parse "origin/$channel") \
+	|| die "cannot read the pmaports commit of the channel $channel"
+previous_manifest=$out_dir/image-manifest.txt
+previous_pmaports=
+previous_channel=
+if [ -s "$previous_manifest" ]; then
+	previous_pmaports=$(sed -n "s/^pmaports=//p" "$previous_manifest")
+	previous_channel=$(sed -n "s/^channel=//p" "$previous_manifest")
+	if [ -n "$previous_pmaports" ] \
+		&& { [ "$previous_pmaports" != "$pmaports_commit" ] || [ "$previous_channel" != "$channel" ]; }; then
+		die "the pmaports trust root moved: the previous build of $out_dir recorded channel=$previous_channel pmaports=$previous_pmaports, this build would use channel=$channel pmaports=$pmaports_commit; the channel pairing and the pmOS key would silently re-base the trust root of the image, so refusing (audit L61 3.1): confirm the move by removing the pmaports= line from $previous_manifest and rebuilding"
+	fi
+fi
 git -C "$aports" show "origin/$channel:main/postmarketos-keys/build.postmarketos.org.rsa.pub" \
 	> "$cache/pmos.pub" 2>/dev/null \
 	|| die "the pmaports branch $channel carries no postmarketos-keys key: the upstream layout changed"
@@ -224,10 +269,11 @@ mv "$share/rootfs.tar.xz" "$img_dir/rootfs.tar.xz"
 (cd "$img_dir" && sha256sum rootfs.tar.xz > SHA256SUMS)
 bash "$here/verify-image.sh" "$img_dir"
 {
-	printf "channel=%s\nalpine=%s\nserial=%s\n" "$channel" "$alpine_dir" "$serial"
+	printf "channel=%s\npmaports=%s\nalpine=%s\nserial=%s\n" "$channel" "$pmaports_commit" "$alpine_dir" "$serial"
 	printf "packages=%s\nkey=%s\n" \
 		"$(cat "$share/pkgcount")" "$(sha256sum "$cache/pmos.pub" | cut -d" " -f1)"
 	printf "apk-repo=%s (%s)\n" "$apk_repo" "$apk_repo_policy"
+	printf "apk-repo-key-sha256=%s\n" "$apk_key_sha"
 	printf "distro=%s arch=arm64 variant=default\n" postmarketos
 } > "$out_dir/image-manifest.txt"
 mkdir -p "$out_dir/meta/1.0"
