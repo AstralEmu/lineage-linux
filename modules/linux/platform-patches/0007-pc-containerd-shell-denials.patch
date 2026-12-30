@@ -21,7 +21,7 @@
 diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 --- a/private/pc_containerd.te
 +++ b/private/pc_containerd.te
-@@ -197,3 +197,115 @@
+@@ -197,3 +197,118 @@
  allow pc_containerd pc_wayland_data_file:fifo_file create;
  # { ioctl } (TCGETS probe of the shadow tools) on the domain's /proc files.
  allow pc_containerd self:file ioctl;
@@ -117,12 +117,15 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 +# pass (installed with the Updater by the main session), every rule quoting
 +# the denial it answers.
 +# QML JIT: the engines of the graphical apps map their JIT code and run it:
-+# { execmem } on the process (the anonymous mapping) and { execmod } on the
-+# memfd file itself (memfd:JITCode, the anon inode of the domain): without
-+# them Discover starts and exits. execmod is a file permission; execmod and
-+# execmem on the process class do not exist in this policy's class set.
++# { execmem } on the process (the anonymous mapping); without it Discover
++# starts and exits, and execmem exists on the process class. The file-side
++# { execmod } denial names memfd:JITCode with the generic tmpfs type
++# (ROM 1798660868, 2026-12-30 23:12) and the pinned platform policy
++# neverallows every execute on an fs_type file for the domain
++# (private/domain.te), so it gets no grant here: the pc_containerd
++# file-class execmod rule of the earlier revision answered a type the
++# denial never named.
 +allow pc_containerd self:process execmem;
-+allow pc_containerd pc_containerd:file execmod;
 +# The render node walk: the listing of /dev/dri ({ read } on the folder).
 +allow pc_containerd gpu_device:dir { getattr open read };
 +# The compositor's keymap memfd (memfd:pc-wayland-keymap, appdomain_tmpfs):
