@@ -33,7 +33,7 @@ index 619e6e6..6423dd5 100644
          val shown = groups.sumOf { it.size }
          if (shown < plan.publish.size) Log.w(TAG, "${plan.publish.size} Linux apps, the launcher takes $shown")
          val infos = groups.flatMapIndexed { host, group -> group.mapIndexed { rank, s -> infoOf(s, rank, hosts[host]) } }
-@@ -85,6 +86,30 @@ class ShortcutSync(private val context: Context) {
+@@ -85,6 +86,29 @@ class ShortcutSync(private val context: Context) {
          if (plan.remove.isNotEmpty()) shortcuts.disableShortcuts(plan.remove.toList())
      }
  
@@ -60,11 +60,10 @@ index 619e6e6..6423dd5 100644
 +                .onFailure { Log.w(TAG, "host $host: ${it.message}") }
 +        }
 +    }
-+    }
      /**
       * The launcher activities that hold the shortcuts: AppsActivity and every LinuxApps<n> alias the manifest
       * declares, in order. ShortcutManager takes a limited number per activity; adding aliases to the manifest
-@@ -92,7 +117,9 @@ class ShortcutSync(private val context: Context) {
+@@ -92,7 +116,9 @@ class ShortcutSync(private val context: Context) {
       */
      private fun findHosts(): List<String> {
          val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName)

@@ -169,6 +169,23 @@ def e(w):
     _, missing = w.need("README.md", "aliases disabled", "walks every holder")
     return missing
 
+@check("F", "the ShortcutSync class envelope survives the patch set")
+def f(w):
+    text = w.read(SHORTCUT_SYNC)
+    if text is None:
+        return [f"{SHORTCUT_SYNC} is missing"]
+    lines = text.splitlines()
+    failures = []
+    for close, nxt in zip(lines, lines[1:]):
+        if close == "    }" and nxt == "    }":
+            failures.append("two '    }' lines in a row close the class early "
+                            "(no standalone kotlinc in this environment: the ROM build stays the compile)")
+            break
+    last = lines[-1] if lines else ""
+    if last != "}":
+        failures.append(f"the file does not end with the class close: {last!r}")
+    return failures or None
+
 
 def main(argv):
     if len(argv) != 2:
