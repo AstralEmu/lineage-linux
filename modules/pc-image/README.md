@@ -48,4 +48,4 @@ builder with a locally built `out/pc-image` at that directory instead of the rel
 `tests/test_pc_image.py` (the supply: resolutions, refusals, idempotence, the generated
 copy lines) and`modules/pc-image/tests/test.sh`, which fetches the pinned PcTerminal,
 applies the pc-containerd patches in order and runs the daemon's own suite, the
-provisioning tests included.
+provisioning tests and the podman subid provisioning of 0022 included.
