@@ -26,8 +26,8 @@ unchanged.
   of its own, label and icon included, for any launcher (L48): the entries come
   from the dynamic shortcuts the publisher sends in the
   `org.lineageos.pcwayland.category.LINUX_APP` category, the holder activities
-  (`AppsActivity` and the `LinuxApps1..40` aliases) leave the list once an entry
-  exists, and an entry launches through its publisher shortcut. The patch set is
+  (`AppsActivity` and the `LinuxApps1..40` aliases) are never listed, so there is
+  no generic Linux entry, and an entry launches through its publisher shortcut. The patch set is
   an ordered chain: `0001` lists and launches the entries for
   `LauncherApps` calls, `0002` takes a plain, explicit start of an entry
   (any launcher, no `LauncherApps` call) over at the activity start service and
