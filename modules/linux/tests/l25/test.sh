@@ -68,8 +68,8 @@ if python3 -I "$root/modules/linux/tests/l25/check_l25.py" "$repo" \
     die "a mutated policy passed the checks"
 fi
 
-# ---- the synced tree, when this host has one: read-only ------------------------------------
-tree="${TREE_FRAMEWORKS:-${ASTRALOID_HOME:-$HOME/.cache/astraloid}/tree/frameworks/base}"
+# ---- the synced tree, when TREE_FRAMEWORKS names one: read-only ------------------------------
+tree=${TREE_FRAMEWORKS:-}
 if [ -e "$tree/.git" ]; then
     [ "$(git -C "$tree" rev-parse HEAD)" = "$frameworks_pin" ] \
         || die "the synced frameworks/base is not at the pin $frameworks_pin"
