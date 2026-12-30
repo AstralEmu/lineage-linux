@@ -21,7 +21,7 @@
 diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 --- a/private/pc_containerd.te
 +++ b/private/pc_containerd.te
-@@ -197,3 +197,118 @@
+@@ -197,3 +197,135 @@
  allow pc_containerd pc_wayland_data_file:fifo_file create;
  # { ioctl } (TCGETS probe of the shadow tools) on the domain's /proc files.
  allow pc_containerd self:file ioctl;
@@ -129,17 +129,32 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 +# The render node walk: the listing of /dev/dri ({ read } on the folder).
 +allow pc_containerd gpu_device:dir { getattr open read };
 +# The compositor's keymap memfd (memfd:pc-wayland-keymap, appdomain_tmpfs):
-+# read and write on the fd the compositor hands over (0002).
-+allow pc_containerd appdomain_tmpfs:file { read write };
++# read, write and map on the fd the compositor hands over (0002): the ROM
++# 1798667605 pass makes { map } the fatal denial (the client mmaps it).
++allow pc_containerd appdomain_tmpfs:file { read write map };
 +# Qt reads /proc/sys/kernel/core_pattern for its crash handler ({ read } on
-+# the usermodehelper type of that file).
-+allow pc_containerd usermodehelper:file { open read };
++# the usermodehelper type of that file; the ROM 1798667605 pass names the
++# { getattr } ride of the same handler too).
++allow pc_containerd usermodehelper:file { open read getattr };
 +# The user-namespace defaults bwrap reads before unsharing:
 +# /proc/sys/kernel/overflowuid ({ read } on the generic proc type - reading
 +# that type would open every proc file, so the two files carry their own
 +# type now, genfs-con of the section below).
 +type proc_kernel_overflow, fs_type, proc_type;
 +allow pc_containerd proc_kernel_overflow:file { open read };
++# bwrap adjusts the capabilities of the root it becomes in its user
++# namespace ({ setpcap }, ROM 1798667605: no other capability asked).
++allow pc_containerd self:cap_userns setpcap;
++# The rootless podman of the same pass, its storage on the id-mapped home:
++# the CPU walk reads /proc/stat (its own type).
++allow pc_containerd proc_stat:file { open read };
++# the overlay storage mounts over the home folder.
++allow pc_containerd media_rw_data_file:dir mounton;
++# the overlay leaves 0:0 char nodes as whiteouts in the trees it layers
++# ({ create } on the two types the pass named).
++allow pc_containerd { media_rw_data_file pc_linux_data_file }:chr_file create;
++# move_mount reparents the mounts of a tree.
++allow pc_containerd pc_linux_data_file:dir reparent;
 
 diff --git a/private/genfs_contexts b/private/genfs_contexts
 --- a/private/genfs_contexts
@@ -154,3 +169,21 @@ diff --git a/private/genfs_contexts b/private/genfs_contexts
  genfscon proc /sys/kernel/panic_on_oops u:object_r:proc_panic:s0
  genfscon proc /sys/kernel/perf_event_max_sample_rate u:object_r:proc_perf:s0
  genfscon proc /sys/kernel/perf_event_paranoid u:object_r:proc_perf:s0
+diff --git a/private/file_contexts b/private/file_contexts
+--- a/private/file_contexts
++++ b/private/file_contexts
+@@ -144,4 +144,5 @@
+ /dev/ptmx		u:object_r:ptmx_device:s0
+ /dev/pvrsrvkm		u:object_r:gpu_device:s0
++/dev/dri		u:object_r:gpu_device:s0
+ /dev/kmsg		u:object_r:kmsg_device:s0
+
+diff --git a/contexts/file_contexts_test_data b/contexts/file_contexts_test_data
+--- a/contexts/file_contexts_test_data
++++ b/contexts/file_contexts_test_data
+@@ -173,4 +173,5 @@
+ /dev/ptmx                                                         ptmx_device
+ /dev/pvrsrvkm                                                     gpu_device
++/dev/dri                                                          gpu_device
+ /dev/kmsg                                                         kmsg_device
+

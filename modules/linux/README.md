@@ -73,7 +73,17 @@ unchanged.
   neverallows execute on an fs_type file, so it carries no grant), the walk of /dev/dri,
   the compositor's keymap memfd, the core_pattern read of the Qt crash handler, and the
   own labelled overflowuid and overflowgid proc files
-  (genfs_contexts of the same patch) bwrap reads before unsharing.
+  (genfs_contexts of the same patch) bwrap reads before unsharing. The console
+  pass of ROM 1798667605 adds the map of the keymap memfd (the client mmaps
+  it; that was the fatal error), the getattr ride of core_pattern, the
+  setpcap of bwrap's user-namespace root, the proc_stat read and the storage
+  mount of rootless podman over the home (its overlay driver creates the 0:0
+  whiteout nodes of the overlaid trees and move_mount reparents the mounts),
+  and labels the /dev/dri folder gpu_device in the private file contexts,
+  with its file-contexts test-data line. The selinuxfs write and the nsfs
+  getattr of the same pass stay ungranted (their record names no type; the
+  next pass captures them), and bwrap's umount and loopback failures log no
+  avc (not a policy matter).
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).
