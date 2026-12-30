@@ -117,7 +117,7 @@ index 31655b1..342b3b5 100644
 +		/* A privileged container runs every process as real root, with the
 +		 * daemon's own groups: no switch to the id-mapped account. */
 +		if (setgroups(0, NULL))
-+			errno = 0; /* denied in host trials */
++			fail_exit(status, "setgroups", 127);
 +	} else {
 +		set_groups(spec);
 +	}
