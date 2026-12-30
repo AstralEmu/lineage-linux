@@ -243,6 +243,9 @@ p=$module/patches/Settings/0001-smooth-display-single-choice-dialog.patch
 has "$p" 'ListPreference' 'the platform modal single-choice dialog'
 has "$p" 'settings:controller="com.android.settings.display.AdaptiveRefreshRatePreferenceController"' 'the dialog controller is wired in display_settings.xml'
 has "$p" 'adaptive_refresh_mode' 'the key the service honours'
+# The Settings catalyst screen binds its own switch to the same key: left in place
+# it casts the list to a switch and the Display page crashes when opened.
+has "$p" '-                    +PeakRefreshRateSwitchPreference()' 'the catalyst screen no longer binds the upstream switch'
 has "$p" 'getSupportedModes' 'the runtime rate list of the panel'
 has "$p" 'smooth_display_auto' 'the localized automatic label'
 has "$p" 'Automatique' 'the French automatic label'
