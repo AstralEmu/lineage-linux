@@ -48,6 +48,7 @@ STEAMRT_VERSION = "4.0.20261110.268882"
 LAUNCHER_VERSION = "1.0.0.87"
 MESA_VERSION = "26.3.2"
 MESA_TARBALL = b"mesa-source-fixture"
+FEX_RELEASES_URL = f"{apkrepo.GITHUB_API}/repos/FEX-Emu/FEX/releases/latest"
 
 
 def sha256(data):
@@ -81,13 +82,13 @@ def fex_responses():
         "\tpath = External/fmt\n"
         "\turl = https://github.com/fmtlib/fmt.git\n"
     )
-    releases = f"{apkrepo.GITHUB_API}/repos/FEX-Emu/FEX/releases/latest"
+    releases = FEX_RELEASES_URL
     ref = f"{apkrepo.GITHUB_API}/repos/FEX-Emu/FEX/git/ref/tags/{FEX_TAG}"
     tag_object = "{}/repos/FEX-Emu/FEX/git/tags/{}".format(apkrepo.GITHUB_API, "a" * 40)
     tree = f"{apkrepo.GITHUB_API}/repos/FEX-Emu/FEX/git/trees/{FEX_TAG}?recursive=1"
     raw = f"https://raw.githubusercontent.com/FEX-Emu/FEX/{FEX_TAG}/.gitmodules"
     responses = {
-        releases: f'{{"tag_name": "{FEX_TAG}"}}',
+        releases: f'{{"tag_name": "{FEX_TAG}", "digest": "sha256:{sha256(FEX_TARBALL)}"}}',
         ref: '{"object": {"type": "tag", "sha": "%s"}}' % ("a" * 40),
         tag_object: f'{{"object": {{"type": "commit", "sha": "{FEX_COMMIT}"}}}}',
         tree: (
@@ -335,6 +336,48 @@ class ResolutionTest(unittest.TestCase):
             with self.assertRaisesRegex(apkrepo.ResolveError, "SHA-256 mismatch"):
                 apkrepo.resolve_fex(fetcher, tmp)
             self.assertFalse((Path(tmp) / "steamrt4-sdk-sysroot.tar.gz").exists())
+
+    def test_resolve_fex_verifies_the_tarball_against_the_release_digest(self):
+        responses, files = fex_responses()
+        fetcher = FixtureFetcher(responses, files)
+        with tempfile.TemporaryDirectory() as tmp:
+            apkrepo.resolve_fex(fetcher, tmp)
+            self.assertTrue((Path(tmp) / f"FEX-{FEX_VERSION}.tar.gz").exists())
+
+    def test_resolve_fex_refuses_a_release_without_a_published_digest(self):
+        responses, files = fex_responses()
+        responses[FEX_RELEASES_URL] = f'{{"tag_name": "{FEX_TAG}"}}'
+        fetcher = FixtureFetcher(responses, files)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            self.assertRaisesRegex(apkrepo.ResolveError, "publishes no sha256 digest"),
+        ):
+            apkrepo.resolve_fex(fetcher, tmp)
+
+    def test_resolve_fex_refuses_a_tarball_of_another_digest(self):
+        responses, files = fex_responses()
+        responses[FEX_RELEASES_URL] = (
+            f'{{"tag_name": "{FEX_TAG}", "digest": "sha256:{"0" * 64}"}}'
+        )
+        fetcher = FixtureFetcher(responses, files)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(
+                apkrepo.ResolveError, "SHA-256 mismatch for FEX-2612.1.tar.gz"
+            ):
+                apkrepo.resolve_fex(fetcher, tmp)
+            self.assertFalse((Path(tmp) / f"FEX-{FEX_VERSION}.tar.gz").exists())
+
+    def test_resolve_fex_refuses_a_malformed_release_digest(self):
+        responses, files = fex_responses()
+        responses[FEX_RELEASES_URL] = (
+            f'{{"tag_name": "{FEX_TAG}", "digest": "sha256:not-hex"}}'
+        )
+        fetcher = FixtureFetcher(responses, files)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            self.assertRaisesRegex(apkrepo.ResolveError, "malformed release digest"),
+        ):
+            apkrepo.resolve_fex(fetcher, tmp)
 
     def test_cached_source_is_reused_and_rehashed(self):
         responses, files = fex_responses()
@@ -1233,3 +1276,12 @@ class CommandLineTest(unittest.TestCase):
         ):
             runpy.run_path(script, run_name="__main__")
         self.assertEqual(stop.exception.code, 0)
+
+
+class PublishStateTest(unittest.TestCase):
+    """The publishable tree carries the public key and the digest of it, so
+    the contract pin (audit L61 3.2) can be filled from a real build log."""
+
+    def test_the_key_digest_is_published_beside_the_key(self):
+        build = (REPO_DIR / "build.sh").read_text(encoding="utf-8")
+        self.assertIn("linux-android.rsa.pub.sha256", build)

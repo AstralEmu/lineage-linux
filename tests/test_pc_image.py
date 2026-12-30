@@ -1046,3 +1046,31 @@ class CheckOutputTest(IntegrateWireTest):
     def test_installed_paths_refuse_a_tree_without_an_image(self):
         with self.assertRaises(pi.PcImageError):
             pi.installed_paths(pi.image_of(self.tree, "pc-image"))
+
+
+class BuildTrustRootTest(unittest.TestCase):
+    """Audit L61 3.1/3.2: the builder records the trust roots it used and
+    refuses to move them silently between two builds."""
+
+    def builder(self) -> str:
+        return (ROOT / "image/build-image.sh").read_text(encoding="utf-8")
+
+    def test_the_builder_records_the_pmaports_commit_of_the_channel(self) -> None:
+        builder = self.builder()
+        self.assertIn(
+            'pmaports_commit=$(git -C "$aports" rev-parse "origin/$channel")',
+            builder,
+        )
+        self.assertIn("pmaports=%s", builder)
+
+    def test_the_builder_refuses_a_moved_pmaports_trust_root(self) -> None:
+        builder = self.builder()
+        self.assertIn("the pmaports trust root moved:", builder)
+        self.assertIn("previous_pmaports", builder)
+
+    def test_the_builder_verifies_the_apk_key_against_the_contract(self) -> None:
+        builder = self.builder()
+        self.assertIn("apk_repository", builder)
+        self.assertIn("pubkey_sha256", builder)
+        self.assertIn("is not the one the contract pins", builder)
+        self.assertIn("apk-repo-key-sha256", builder)

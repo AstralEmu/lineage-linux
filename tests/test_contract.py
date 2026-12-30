@@ -191,3 +191,45 @@ class CheckerTest(unittest.TestCase):
         ):
             runpy.run_path(str(ROOT / "tools/check_contract.py"), run_name="__main__")
         self.assertEqual(caught.exception.code, 0)
+
+
+class ApkRepositoryTest(unittest.TestCase):
+    """Audit L61 3.2: the apk repository trust root lives in the contract,
+    next to the URL it serves; the sha256 pin is either the published key
+    digest or still empty awaiting the first real publication (the Pages
+    site did not exist when the pin was committed, so no digest could be
+    honestly copied)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.contract = json.loads(
+            (ROOT / "contract/interfaces.json").read_text(encoding="utf-8")
+        )
+
+    def entry(self):
+        return self.contract["apk_repository"]
+
+    def test_the_entry_exists(self):
+        self.assertTrue(self.entry())
+
+    def test_the_urls_are_https_pages_paths(self):
+        entry = self.entry()
+        self.assertTrue(
+            entry["url"].startswith("https://astralemu.github.io/lineage-linux/apk/")
+        )
+        self.assertTrue(
+            entry["key_url"].startswith(
+                "https://astralemu.github.io/lineage-linux/apk/"
+            )
+        )
+
+    def test_the_key_name_matches_the_signature_header(self):
+        self.assertEqual(self.entry()["key"], "linux-android.rsa.pub")
+
+    def test_the_pin_is_a_digest_or_the_pending_bootstrap(self):
+        self.assertRegex(self.entry()["pubkey_sha256"], r"^([0-9a-f]{64})?$")
+
+    def test_the_readme_documents_the_pin(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("pubkey_sha256", readme)
+        self.assertIn("linux-android.rsa.pub.sha256", readme)

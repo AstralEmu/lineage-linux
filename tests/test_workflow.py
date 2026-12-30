@@ -3,6 +3,7 @@
 connected mode: pure LineageOS standalone, or the Astraloid overlay with this
 repository's Linux stack applied inside Astraloid's keyless prepare container."""
 
+import re
 import unittest
 from pathlib import Path
 
@@ -118,6 +119,31 @@ class ImageWorkflowTest(unittest.TestCase):
         self.assertNotIn("pull_request", self.text)
         self.assertIn("contents: write", self.text)
         self.assertNotIn("prerelease", self.text)
+
+
+class CiDockerPinTest(unittest.TestCase):
+    """Audit L61 4.5: the docker images of ci.yml compile the SELinux
+    policies, so a moving tag would compile against the apt state of the
+    day; every image is pinned by digest."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+    def images(self):
+        return re.findall(r"docker\.io/library/\S+", self.text)
+
+    def test_the_images_are_pinned_by_digest(self):
+        images = self.images()
+        self.assertTrue(images)
+        for image in images:
+            self.assertRegex(
+                image,
+                r"^docker\.io/library/[\w.//-]+:[\w.-]+@sha256:[0-9a-f]{64}$",
+            )
+
+    def test_the_moving_tag_cannot_be_resolved_loose(self):
+        self.assertNotIn("ubuntu:rolling bash", self.text)
 
 
 class BrandingOptionsTest(unittest.TestCase):
