@@ -28,6 +28,10 @@
 # 0x5413 ioctls the platform allowlist misses on the trees' files and the
 # daemon's own pipes (S21 to S23) and the device nodes a refused delete
 # leaves behind (S24, the pin test of PcTerminal patch 0021).
+# ROM build 1798660868 (installed with the Updater, the console pass of the main session)
+# adds: the QML JIT of the graphical apps (S25), the /dev/dri walk (S26), the compositor's
+# keymap memfd (S27), the core_pattern read of the Qt crash handler (S28) and the own
+# labelled proc files of the user-namespace defaults bwrap reads (S29 to S32).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l66-test.XXXXXX")
@@ -87,6 +91,10 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         || { printf "FAIL S9 files, links, sockets and pipes of /run and /dev/shm are refused (flock of the base packages)\n"; failed=1; }
     grep -qxF "allow pc_containerd pc_linux_data_file:{ sock_file fifo_file } create_file_perms;" "$te" \
         || { printf "FAIL S10 no pipe or socket can be made in the container tree (/tmp)\n"; failed=1; }
+    grep -qxF "genfscon proc /sys/kernel/overflowuid u:object_r:proc_kernel_overflow:s0" "$1/private/genfs_contexts" \
+        || { printf "FAIL S31 the overflowuid proc file carries no own label\n"; failed=1; }
+    grep -qxF "genfscon proc /sys/kernel/overflowgid u:object_r:proc_kernel_overflow:s0" "$1/private/genfs_contexts" \
+        || { printf "FAIL S32 the overflowgid proc file carries no own label\n"; failed=1; }
     grep -qxF "allow pc_containerd media_rw_data_file:dir create_dir_perms;" "$te" \
         || { printf "FAIL S11 the folders of the home cannot be removed or renamed\n"; failed=1; }
     grep -qxF "allow pc_containerd media_rw_data_file:file { create_file_perms map };" "$te" \
@@ -113,6 +121,20 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         || { printf "FAIL S23 the daemon's own pipes carry TIOCGWINSZ (0x5413)\n"; failed=1; }
     grep -qxF "allow pc_containerd pc_linux_data_file:chr_file unlink;" "$te" \
         || { printf "FAIL S24 the device nodes a failed delete left behind cannot be removed\n"; failed=1; }
+    grep -qxF "allow pc_containerd self:process execmem;" "$te" \
+        || { printf "FAIL S25 the QML engines of the graphical apps cannot run their JIT\n"; failed=1; }
+    grep -qxF "allow pc_containerd pc_containerd:file execmod;" "$te" \
+        || { printf "FAIL S25 the written JIT memfd is not executable\n"; failed=1; }
+    grep -qxF "allow pc_containerd gpu_device:dir { getattr open read };" "$te" \
+        || { printf "FAIL S26 the render node walk cannot list /dev/dri\n"; failed=1; }
+    grep -qxF "allow pc_containerd appdomain_tmpfs:file { read write };" "$te" \
+        || { printf "FAIL S27 the compositor's keymap memfd cannot be read or written\n"; failed=1; }
+    grep -qxF "allow pc_containerd usermodehelper:file { open read };" "$te" \
+        || { printf "FAIL S28 Qt cannot read core_pattern for its crash handler\n"; failed=1; }
+    grep -qxF "type proc_kernel_overflow, fs_type, proc_type;" "$te" \
+        || { printf "FAIL S29 the overflowuid and overflowgid files carry no type of their own\n"; failed=1; }
+    grep -qxF "allow pc_containerd proc_kernel_overflow:file { open read };" "$te" \
+        || { printf "FAIL S30 bwrap cannot read the user-namespace defaults\n"; failed=1; }
     if grep -Eq "^permissive pc_containerd;$" "$te"; then
         printf "FAIL S7 the daemon stayed permissive (no permissive statement)\n"
         failed=1
@@ -141,12 +163,20 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
     printf "%s\n" "ok S22 allow pc_containerd pc_containerd:fifo_file ioctl"
     printf "%s\n" "ok S23 allowxperm pc_containerd pc_containerd:fifo_file ioctl 0x5413"
     printf "%s\n" "ok S24 allow pc_containerd pc_linux_data_file:chr_file unlink"
-    printf "%s\n" "23 checks, 0 failed"
+    printf "%s\n" "ok S25 allow pc_containerd self:process execmem + pc_containerd:file execmod"
+    printf "%s\n" "ok S26 allow pc_containerd gpu_device:dir { getattr open read }"
+    printf "%s\n" "ok S27 allow pc_containerd appdomain_tmpfs:file { read write }"
+    printf "%s\n" "ok S28 allow pc_containerd usermodehelper:file { open read }"
+    printf "%s\n" "ok S29 type proc_kernel_overflow, fs_type, proc_type"
+    printf "%s\n" "ok S30 allow pc_containerd proc_kernel_overflow:file { open read }"
+    printf "%s\n" "ok S31 genfscon proc /sys/kernel/overflowuid -> proc_kernel_overflow"
+    printf "%s\n" "ok S32 genfscon proc /sys/kernel/overflowgid -> proc_kernel_overflow"
+    printf "%s\n" "31 checks, 0 failed"
 }
 
 prepare_platform "$work/platform"
 out=$(checks "$work/platform") || { printf "%s\n" "$out" >&2; die "a check fails on the patched platform policy"; }
-grep -Eq "^23 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
+grep -Eq "^31 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
 printf "%s\n" "$out"
 
 # The composed policy still compiles, neverallows on: build.sh of tests/l18
@@ -174,6 +204,18 @@ red() { # <label> <expected id> <sed expression>
         || die "$label: more than one check went red"
     printf "red %s: %s\n" "$label" "$want"
 }
+redf() { # <label> <id> <file> <sed expression>: the copy's other platform file is mutated
+    local label=$1 want=$2 file=$3 expression=$4 copy out status=0
+    copy="$work/$label"
+    prepare_platform "$copy"
+    sed -i "$expression" "$copy/$file"
+    out=$(checks "$copy") 2>/dev/null || status=$?
+    [ "$status" -ne 0 ] || die "$label: every check still passes with the $want anchor changed"
+    grep -q "^FAIL $want " <<<"$out" || die "$label: $want did not go red: $(printf "%s\n" "$out" | grep ^FAIL | head -n 3)"
+    [ "$(printf "%s\n" "$out" | grep -c "^FAIL ")" = 1 ] \
+        || die "$label: more than one check went red"
+    printf "red %s: %s\n" "$label" "$want"
+}
 red no-allowxperm S1 "/^allowxperm pc_containerd devpts:chr_file ioctl { 0x40045431 0x80005441 0x80045430 0x540a };$/d"
 red no-real-chroot S2 "/^allow pc_containerd self:capability sys_chroot;$/d"
 red no-userns-chroot S3 "/^allow pc_containerd self:cap_userns sys_chroot;$/d"
@@ -194,6 +236,15 @@ red no-fc-ioctl S20 "/^allowxperm pc_containerd media_rw_data_file:file ioctl 0x
 red no-file-ioctl S21 "/^allowxperm pc_containerd pc_linux_data_file:file ioctl 0x5413;$/d"
 red no-pipe-ioctl S22 "/^allow pc_containerd pc_containerd:fifo_file ioctl;$/d"
 red no-pipe-xperm S23 "/^allowxperm pc_containerd pc_containerd:fifo_file ioctl 0x5413;$/d"
+red no-jit-execmem S25 "/^allow pc_containerd self:process execmem;$/d"
+red no-jit-execmod S25 "/^allow pc_containerd pc_containerd:file execmod;$/d"
+red no-dri-dir S26 "/^allow pc_containerd gpu_device:dir { getattr open read };$/d"
+red no-keymap-memfd S27 "/^allow pc_containerd appdomain_tmpfs:file { read write };$/d"
+red no-core-pattern S28 "/^allow pc_containerd usermodehelper:file { open read };$/d"
+red no-overflow-type S29 "/^type proc_kernel_overflow, fs_type, proc_type;$/d"
+red no-overflow-read S30 "/^allow pc_containerd proc_kernel_overflow:file { open read };$/d"
+redf no-overflowuid-label S31 private/genfs_contexts "/^genfscon proc \/sys\/kernel\/overflowuid u:object_r:proc_kernel_overflow:s0$/d"
+redf no-overflowgid-label S32 private/genfs_contexts "/^genfscon proc \/sys\/kernel\/overflowgid u:object_r:proc_kernel_overflow:s0$/d"
 red no-chr-unlink S24 "/^allow pc_containerd pc_linux_data_file:chr_file unlink;$/d"
 red no-network S14 "/^net_domain(pc_containerd)$/d"
 red permissive-back S7 '$ a\permissive pc_containerd;'
