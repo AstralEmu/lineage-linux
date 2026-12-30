@@ -80,7 +80,7 @@ grep -q 'real desktop applications' "${root}/modules/linux/README.md" \
 
 # Nothing here compiles Kotlin, so at least the patched class must still hold its
 # companion: a brace too many closes it early and the ROM build fails hours in.
-python3 -I "${patched}/core/src/org/lineageos/pcwayland/core/ShortcutPlan.kt" <<'PY' \
+python3 -I - "${patched}/core/src/org/lineageos/pcwayland/core/ShortcutPlan.kt" <<'PY' \
     || die "ShortcutPlan.kt: the class is closed early or left open"
 import re, sys
 code = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"', '', open(sys.argv[1], encoding="utf-8").read(), flags=re.S)
@@ -114,7 +114,7 @@ red() { # <label> <expected id> <sed expression> <file>
     out=$(python3 -I "${here}/rules.py" "${copy}") || status=$?
     [ "${status}" -ne 0 ] \
         || die "${label}: every check still passes without the anchor"
-    grep -q "^FAIL ${want} " <<< "${out}" \
+    grep -q "^FAIL ${want}: " <<< "${out}" \
         || die "${label}: ${want} did not go red: $(printf "%s\n" "${out}" | grep "^FAIL" | head -n 3)"
     [ "$(printf '%s\n' "${out}" | grep -c '^FAIL ')" = 1 ] \
         || die "${label}: more than one check went red: $(printf "%s\n" "${out}" | grep "^FAIL")"
@@ -122,11 +122,11 @@ red() { # <label> <expected id> <sed expression> <file>
 }
 
 plan=core/src/org/lineageos/pcwayland/core/ShortcutPlan.kt
-red publish-gone publish '/^        val shortcuts = launcherEntries(entries)$/d' "${plan}"
-red rule-gone rule '/^        fun launcherEntries(entries: List<AppShortcut>): List<AppShortcut> {$/d' "${plan}"
+red publish-gone publish 's/val shortcuts = launcherEntries(entries)/val shortcuts = entries.filter { !it.app.isHidden }/' "${plan}"
+red rule-gone rule 's/fun launcherEntries(entries: List<AppShortcut>): List<AppShortcut> {/fun launcherEntriesGone(entries: List<AppShortcut>): List<AppShortcut> {/' "${plan}"
 red settings-kept settings 's/it.endsWith("Settings")/it.endsWith("Setting")/' "${plan}"
 red canonical-lost canonical 's/, ignoreCase = true)/, ignoreCase = FALSE)/' "${plan}"
-red flatpak-folded flatpak 's/partition { it.app.isFlatpak }/partition { it.app.isFlatpak && false }/' "${plan}"
+red flatpak-folded flatpak 's/partition { it.app.isFlatpak }/partition { it.app.isFlatpak != true }/' "${plan}"
 red appcatalog-stale appcatalog 's/ShortcutPlan.launcherEntries(entries())/entries().filter { !it.app.isHidden }/' \
     src/org/lineageos/pcwayland/AppCatalog.kt
 red readme-stale readme '/real desktop applications/d' README.md

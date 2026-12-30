@@ -33,7 +33,16 @@ unchanged.
   (any launcher, no `LauncherApps` call) over at the activity start service and
   launches the same publisher shortcut, the launcher staying the caller the
   shortcut service judges the access with. No launcher fork and no per-launcher
-  code. `frameworks` sits at the lineage-24.0 commit the patch was written
+  code. Which entries publish is the rule of the publisher
+  (0010-pcwayland-real-desktop-applications.patch, L59): real desktop applications
+  publish, one entry per app with its real name and icon; a
+  settings entry (the preferences editor of an app) and the non-canonical
+  launcher of a program (its server) list nowhere, NoDisplay entries stay
+  open-with handlers, every entry of a Flatpak install publishes, and
+  PcWayland's own app list (the desktop mode's app view) follows the same rule
+  as the published plan, so every launcher and the compositor name the same
+  set. No package is named: the rule reads the Categories vocabulary and the
+  canonical desktop id. `frameworks` sits at the lineage-24.0 commit the patch was written
   against; before the first publication the manifest entries stand, and the
   source has `product_modules: false` in the contract: its Soong modules are
   never read and the product fragment installs nothing from it.
