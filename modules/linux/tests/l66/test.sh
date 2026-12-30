@@ -29,7 +29,8 @@
 # daemon's own pipes (S21 to S23) and the device nodes a refused delete
 # leaves behind (S24, the pin test of PcTerminal patch 0021).
 # ROM build 1798660868 (installed with the Updater, the console pass of the main session)
-# adds: the QML JIT of the graphical apps (S25), the /dev/dri walk (S26), the compositor's
+# adds: the QML JIT of the graphical apps (S25, the process execmem; the
+# JIT memfd execmod stays ungranted), the /dev/dri walk (S26), the compositor's
 # keymap memfd (S27), the core_pattern read of the Qt crash handler (S28) and the own
 # labelled proc files of the user-namespace defaults bwrap reads (S29 to S32).
 set -euo pipefail
@@ -123,8 +124,10 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         || { printf "FAIL S24 the device nodes a failed delete left behind cannot be removed\n"; failed=1; }
     grep -qxF "allow pc_containerd self:process execmem;" "$te" \
         || { printf "FAIL S25 the QML engines of the graphical apps cannot run their JIT\n"; failed=1; }
-    grep -qxF "allow pc_containerd pc_containerd:file execmod;" "$te" \
-        || { printf "FAIL S25 the written JIT memfd is not executable\n"; failed=1; }
+    if grep -qxF "allow pc_containerd pc_containerd:file execmod;" "$te"; then
+        printf "FAIL S25 the file-class execmod grant answers the wrong type (memfd:JITCode is tmpfs)\n"
+        failed=1
+    fi
     grep -qxF "allow pc_containerd gpu_device:dir { getattr open read };" "$te" \
         || { printf "FAIL S26 the render node walk cannot list /dev/dri\n"; failed=1; }
     grep -qxF "allow pc_containerd appdomain_tmpfs:file { read write };" "$te" \
@@ -163,7 +166,7 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
     printf "%s\n" "ok S22 allow pc_containerd pc_containerd:fifo_file ioctl"
     printf "%s\n" "ok S23 allowxperm pc_containerd pc_containerd:fifo_file ioctl 0x5413"
     printf "%s\n" "ok S24 allow pc_containerd pc_linux_data_file:chr_file unlink"
-    printf "%s\n" "ok S25 allow pc_containerd self:process execmem + pc_containerd:file execmod"
+    printf "%s\n" "ok S25 allow pc_containerd self:process execmem, no file-class execmod grant"
     printf "%s\n" "ok S26 allow pc_containerd gpu_device:dir { getattr open read }"
     printf "%s\n" "ok S27 allow pc_containerd appdomain_tmpfs:file { read write }"
     printf "%s\n" "ok S28 allow pc_containerd usermodehelper:file { open read }"
@@ -237,7 +240,7 @@ red no-file-ioctl S21 "/^allowxperm pc_containerd pc_linux_data_file:file ioctl 
 red no-pipe-ioctl S22 "/^allow pc_containerd pc_containerd:fifo_file ioctl;$/d"
 red no-pipe-xperm S23 "/^allowxperm pc_containerd pc_containerd:fifo_file ioctl 0x5413;$/d"
 red no-jit-execmem S25 "/^allow pc_containerd self:process execmem;$/d"
-red no-jit-execmod S25 "/^allow pc_containerd pc_containerd:file execmod;$/d"
+red jit-execmod-back S25 '$ a\allow pc_containerd pc_containerd:file execmod;'
 red no-dri-dir S26 "/^allow pc_containerd gpu_device:dir { getattr open read };$/d"
 red no-keymap-memfd S27 "/^allow pc_containerd appdomain_tmpfs:file { read write };$/d"
 red no-core-pattern S28 "/^allow pc_containerd usermodehelper:file { open read };$/d"
