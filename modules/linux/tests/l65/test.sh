@@ -65,6 +65,19 @@ out=$(python3 -I "${here}/alias_slots.py" "${patched}") \
 grep -Eq '^[0-9]+ checks, 0 failed$' <<< "${out}" \
     || die "unexpected summary: $(printf "%s\n" "${out}" | tail -n 1)"
 printf '%s\n' "${out}" | sed -n 's/^ok /  /p'
+
+# Nothing here compiles Kotlin, so at least the class of the patched file must still hold its
+# companion: a brace too many closes it early and the ROM build fails hours in.
+python3 -I - "${patched}/src/org/lineageos/pcwayland/ShortcutSync.kt" <<'PY' || die "ShortcutSync.kt: the class is closed early or left open"
+import re, sys
+code = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"', '', open(sys.argv[1], encoding="utf-8").read(), flags=re.S)
+depth = 0
+for token in re.findall(r"[{}]|\bcompanion object\b", code):
+    if token == "companion object":
+        sys.exit(0 if depth == 1 and code.count("{") == code.count("}") else 1)
+    depth += 1 if token == "{" else -1
+sys.exit(1)
+PY
 printf 'pins: PcWayland %s\n' "${pc_pin}"
 
 # ---- the red runs --------------------------------------------------------------------------
