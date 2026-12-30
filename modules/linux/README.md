@@ -53,6 +53,11 @@ unchanged.
   chown walk's fsetid, the lchown setattr of the trees' symlinks, the
   container-root mounton (rootfs), the read of the Android packages list and
   the boot stat of the trees' device nodes.
+  `0007-pc-containerd-shell-denials.patch` holds the open shell and the own home of ROM d961ef3: the
+  TIOCSPTLCK and TIOCGPTPEER ioctls the pty master needs and the platform allowlist misses, the chroot
+  fallback of the container start in its real namespaces and inside the user namespace, the mkdir of the
+  own home on the person's storage, the search of the mount folder and the capabilities/key reads of the
+  input devices.
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).
