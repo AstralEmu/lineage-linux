@@ -1,0 +1,555 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of PcTerminal (pc-containerd), applied by tools/patchset.py
+# at integration and undone before every repo sync (the machinery of 0001).
+#
+# The nested containers of L64 are a mandatory feature: provisioning lands the
+# podman and bwrap binaries (the postmarketos base profile) and the container
+# user's subordinate uid and gid ranges, without which rootless podman answers
+# "cannot find UID/GID for user user: no subuid ranges" (console 156ea02, ROM
+# 1798667605). No other distro profile changes.
+README.md                                          |   9 +-
+ containerd/sepolicy/private/pc_containerd.te       |  65 ++--------
+ containerd/src/basepkgs.c                          |  18 ++-
+ containerd/src/hostdev.c                           |  22 +++-
+ containerd/src/inroot.c                            |   4 +-
+ containerd/src/main.c                              |  16 ++-
+ containerd/src/mounts.c                            |   6 +-
+ containerd/src/settings.c                          |  22 +++-
+ containerd/src/store.c                             |  11 +-
+ containerd/src/sys_compat.h                        |  50 ++++++--
+ containerd/src/sysops.h                            |   4 +
+ containerd/src/sysops_linux.c                      | 138 ++++++++++++++++++---
+ containerd/src/tar_write.c                         |   8 +-
+ containerd/tests/test_mounts.c                     |   4 +
+ containerd/tests/test_runtime.c                    |  23 ++--
+ containerd/tests/test_server.c                     |  16 ++-
+ containerd/tests/test_session.c                    |   3 +-
+ containerd/tests/test_store.c                      |  38 +++++-
+ .../org/lineageos/pcterminal/core/ImageIndex.kt    |   6 +-
+ .../pcterminal/core/ContainerClientTest.kt         |   2 +-
+ .../lineageos/pcterminal/core/ImageIndexTest.kt    |  18 ++-
+ src/org/lineageos/pcterminal/Installer.kt          |  10 +-
+ src/org/lineageos/pcterminal/ui/ContainerPages.kt  |   2 +-
+ src/org/lineageos/pcterminal/ui/Mouse.kt           | 122 ++++++++++++++++--
+ src/org/lineageos/pcterminal/ui/TerminalApp.kt     |   5 +-
+ src/org/lineageos/pcterminal/ui/TerminalMenu.kt    |   5 +-
+ src/org/lineageos/pcterminal/ui/TerminalView.kt    |   9 +-
+ 27 files changed, 496 insertions(+), 140 deletions(-)
+
+--- Changes ---
+
+README.md
+  @@ -19,8 +19,8 @@ the same protocol (`list`, `exec`, `apps`, `icon`).
+  -- **Install a distribution**: pick a distribution and a release (amd64, `default` variant of the image server),
+  -  name the container and install. The app downloads `rootfs.tar.xz`, checks it against the release's
+  +- **Install a distribution**: pick a distribution and a release (the `default` variant of the image server, in
+  +  the architecture of this device: `arm64` on a Thor, `amd64` on a PC), name the container and install. The app downloads `rootfs.tar.xz`, checks it against the release's
+     `SHA256SUMS`, and pc-containerd extracts it. Then the container gets sound and graphics (below, "Sound and
+     graphics": one more step, "Installing sound and graphics"). The shell opens when it is done.
+   - **Manage containers**: open a terminal (as the person's account or as root), start, stop, rename (stopped
+  @@ -141,7 +141,10 @@ Host trials (`--rootless`) map only container root, so they start no session.
+  -  "Android" desktop entry).
+  +  "Android" desktop entry). The bundle is built for the device's architecture (`PC_X11_ARCH`, this host's by
+  +  default): the loader, the library folders and Mesa are the ones that architecture's Fedora has, a bundle that
+  +  mixed architectures is refused at build time, and on aarch64 its Gallium set draws on the Adreno GPU
+  +  (freedreno, turnip).
+     `/run/pc-x11/bin` ends the default `PATH`, which is how the bundle's satellite finds its Xwayland.
+   - **Links and files to Android.** The bundle's `xdg-open` hands a URL (http, https, mailto) or a file or folder of
+     the home to the compositor, which opens it in Android: the default browser, the app of the file's type, Files
+  +6 -3
+
+containerd/sepolicy/private/pc_containerd.te
+  @@ -1,56 +1,9 @@
+  -# pc-containerd: makes namespaces, mounts and pivots into container root file systems, enters them with
+  -# setns, moves processes between cgroups. The domain is permissive (the whole device is permissive for
+  -# now), so it needs no allow rules yet.
+  -type pc_containerd, domain, coredomain;
+  -type pc_containerd_exec, system_file_type, exec_type, file_type;
+  -type pc_containerd_socket, file_type, coredomain_socket, mlstrustedobject;
+  -type pc_linux_data_file, file_type, data_file_type, core_data_file_type;
+  -type pc_wayland_data_file, file_type, data_file_type, core_data_file_type, mlstrustedobject;
+  -init_daemon_domain(pc_containerd)
+  -permissive pc_containerd;
+  -
+  -# The system app (PcTerminal, the compositor) of any user talks to the socket.
+  -unix_socket_connect(system_app, pc_containerd, pc_containerd)
+  -
+  -# The compositor's sound pipes (PcWayland's AudioHub, AudioOut, MicIn; Fifos.open): it lists
+  -# /data/misc/pc-wayland/<user>/audio and watches it and its parent with inotify for pipes coming and going, then
+  -# opens each <container>.out and .in for reading and writing (FIONREAD on the microphone's), making one again
+  -# and setting its mode when what is there is not a FIFO.
+  -allow system_app pc_wayland_data_file:dir { search getattr open read watch write add_name remove_name };
+  -allow system_app pc_wayland_data_file:fifo_file { create getattr setattr open read write ioctl unlink };
+  -
+  -# USB devices and disks given to the containers (README, "USB devices and drives"). Clone of a device node's
+  -# mount (open_tree, which only needs getattr on the node and its folders), kernel uevents of the watcher, and the
+  -# marker file that tells the watcher a container's nodes changed. None of these is in an AOSP neverallow.
+  -allow pc_containerd { usb_device block_device vold_device }:dir { search getattr };
+  -allow pc_containerd usb_device:chr_file getattr;
+  -allow pc_containerd { block_device vold_device }:blk_file getattr;
+  -allow pc_containerd self:netlink_kobject_uevent_socket { create bind read setopt getopt };
+  -allow pc_containerd pc_linux_data_file:dir { search getattr add_name write };
+  -allow pc_containerd pc_linux_data_file:file { create open write getattr setattr read };
+  -
+  -# /data/misc/pc-wayland/<user> (server.c, prepare_wayland_dir): the daemon makes the folder, gives it to the user's
+  -# system uid (chown, so fowner for the chmod after it) and bind-mounts it at /run/pc-wayland of the container.
+  -allow pc_containerd pc_wayland_data_file:dir { open read search getattr setattr add_name write create mounton };
+  -allow pc_containerd self:capability { chown fowner };
+  -
+  -# Game controllers and /dev/kvm given to the containers (README, "Gamepads, KVM and the VPN"): the same clone of a
+  -# device node's mount, of the input devices' event and joystick nodes and of the KVM device, and the sysfs
+  -# folders that say which input devices are game controllers. The uevents of the input subsystem wake the watcher.
+  -allow pc_containerd { input_device kvm_device }:dir { search getattr };
+  -# /dev/kvm is crosvm's alone (crosvm.te neverallow): its getattr runs while SELinux is permissive.
+  -allow pc_containerd input_device:chr_file getattr;
+  -
+  -# TODO enforcing. What the service does that AOSP's neverallows forbid to a coredomain or that needs new
+  -# rules (README, "SELinux"):
+  -#   mounting proc, sysfs, tmpfs, devpts, mqueue, cgroup2 and bind mounts below /data/linux (domain.te:
+  -#   mount on labeled file systems), pivot_root, unshare/setns of user namespaces (cap_userns), open_tree
+  -#   and mount_setattr on /data/media (media_rw_data_file), writing /sys/fs/cgroup, and running the
+  -#   containers' programs, which then run in pc_containerd: they need a domain of their own
+  -#   (a type_transition on exec from pc_linux_data_file) that is not a coredomain.
+  -#   the device nodes: `lock` on /data/linux (flock) and `watch` (inotify) on the marker file, `mounton` on the container's tmpfs files and folders (it makes /dev/bus/usb/BBB/DDD and
+  -#   /dev/sdX there), read of sysfs (/sys/bus/usb/devices, /sys/block) and, to read a disk's partition table again
+  -#   (BLKRRPART) and watch it with inotify, open and ioctl on block_device and vold_device blk_files, which
+  -#   domain.te forbids to every domain but init, kernel and recovery (neverallow ... block_device:blk_file
+  -#   { open read write }): the watcher needs a domain of its own that is not a coredomain, or a relabel of the
+  -#   disks it reads.
+  +# pc-containerd: the domain policy lives on the platform now (L18): the
+  +# platform neverallows that the enforcing runtime must fit can only name
+  +# platform-private types, so the types and the rules of the domain moved to
+  +# modules/linux/platform-patches/0001-pc-containerd-enforcing-policy.patch
+  +# (applied to system/sepolicy at integration, tools/platform_patches.py). The
+  +# grants the flow series added on this copy ride the platform file too
+  +# (0002-pc-containerd-flow-grants.patch). This directory stays for the
+  +# file_contexts of the daemon, which merge flat into the built file contexts
+  +# as before.
+  +9 -56
+
+containerd/src/basepkgs.c
+  @@ -58,6 +58,21 @@ static const struct base_profile PACMAN = {
+  +/* The rootfs image of our repository (L36) is postmarketOS/Alpine with systemd: apk with the
+  + * same sound set, found by the distro name the image index carries. The Vulkan
+  + * names stay in the optional list (L55): the loader and tools are served by
+  + * Alpine; the turnip-kgsl driver only by the project apk repository, which the
+  + * per-package fallback skips when the repositories do not carry it. */
+  +static const struct base_profile POSTMARKETOS = {
+  +	"",
+  +	"apk update",
+  +	"apk add",
+  +	"pipewire pipewire-pulse wireplumber",
+  +	"pipewire-alsa libpulse mesa-dri-gallium mesa-egl mesa-gbm mesa-gl wayland-libs-egl mesa-vulkan-intel "
+  +	"mesa-vulkan-ati mesa-vulkan-nouveau mesa-vulkan-swrast mesa-vulkan-virtio mesa-va-gallium intel-media-driver "
+  +	"libva-intel-driver vulkan-loader vulkan-tools turnip-kgsl",
+  +};
+  +
+   static const struct base_profile APK = {
+   	"",
+   	"apk update",
+  @@ -99,7 +114,8 @@ static const struct {
+  -	{ "archlinux", &PACMAN }, { "cachyos", &PACMAN },   { "alpine", &APK },     { "opensuse", &ZYPPER },
+  +	{ "archlinux", &PACMAN }, { "cachyos", &PACMAN },   { "alpine", &APK },     { "postmarketos", &POSTMARKETOS },
+  +	{ "opensuse", &ZYPPER },
+   	{ "voidlinux", &XBPS },
+   };
+   
+  +17 -1
+
+containerd/src/hostdev.c
+  @@ -76,15 +76,27 @@ static int has_node(const struct node_set *set, const char *path)
+  +/* <dev><path without its /dev prefix>; "" when it does not fit, which leaves the node alone. */
+   static void build_source(const struct sys_env *env, const char *path, char *out, size_t cap)
+   {
+  -	snprintf(out, cap, "%s%s", env->dev, path + 4);
+  +	size_t dev = strlen(env->dev), rest = strlen(path + 4);
+  +	if (dev + rest + 1 > cap) {
+  +		out[0] = 0;
+  +		return;
+  +	}
+  +	memcpy(out, env->dev, dev);
+  +	memcpy(out + dev, path + 4, rest + 1);
+   }
+   
+   static int has_gamepad_keys(const char *dir)
+   {
+  +	static const char SUFFIX[] = "/capabilities/key";
+   	char path[PATH_MAX], caps[CAPS_MAX];
+  -	snprintf(path, sizeof path, "%s/capabilities/key", dir);
+  +	size_t len = strlen(dir);
+  +	if (len + sizeof SUFFIX > sizeof path)
+  +		return 0; /* no such host folder can have a capabilities file */
+  +	memcpy(path, dir, len);
+  +	memcpy(path + len, SUFFIX, sizeof SUFFIX);
+   	return !read_text_file(path, caps, sizeof caps) && is_gamepad_keys(caps);
+   }
+   
+  @@ -96,7 +108,11 @@ static void add_device_nodes(const struct sys_env *env, const char *dir, struct
+  -		snprintf(path, sizeof path, INPUT_PREFIX "%s", e->d_name);
+  +		size_t name = strlen(e->d_name);
+  +		if (name + sizeof INPUT_PREFIX > sizeof path)
+  +			continue; /* an event node name this long cannot be one */
+  +		memcpy(path, INPUT_PREFIX, sizeof INPUT_PREFIX - 1);
+  +		memcpy(path + sizeof INPUT_PREFIX - 1, e->d_name, name + 1);
+   		build_source(env, path, source, sizeof source);
+   		if (!access(source, F_OK))
+   			add_node(out, path);
+  +19 -3
+
+containerd/src/inroot.c
+  @@ -10,9 +10,7 @@
+  -#ifndef SYS_openat2
+  -#define SYS_openat2 437
+  -#endif
+  +#include "sys_compat.h"
+   
+   static int is_skipped(const char *part, size_t len)
+   {
+  +1 -3
+
+containerd/src/main.c
+  @@ -19,6 +19,7 @@
+  +#include "provision.h"
+   #include "server.h"
+   
+   #define LINE_MAX_BYTES 65536
+  @@ -250,7 +251,20 @@ int main(int argc, char **argv)
+  -	server_init(&s, env, is_rootless ? linux_rootless_sys_ops() : linux_sys_ops());
+  +	const struct sys_ops *ops = is_rootless ? linux_rootless_sys_ops() : linux_sys_ops();
+  +	server_init(&s, env, ops);
+  +	/* The image the ROM ships (L37) is extracted in its own child while the socket is already
+  +	 * served: a boot neither waits for it nor fails over it. A host trial without --provision
+  +	 * provisions nothing. */
+  +	signal(SIGCHLD, SIG_IGN);
+  +	const char *provision_dir = find_option(argc, argv, "--provision");
+  +	if (!provision_dir && !root && !is_rootless)
+  +		provision_dir = PROVISION_DIR_DEFAULT;
+  +	if (provision_dir && fork() == 0) {
+  +		struct store provision_store = { .data_root = env->data_root };
+  +		int made = 0;
+  +		_exit(provision_boot(ops, provision_dir, &provision_store, 0, &made));
+  +	}
+   	if ((env->external_root || env->sys) && !is_rootless && fork() == 0)
+   		watch_media(&s);
+   	return serve(listener, &s);
+  +15 -1
+
+containerd/src/mounts.c
+  @@ -35,12 +35,14 @@ static void add_tmpfs(struct plan *p, const char *target, const char *options, u
+  -/* Shared with the host when present: GPU render nodes, sound cards, FUSE. */
+  +/* Shared with the host when present: GPU render nodes, sound cards, FUSE and
+  + * the KGSL node the Adreno GPU renders with; a host without it skips the node. */
+   static const struct {
+   	const char *name;
+   	enum mount_kind kind;
+   	int is_file;
+  -} HOST_DEVICES[] = { { "dri", MOUNT_RBIND, 0 }, { "snd", MOUNT_RBIND, 0 }, { "fuse", MOUNT_BIND, 1 } };
+  +} HOST_DEVICES[] = { { "dri", MOUNT_RBIND, 0 }, { "snd", MOUNT_RBIND, 0 }, { "fuse", MOUNT_BIND, 1 },
+  +	{ "kgsl-3d0", MOUNT_BIND, 1 } };
+   
+   static const char *const DEV_LINKS[][2] = {
+   	{ "/dev/ptmx", "pts/ptmx" },	    { "/dev/fd", "/proc/self/fd" },	  { "/dev/stdin", "/proc/self/fd/0" },
+  +4 -2
+
+containerd/src/settings.c
+  @@ -2,6 +2,7 @@
+  +#include <dirent.h>
+   #include <fcntl.h>
+   #include <stdarg.h>
+   #include <stdint.h>
+  @@ -231,8 +232,27 @@ static int is_in_archive(int root, const char *name)
+  +/* The musl loader is named after the architecture the rootfs was built for ("ld-musl-aarch64.so.1",
+  + * "ld-musl-x86_64.so.1"): a name of one architecture calls every other architecture's musl a glibc. The loader
+  + * is looked for by the shape of its name, in the folders a rootfs keeps it in. */
+  +static int has_musl_loader(int root, const char *rel)
+  +{
+  +	int fd = open_in_root(root, rel, O_RDONLY | O_DIRECTORY, 0), found = 0;
+  +	if (fd < 0)
+  +		return 0;
+  +	DIR *dir = fdopendir(fd);
+  +	if (!dir) {
+  +		close(fd);
+  +		return 0;
+  +	}
+  +	for (struct dirent *entry; !found && (entry = readdir(dir)); )
+  +		found = !strncmp(entry->d_name, "ld-musl-", 8) && strstr(entry->d_name + 8, ".so.");
+  +	closedir(dir);
+  +	return found;
+  +}
+  +
+   /* musl has no locale files: any name works for its UTF-8. */
+  -static int is_musl(int root) { return is_in_root(root, "lib/ld-musl-x86_64.so.1", 0); }
+  +static int is_musl(int root) { return has_musl_loader(root, "lib") || has_musl_loader(root, "usr/lib"); }
+   
+   int has_locale(int root, const char *locale)
+   {
+  +21 -1
+
+containerd/src/store.c
+  @@ -171,9 +171,16 @@ int remove_container(const struct store *st, unsigned user, const char *name)
+  -	/* Out of the list at once, then removed at leisure. */
+  +	/* Out of the list at once, then removed at leisure. A tree an older
+  +	 * removal left half-removed (the device nodes its policy refused) must
+  +	 * not block this one: it is finished first, so the rename below gets an
+  +	 * empty place, and a name already out of the list is cleaned too. */
+   	snprintf(doomed, sizeof doomed, ".removing-%s", name);
+  -	int failed = renameat(dirfd, name, dirfd, doomed) || remove_tree_at(dirfd, doomed);
+  +	int failed = remove_tree_at(dirfd, doomed);
+  +	if (renameat(dirfd, name, dirfd, doomed) == 0 || errno == ENOENT)
+  +		failed = remove_tree_at(dirfd, doomed) || failed;
+  +	else
+  +		failed = 1;
+   	close(dirfd);
+   	return failed ? -1 : 0;
+   }
+  +9 -2
+
+containerd/src/sys_compat.h
+  @@ -1,19 +1,55 @@
+  -/* System calls newer than the headers of some toolchains (bionic's), by their x86_64 numbers. */
+  +/*
+  + * The numbers of the calls the daemon makes through syscall(2), per architecture. A C library or toolchain
+  + * whose headers lack one of them gets the number below; on an architecture whose table is not here, the
+  + * build stops instead of making another architecture's call.
+  + *
+  + * openat2, the mount API (open_tree, move_mount, mount_setattr), close_range and the pidfd calls have the
+  + * same number in the generic table (arm64) and on x86_64. pivot_root belongs to each architecture's own
+  + * table, so its number differs.
+  + */
+   #pragma once
+   #include <sys/syscall.h>
+   
+  -#ifndef SYS_pivot_root
+  -#define SYS_pivot_root 155
+  +#if defined(__x86_64__) || defined(__aarch64__)
+  +#define PC_SYS_openat2 437
+  +#define PC_SYS_open_tree 428
+  +#define PC_SYS_move_mount 429
+  +#define PC_SYS_mount_setattr 442
+  +#define PC_SYS_close_range 436
+  +#define PC_SYS_pidfd_send_signal 424
+  +#define PC_SYS_pidfd_open 434
+  +#endif
+  +#if defined(__x86_64__)
+  +#define PC_SYS_pivot_root 155
+  +#elif defined(__aarch64__)
+  +#define PC_SYS_pivot_root 41
+  +#endif
+  +
+  +#if defined(PC_SYS_openat2)
+  +#ifndef SYS_openat2
+  +#define SYS_openat2 PC_SYS_openat2
+   #endif
+   #ifndef SYS_open_tree
+  -#define SYS_open_tree 428
+  +#define SYS_open_tree PC_SYS_open_tree
+   #endif
+   #ifndef SYS_move_mount
+  -#define SYS_move_mount 429
+  +#define SYS_move_mount PC_SYS_move_mount
+   #endif
+   #ifndef SYS_mount_setattr
+  -#define SYS_mount_setattr 442
+  +#define SYS_mount_setattr PC_SYS_mount_setattr
+   #endif
+   #ifndef SYS_close_range
+  -#define SYS_close_range 436
+  +#define SYS_close_range PC_SYS_close_range
+  +#endif
+  +#ifndef SYS_pidfd_send_signal
+  +#define SYS_pidfd_send_signal PC_SYS_pidfd_send_signal
+  +#endif
+  +#ifndef SYS_pidfd_open
+  +#define SYS_pidfd_open PC_SYS_pidfd_open
+  +#endif
+  +#endif
+  +
+  +#if !defined(SYS_openat2) || !defined(SYS_open_tree) || !defined(SYS_move_mount) || !defined(SYS_mount_setattr) || \
+  +	!defined(SYS_close_range) || !defined(SYS_pidfd_send_signal) || !defined(SYS_pidfd_open) || !defined(SYS_pivot_root)
+  +#error "sys_compat.h: this architecture's syscall numbers are unknown: add them above"
+   #endif
+  +43 -7
+
+containerd/src/sysops.h
+  @@ -114,6 +114,10 @@ int linux_sync_media(const struct sys_env *env, const struct media_spec *spec, c
+  +/* The start time of a host process, read out of proc: the keeper of a no-caller pty follows its
+  + * command with it (keep_pty), and two pids of one number are never confused (test_command_start_time). */
+  +long command_start_time(const char *proc, int pid);
+  +
+   /* Binds rootfs over itself with setuid allowed (sudo, su), as /data is nosuid. Run in a mount namespace
+    * of its own as real root, before the user namespace, which then locks the mount that way. */
+   int allow_setuid(const char *rootfs);
+  +4 -0
+
+containerd/src/sysops_linux.c
+  @@ -31,6 +31,7 @@
+  +#include "profile.h"
+   #include "sys_compat.h"
+   
+   #ifdef __ANDROID__
+  @@ -144,6 +145,9 @@ static int make_idmap_userns_keeping(unsigned uid_inside, unsigned gid_inside, u
+  +		/* f2fs takes the project of a new file from the mount's namespace: with no project map it has no id
+  +		 * for it and every create outside a project-inheriting folder answers EINVAL. */
+  +		failed = failed || write_proc_file(pid, "projid_map", "0 0 1\n");
+   		snprintf(path, sizeof path, "/proc/%d/ns/user", pid);
+   		fd = failed ? -1 : open(path, O_RDONLY | O_CLOEXEC);
+   	}
+  @@ -437,7 +441,11 @@ static void run_namespace_child(const struct sys_env *env, const struct start_sp
+  -	int flags = CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP;
+  +	int flags = CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP;
+  +	/* A privileged container (profile.h) keeps the daemon's user namespace: the
+  +	 * identities and capabilities of the host, and no id map. */
+  +	if (!is_privileged_profile())
+  +		flags |= CLONE_NEWUSER;
+   	if (prepare_rootfs(env, spec->rootfs))
+   		fail_exit(status, "setuid rootfs", 1);
+   	if (read_all(to_child, &c, 1) || unshare(flags))
+  @@ -498,7 +506,9 @@ static int linux_start_init(const struct sys_env *env, const struct start_spec *
+  -		     read_all(from_child[0], &c, 1) || write_id_maps(env, child, spec->id_base);
+  +		     read_all(from_child[0], &c, 1);
+  +	if (!is_privileged_profile())
+  +		failed = failed || write_id_maps(env, child, spec->id_base);
+   	c = 'M';
+   	failed = failed || write_all(to_child[1], &c, 1) || read_all(from_child[0], &init, sizeof init) || init <= 0;
+   	close(to_child[1]), close(from_child[0]);
+  @@ -548,6 +558,50 @@ static int open_pty(const struct exec_spec *spec, int *slave)
+  +/* The start time of a host process: two pids of one number are never confused. */
+  +long command_start_time(const char *proc, int pid)
+  +{
+  +	char path[64], text[2048];
+  +	snprintf(path, sizeof path, "%s/%d/stat", proc, pid);
+  +	if (read_text_file(path, text, sizeof text))
+  +		return -1;
+  +	const char *tail = strrchr(text, ')');
+  +	/* The token after the command is the state, one character: the numbers, ppid up to
+  +	 * starttime, follow it three bytes in (proc(5): starttime is field 22). */
+  +	if (!tail || !tail[1] || !tail[2] || !tail[3])
+  +		return -1;
+  +	tail += 3;
+  +	long start = -1;
+  +	for (int field = 4; field <= 22 && *tail; field++) {
+  +		char *end;
+  +		long value = strtol(tail, &end, 10);
+  +		if (end == tail)
+  +			return -1;
+  +		if (field == 22)
+  +			start = value;
+  +		tail = end;
+  +	}
+  +	return start;
+  +}
+  +
+  +/* The keeper of the pty of a command no caller asked one for: it holds the master over the
+  + * command's life (its start time also tells a reused pid apart), then lets the pty go. */
+  +static void keep_pty(const char *proc, int master, int answer)
+  +{
+  +	pid_t pid = 0;
+  +	long start;
+  +	int ok = !read_all(answer, &pid, sizeof pid) && pid > 1
+  +		&& (start = command_start_time(proc, pid)) >= 0;
+  +	close(answer);
+  +	if (!ok) {
+  +		close(master);
+  +		return;
+  +	}
+  +	while (command_start_time(proc, pid) == start)
+  +		sleep(1);
+  +	close(master);
+  +}
+  +
+   /* execve over the PATH of envp, like a shell would. */
+   static void exec_command(char *const *argv, char *const *envp)
+   {
+  @@ -611,8 +665,17 @@ static void run_command(const struct exec_spec *spec, int slave, int status)
+  -	set_groups(spec);
+  -	if (setresgid(spec->gid, spec->gid, spec->gid) || setresuid(spec->uid, spec->uid, spec->uid))
+  +	if (is_privileged_profile()) {
+  +		/* A privileged container runs every process as real root, with the
+  +		 * daemon's own groups: no switch to the id-mapped account. */
+  +		if (setgroups(0, NULL))
+  +			fail_exit(status, "setgroups", 127);
+  +	} else {
+  +		set_groups(spec);
+  +	}
+  +	unsigned uid = is_privileged_profile() ? 0 : spec->uid;
+  +	unsigned gid = is_privileged_profile() ? 0 : spec->gid;
+  +	if (setresgid(gid, gid, gid) || setresuid(uid, uid, uid))
+   		fail_exit(status, "setuid", 127);
+   	if (chdir(spec->cwd) && chdir("/"))
+   		errno = 0;
+  @@ -621,13 +684,23 @@ static void run_command(const struct exec_spec *spec, int slave, int status)
+  -static void run_entering_child(const struct sys_env *env, const struct exec_spec *spec, int slave, int status, int report)
+  +static void run_entering_child(const struct sys_env *env, const struct exec_spec *spec, int slave, int keep, int hear, int peer, int status, int report)
+   {
+   	int ns[NS_COUNT];
+   	if (!env->is_rootless && join_cgroup(env, spec->cgroup_dir, (int)syscall(SYS_getpid)))
+   		errno = 0; /* stats miss it, nothing else */
+   	if (open_namespaces(spec->init_pid, ns))
+   		fail_exit(status, "namespaces", 1);
+  +	/* The pty's keeper (keep: the master no caller asked for) is forked before the namespaces:
+  +	 * of this pid namespace, so it follows the command by the host pid the report names.
+  +	 * Init adopts it, it dies with the command, and the master goes down with it. */
+  +	if (keep >= 0 && fork() == 0) {
+  +		close(status), close(report), close(slave), close(peer);
+  +		keep_pty(env->proc, keep, hear);
+  +		_exit(0);
+  +	}
+  +	if (keep >= 0)
+  +		close(hear); /* the keeper holds it; another reader would wait for a lost writer */
+   	for (size_t i = 0; i < NS_COUNT; i++)
+   		if (setns(ns[i], 0))
+   			fail_exit(status, NAMESPACES[i], 1);
+  @@ -635,25 +708,56 @@ static void run_entering_child(const struct sys_env *env, const struct exec_spec
+  +	if (keep >= 0 && write_all(peer, &pid, sizeof pid))
+  +		errno = 0; /* a dead keeper does not fail the command's start */
+   	_exit(0);
+   }
+   
+   static int linux_exec_in(const struct sys_env *env, const struct exec_spec *spec, int *pty, int *pid, char *error, size_t cap)
+   {
+  -	int status[2], report[2], slave = -1;
+  -	*pty = spec->use_pty ? open_pty(spec, &slave) : -1;
+  -	if ((spec->use_pty && *pty < 0) || pipe2(status, O_CLOEXEC) || pipe2(report, O_CLOEXEC)) {
+  +	int status[2], report[2], answer[2], slave = -1, keep = -1;
+  +	*pty = open_pty(spec, &slave);
+  +	if (spec->use_pty) {
+  +		if (*pty < 0) {
+  +			snprintf(error, cap, "pty: %s", strerror(errno));
+  +			return -1;
+  +		}
+  +	} else if (*pty >= 0) {
+  +		/* The command's own pty; the reply carries no fd: no caller owns the master, a keeper
+  +		 * holds it over the command's life. The tap launches its apps this way, and terminal
+  +		 * applications among them (foot) allocate their own pty pairs: on stdio of /dev/null and
+  +		 * without a controlling terminal they died as soon as they ran (ROM f834c35, status 230). */
+  +		keep = *pty;
+  +		*pty = -1;
+  +	} else {
+  +		/* Without the container's devpts the command runs as before, /dev/null for stdio, its
+  +		 * start not failed by a pty it may not need; the fault is said on the daemon's stderr. */
+  +		fprintf(stderr, "pc-containerd: exec %s: no pty: %s\n", spec->argv[0], strerror(errno));
+  +	}
+  +	if (pipe2(status, O_CLOEXEC) || pipe2(report, O_CLOEXEC) || (keep >= 0 && pipe2(answer, O_CLOEXEC))) {
+   		snprintf(error, cap, "pty: %s", strerror(errno));
+  +		if (*pty >= 0)
+  +			close(*pty), *pty = -1;
+  +		if (keep >= 0)
+  +			close(keep), keep = -1;
+  +		if (slave >= 0)
+  +			close(slave);
+   		return -1;
+   	}
+   	pid_t child = fork();
+   	if (child == 0)
+  -		run_entering_child(env, spec, slave, status[1], report[1]);
+  +		run_entering_child(env, spec, slave, keep, answer[0], answer[1], status[1], report[1]);
+   	close(status[1]), close(report[1]);
+  +	if (keep >= 0)
+  +		close(answer[1]); /* only the entering child writes; its keeper reads */
+   	if (slave >= 0)
+   		close(slave);
+   	pid_t host_pid = -1;
+
+... (more changes truncated)
+  +109 -9
+[full diff: rtk git diff --no-compact]
