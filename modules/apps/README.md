@@ -120,7 +120,10 @@ what the service wrote is left alone, and a removed entry is never re-added
   another domain given both `mlstrustedsubject` and `app_data_file` allows
   would escape them too. The helper runs at Obtainium's own UID (no DAC
   override) and takes the data directory's SELinux context as the creation
-  context, so no MLS category is broken.
+  context, so no MLS category is broken. The exemptions keep exactly the rules
+  the helper exercises; the standalone `app_data_file:dir getattr` of the
+  first revision was a `create_dir_perms` duplicate (the macro already carries
+  `getattr` through `r_dir_perms`) and is dropped (audit L61 2.2, L64).
 - The store service fetches URLs the caller declares: an HTTPS-only,
   size-capped, shape-validated fetch runs in the `obtainium_applist` domain
   (the platform private policy the module ships), which carries the
