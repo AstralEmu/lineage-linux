@@ -14,7 +14,7 @@
 #
 # Fetches the pinned PcWayland (contract/interfaces.json), applies the module
 # patch set in file-name order and checks the patched sources:
-# modules/linux/tests/l65/check.py holds the checks; this script proves each
+# modules/linux/tests/l65/alias_slots.py holds the checks; this script proves each
 # one bites by taking one anchor off a copied checkout. Nothing here starts a
 # compositor, a container or a device, and no launcher is touched.
 set -euo pipefail
@@ -60,7 +60,7 @@ prepare() { # <dest>: a pristine copy of the pin with the patch set applied
 
 patched=${work}/patched
 prepare "${patched}"
-out=$(python3 -I "${here}/check.py" "${patched}") \
+out=$(python3 -I "${here}/alias_slots.py" "${patched}") \
     || { printf "%s\n" "${out}" >&2; die "a check fails on the patched pin"; }
 grep -Eq '^[0-9]+ checks, 0 failed$' <<< "${out}" \
     || die "unexpected summary: $(printf "%s\n" "${out}" | tail -n 1)"
@@ -85,7 +85,7 @@ red() { # <label> <expected id> <sed expression> <file>
         sed -i "${expression}" "${copy}/${file}" \
             || die "${label}: cannot mutate ${file}"
     done
-    out=$(python3 -I "${here}/check.py" "${copy}") || status=$?
+    out=$(python3 -I "${here}/alias_slots.py" "${copy}") || status=$?
     [ "${status}" -ne 0 ] \
         || die "${label}: every check still passes without the anchor"
     grep -q "^FAIL ${want} " <<< "${out}" \
