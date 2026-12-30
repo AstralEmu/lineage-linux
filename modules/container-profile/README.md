@@ -53,6 +53,9 @@ The daemon reads the conf at `/system_ext/etc/container-profile/options.conf`
 - `privileged`: the container start does not unshare a user namespace and writes
   no id map, so the container keeps the daemon's identity and capabilities, and
   every process inside (init and execs) runs as real root.
+  A `setgroups` error of the privileged exec is fatal: the exec aborts
+  (`fail_exit`) instead of running a root process whose identity work did not
+  finish (audit L61 2.1, L64).
 - anything else, or no conf at all: the confined profile, unchanged behaviour.
 
 The conf is a plain file of `/system_ext` (the platform labels it `system_file`),

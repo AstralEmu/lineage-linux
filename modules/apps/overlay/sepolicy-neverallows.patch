@@ -18,7 +18,7 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/private/obtainium_prefs.te
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,24 @@
 +# SPDX-License-Identifier: MPL-2.0
 +# Obtainium's private preferences: the type is declared by
 +# vendor/extra/apps/sepolicy-neverallows.patch (platform private policy,
@@ -32,7 +32,6 @@ index 0000000..0000000
 +allow obtainium_prefs self:process setfscreate;
 +allow obtainium_prefs self:capability { setuid setgid };
 +allow obtainium_prefs app_data_file:dir create_dir_perms;
-+allow obtainium_prefs app_data_file:dir getattr;
 +allow obtainium_prefs app_data_file:file {
 +    create open read write getattr setattr rename unlink
 +};

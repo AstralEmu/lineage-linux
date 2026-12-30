@@ -47,6 +47,14 @@ for value in module["files"]:
     assert (Path(sys.argv[2]) / value).is_file(), f"{value} is missing"
 PY
 
+# The setgroups error of the privileged exec fails loud (audit L61 2.1, L64):
+# the run_command privileged branch must not swallow it: a setgroups error
+# would exec a root process whose identity work did not complete.
+p7=$root/modules/linux/patches/PcTerminal/0007-containerd-profile.patch
+has "$p7" 'if (setgroups(0, NULL))' '0007 (the privileged setgroups call)'
+has "$p7" 'fail_exit(status, "setgroups"' '0007 (the setgroups error fails loud)'
+lacks "$p7" 'errno = 0; /* denied in host trials */' '0007 (no setgroups swallow)'
+
 # The privileged kernel probe: the real unshare(2) of a privileged container
 # start (no CLONE_NEWUSER, so the caller keeps its identity and capabilities),
 # and the child being pid 1 of a new PID namespace. Needs root; a user run

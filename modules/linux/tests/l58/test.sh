@@ -4,9 +4,10 @@
 # screen on PcTerminal's terminal view (the shells of every tab, the Android shell and the terminal
 # tabs PcWayland opens through RunActivity share it):
 #
-#   - tap sends Tab to the program (it scrolls to the bottom first, like every typing key does);
-#   - a tap on a selection copies it to Android's clipboard and drops the band, so the next tap goes
-#     back to Tab (the clipboard is Android's own, as every other copy and the paste already are);
+#   - a double tap (a third quick tap repeats it) sends Tab to the program (it scrolls to the bottom
+#     first, like every typing key does); a single tap does not: it goes to the program as before the
+#     gestures, to a tracked TUI as a whole click, otherwise it ends as the left button's release did;
+#   - a tap never copies: the copy lives in the menu, Android's own clipboard, as every other copy;
 #   - a held finger (the view's long-press time, still on its cell) opens the terminal menu where it
 #     rests, with Paste first, then Copy and Select all, and the selection the gesture had taken the
 #     view from comes back so Copy has it;
@@ -69,16 +70,16 @@ checks() { # <target>: the gesture anchors of the patched sources
         printf 'FAIL G1 a finger of the touch screen reaches no gesture target (the route is missing)\n'
         failed=1
     fi
-    if ! has "$app/ui/Mouse.kt" 'session.sendKey(TerminalKey.TAB, KeyModifiers.NONE)' 'state.scrollToBottom()'; then
-        printf 'FAIL G2 a tap does not send Tab (the key and its scroll to the bottom are missing)\n'
+    if ! has "$app/ui/Mouse.kt" 'tapCount >= 2' 'session.sendKey(TerminalKey.TAB, KeyModifiers.NONE)' 'state.scrollToBottom()'; then
+        printf 'FAIL G2 a double tap does not send Tab (the tap-count guard, the key or its scroll to the bottom are missing)\n'
         failed=1
     fi
-    if ! has "$app/ui/Mouse.kt" 'state.copyOf(before)'; then
-        printf 'FAIL G3 a tap on a selection does not copy it (the copy of the recorded selection is missing)\n'
+    if ! has "$app/ui/Mouse.kt" 'tappedForProgram' 'program.onPress(MouseButton.LEFT, change, event)' 'program.onRelease(MouseButton.LEFT, change, event)'; then
+        printf 'FAIL G3 a single tap does not reach the program as before the gestures (the whole click it (a tracked TUI) receives is missing)\n'
         failed=1
     fi
-    if ! has "$app/ui/TerminalViewState.kt" 'fun copyOf(selection: TextSelection?)'; then
-        printf 'FAIL G4 the state cannot copy a selection it recorded (copyOf is missing)\n'
+    if has "$app/ui/TerminalViewState.kt" 'fun copyOf(selection: TextSelection?)' || has "$app/ui/Mouse.kt" 'copyOf('; then
+        printf 'FAIL G4 a tap copies again (the copy the old select-tap made came back)\n'
         failed=1
     fi
     if ! has "$app/ui/Mouse.kt" 'state.selection = prior' 'state.menuPosition = change.position'; then
@@ -116,9 +117,9 @@ PY
     fi
     [ "$failed" = 0 ] || return 1
     printf '%s\n' 'ok G1 a finger brings the Termius gestures to the terminal view (the route)'
-    printf '%s\n' 'ok G2 a tap sends Tab and scrolls to the bottom first'
-    printf '%s\n' 'ok G3 a tap on a selection copies it to Android'
-    printf '%s\n' 'ok G4 the state copies a selection it recorded (copyOf)'
+    printf '%s\n' 'ok G2 a double tap sends Tab and scrolls to the bottom first'
+    printf '%s\n' 'ok G3 a single tap reaches the program as before the gestures (a tracked TUI receives the whole click)'
+    printf '%s\n' 'ok G4 no tap copies (the copy lives in the menu alone)'
     printf '%s\n' 'ok G5 a held finger opens the menu over its earlier selection'
     printf '%s\n' 'ok G6 the long-press window of a still finger'
     printf '%s\n' 'ok G7 the view wires its long-press time and its touch slop'
@@ -149,9 +150,9 @@ red() { # <label> <expected id> <file> <sed script>
     printf 'red %s: %s\n' "$label" "$want"
 }
 red no-route G1 src/org/lineageos/pcterminal/ui/Mouse.kt '/isFinger(change) -> gestures/d'
-red no-tab G2 src/org/lineageos/pcterminal/ui/Mouse.kt '/session.sendKey(TerminalKey.TAB, KeyModifiers.NONE)/d'
-red no-copy G3 src/org/lineageos/pcterminal/ui/Mouse.kt '/state.copyOf(before)/d'
-red no-copyof G4 src/org/lineageos/pcterminal/ui/TerminalViewState.kt '/fun copyOf(selection: TextSelection?)/d'
+red no-double-tap G2 src/org/lineageos/pcterminal/ui/Mouse.kt '/tapCount >= 2/d'
+red no-program-click G3 src/org/lineageos/pcterminal/ui/Mouse.kt '/program.onPress(MouseButton.LEFT, change, event)/d'
+red copy-back G4 src/org/lineageos/pcterminal/ui/TerminalViewState.kt 's/^    fun paste() {$/    fun copyOf(selection: TextSelection?) { }\n&/'
 red no-restore G5 src/org/lineageos/pcterminal/ui/Mouse.kt '/state.selection = prior/d'
 red no-longpress G6 src/org/lineageos/pcterminal/ui/Mouse.kt '/holdMs >= longPressMs/d'
 red no-view-config G7 src/org/lineageos/pcterminal/ui/TerminalView.kt '/viewConfig.longPressTimeoutMillis/d'
