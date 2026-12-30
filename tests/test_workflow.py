@@ -131,7 +131,12 @@ class CiDockerPinTest(unittest.TestCase):
         cls.text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
     def images(self):
-        return re.findall(r"docker\.io/library/\S+", self.text)
+        return [
+            token
+            for line in self.text.splitlines()
+            if not line.lstrip().startswith("#")
+            for token in re.findall(r"docker\.io/library/\S+", line)
+        ]
 
     def test_the_images_are_pinned_by_digest(self):
         images = self.images()

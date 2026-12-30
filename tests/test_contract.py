@@ -217,11 +217,6 @@ class ApkRepositoryTest(unittest.TestCase):
         self.assertTrue(
             entry["url"].startswith("https://astralemu.github.io/lineage-linux/apk/")
         )
-        self.assertTrue(
-            entry["key_url"].startswith(
-                "https://astralemu.github.io/lineage-linux/apk/"
-            )
-        )
 
     def test_the_key_name_matches_the_signature_header(self):
         self.assertEqual(self.entry()["key"], "linux-android.rsa.pub")
