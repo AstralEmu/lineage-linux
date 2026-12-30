@@ -62,7 +62,7 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         printf "FAIL D0 the platform policy lost the pc_containerd domain\n"
         failed=1
     fi
-    grep -Eq "^allowxperm pc_containerd devpts:chr_file ioctl { TIOCSPTLCK TIOCGPTPEER };$" "$te" \
+    grep -Eq "^allowxperm pc_containerd devpts:chr_file ioctl { 0x40045431 0x80005441 };$" "$te" \
         || { printf "FAIL S1 the pty master ioctls carry no value (TIOCSPTLCK, TIOCGPTPEER)\n"; failed=1; }
     grep -Eq "^allow pc_containerd self:capability sys_chroot;$" "$te" \
         || { printf "FAIL S2 the container start cannot chroot in its real namespaces\n"; failed=1; }
@@ -119,7 +119,7 @@ red() { # <label> <expected id> <sed expression>
         || die "$label: more than one check went red"
     printf "red %s: %s\n" "$label" "$want"
 }
-red no-allowxperm S1 "/^allowxperm pc_containerd devpts:chr_file ioctl { TIOCSPTLCK TIOCGPTPEER };$/d"
+red no-allowxperm S1 "/^allowxperm pc_containerd devpts:chr_file ioctl { 0x40045431 0x80005441 };$/d"
 red no-real-chroot S2 "/^allow pc_containerd self:capability sys_chroot;$/d"
 red no-userns-chroot S3 "/^allow pc_containerd self:cap_userns sys_chroot;$/d"
 red no-own-home S4 "/^allow pc_containerd media_rw_data_file:dir { write add_name create setattr };$/d"

@@ -37,7 +37,7 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 +# { ioctl } on /dev/pts/ptmx), TIOCSWINSZ (already in the platform set) and
 +# TIOCGPTPEER (0x80005441, asm-generic/ioctls.h; no ioctl_defines name,
 +# never reached: the first ioctl fails short). Both values here.
-+allowxperm pc_containerd devpts:chr_file ioctl { TIOCSPTLCK TIOCGPTPEER };
++allowxperm pc_containerd devpts:chr_file ioctl { 0x40045431 0x80005441 };
 +# switch_root() falls back to MS_MOVE plus chroot when pivot_root cannot
 +# (sysops_linux.c:323): { sys_chroot } capability 18 at the container start
 +# (serial 51) and class cap_userns at open shell inside the container's
