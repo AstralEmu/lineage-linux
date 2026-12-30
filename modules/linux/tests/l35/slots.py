@@ -59,7 +59,7 @@ def s1(app):
 def s2(app):
     _, missing = app.need(
         SHORTCUT_SYNC,
-        "if (group.isEmpty()) PackageManager.COMPONENT_ENABLED_STATE_DISABLED",
+        "if (owned.isEmpty()) PackageManager.COMPONENT_ENABLED_STATE_DISABLED",
         "setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)",
         "getComponentEnabledSetting(component) == state",
     )
