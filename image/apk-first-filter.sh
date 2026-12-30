@@ -164,12 +164,16 @@ mkdir -p "$APK_FIRST_CATALOG_CACHE" || die "cannot create the cache directory $A
 pset="$work/pset"
 apk_repositories=0
 if [ -f "$APK_FIRST_REPOSITORIES" ]; then
-	grep -E '^(https?|file)://' "$APK_FIRST_REPOSITORIES" > "$work/repos" || :
+	if ! grep -E '^(https?|file)://' "$APK_FIRST_REPOSITORIES" > "$work/repos"; then
+		log "$APK_FIRST_REPOSITORIES carries no repository line the filter can read"
+	fi
 	while IFS= read -r repo; do
 		name=$(cache_of "$repo")
 		idx="$APK_FIRST_CATALOG_CACHE/index-$name.tar.gz"
 		if ! fresh "$idx"; then
-			fetch "$repo/APKINDEX.tar.gz" "$idx" || :
+			if ! fetch "$repo/APKINDEX.tar.gz" "$idx"; then
+				log "the index of $repo is not fetchable right now"
+			fi
 		fi
 		if [ -s "$idx" ]; then
 			if tar -xOzf "$idx" APKINDEX 2>/dev/null | awk '/^P:/ { print substr($0, 3) }' >> "$pset"; then
@@ -190,7 +194,7 @@ if [ "$apk_repositories" -eq 0 ]; then
 fi
 
 # ---- 2. the appstream identities those indexes serve -------------------------
-urls=$(grep -oE '(https?|file)://[^"]+' "$APK_FIRST_CATALOG_JSON" 2>/dev/null || :)
+urls=$(grep -oE '(https?|file)://[^"]+' "$APK_FIRST_CATALOG_JSON") || urls=
 if [ -z "$urls" ]; then
 	log "no appstream catalog URL in $APK_FIRST_CATALOG_JSON: nothing is filtered"
 	exit 0
@@ -201,7 +205,9 @@ for url in $urls; do
 	name=$(cache_of "$url")
 	catalog="$APK_FIRST_CATALOG_CACHE/catalog-$name.xml.gz"
 	if ! fresh "$catalog"; then
-		fetch "$url" "$catalog" || :
+		if ! fetch "$url" "$catalog"; then
+			log "the appstream catalog of $url is not fetchable right now"
+		fi
 	fi
 	if [ -s "$catalog" ]; then
 		catalogs=$((catalogs + 1))
