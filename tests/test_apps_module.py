@@ -691,6 +691,21 @@ class PatchTest(Temp):
         self.assertIn("typeattribute obtainium_prefs mlstrustedsubject;", self.patch)
         self.assertNotIn("astraloid", self.patch)
 
+    def test_the_prefs_grants_carry_no_duplicate_getattr(self):
+        # create_dir_perms already contains getattr (rw_dir_perms = r_dir_perms
+        # + w_dir_perms, and r_dir_perms holds getattr): the seeding needs the
+        # one create_dir_perms line, not a second getattr rule (L64 2.2).
+        self.assertNotIn("+allow obtainium_prefs app_data_file:dir getattr;", self.patch)
+
+    def test_the_store_grants_stay_the_feature_contracts(self):
+        # The fetch runs when the caller's image ships a fetch tool (README,
+        # "The list on the device"): netdomain and the toybox/shell exec stay,
+        # whatever the base image ships today.
+        self.assertIn("typeattribute obtainium_applist netdomain;", self.patch)
+        self.assertIn("allow obtainium_applist shell_exec:file rx_file_perms;", self.patch)
+        self.assertIn("allow obtainium_applist toolbox_exec:file rx_file_perms;", self.patch)
+        self.assertIn("allow obtainium_applist self:capability chown;", self.patch)
+
     def test_the_paths_of_a_diff_include_its_deletions(self):
         patch = self.tmp / "paths.patch"
         patch.write_text(
