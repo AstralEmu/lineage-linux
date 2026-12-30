@@ -86,6 +86,8 @@ jobs:
         run: L53_CACHE="$RUNNER_TEMP/l53-pins" bash modules/linux/tests/l53/test.sh
       - name: the container gets the Adreno GPU (L55)
         run: L55_CACHE="$RUNNER_TEMP/l55-pins" bash modules/linux/tests/l55/test.sh
+      - name: the touch gestures of Termius (L58)
+        run: L58_CACHE="$RUNNER_TEMP/l58-pins" bash modules/linux/tests/l58/test.sh
       # The platform policy needs a newer checkpolicy than the runner's distro release ships, so the
       # test runs in the moving ubuntu:rolling image.
       - name: the enforcing SELinux policy and the targeted exemptions (L18)

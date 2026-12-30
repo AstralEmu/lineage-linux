@@ -13,7 +13,9 @@ unchanged.
   the module no longer replaces it (L49).
 - `patches/PcWayland`, `patches/PcTerminal`, `patches/zstd`: the patch sets
   applied to those projects at their pins. The PcTerminal set ends with
-  `0015-containerd-policy-moves-to-the-platform.patch`, which empties the
+  `0018-pcterminal-termius-touch-gestures.patch`, the Termius touch gestures
+  of the terminal view (L58); the earlier
+  `0015-containerd-policy-moves-to-the-platform.patch` empties the
   system_ext declaration of the pc_containerd domain (the platform policy
   owns it now).
 - `patches/frameworks`: every Linux app PcWayland publishes is a launcher entry
