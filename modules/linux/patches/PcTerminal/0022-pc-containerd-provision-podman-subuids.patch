@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of PcTerminal (pc-containerd), applied by tools/patchset.py
+# at integration and undone before every repo sync (the machinery of 0001).
+#
+# The nested containers of L64 are a mandatory feature: the red tests bind
+# provisioning to the container user's subordinate uid and gid ranges and the
+# postmarketos profile to the podman and bubblewrap install (console 156ea02,
+# ROM 1798667605: rootless podman answered "cannot find UID/GID for user
+# user: no subuid ranges").
+diff --git a/containerd/tests/test_basepkgs.c b/containerd/tests/test_basepkgs.c
+--- a/containerd/tests/test_basepkgs.c
++++ b/containerd/tests/test_basepkgs.c
+@@ -29,6 +29,16 @@
+ 	CHECK(strstr(out, "apk add") != NULL);
+ 	CHECK(strstr(out, "pipewire-pulse") != NULL);
+ }
+ 
++/* The nested containers are a mandatory feature (L64): the profile installs
++ * podman and bwrap with the sound set, so a fresh container runs them without
++ * a session of its own. */
++static void postmarketos_core_provisions_podman(void)
++{
++	char out[8192];
++	CHECK(!build_base_script(find_base_profile("postmarketos"), 1, out, sizeof out));
++	CHECK(strstr(out, "podman") != NULL);
++	CHECK(strstr(out, "bubblewrap") != NULL);
++}
+ static void unknown_distro_has_no_profile(void)
+ {
+@@ -41,3 +41,4 @@
+ 	RUN(postmarketos_profile);
++	RUN(postmarketos_core_provisions_podman);
+ 	RUN(alpine_profile_unchanged);
+ 	RUN(unknown_distro_has_no_profile);
+diff --git a/containerd/tests/test_provision.c b/containerd/tests/test_provision.c
+--- a/containerd/tests/test_provision.c
++++ b/containerd/tests/test_provision.c
+@@ -123,6 +123,30 @@
+ 	CHECK_STR(hex, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+ }
+ 
++/* Rootless podman (L64's nested containers) maps its own user namespace out of the
++ * subordinate ids of the user that runs it: both /etc/subuid and /etc/subgid carry
++ * the container user's line when the container lands (console pass of ROM
++ * 1798667605: podman answered "cannot find UID/GID for user user: no subuid
++ * ranges" and every nested container failed). */
++static void provisions_podman_subuids(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "podman");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(made);
++	char rootfs[PATH_MAX], file[PATH_MAX + 32], text[256];
++	build_container_path(&st, 0, "postmarketos", "rootfs", rootfs, sizeof rootfs);
++	CHECK(snprintf(file, sizeof file, "%s/etc/subuid", rootfs) < (int)sizeof file);
++	CHECK(!read_text_file(file, text, sizeof text));
++	CHECK_STR(text, "user:100000:65536\n");
++	CHECK(snprintf(file, sizeof file, "%s/etc/subgid", rootfs) < (int)sizeof file);
++	CHECK(!read_text_file(file, text, sizeof text));
++	CHECK_STR(text, "user:100000:65536\n");
++	fake_cleanup();
++}
+ /* The daemon forks the provisioning with SIGCHLD ignored: the kernel then reaps the decoder itself. */
+ static void provisions_while_the_daemon_ignores_its_children(void)
+ {
+@@ -380,3 +380,4 @@
+ 	RUN(provisions_while_the_daemon_ignores_its_children);
++	RUN(provisions_podman_subuids);
+ 	RUN(marks_the_base_packages);
+ 	RUN(is_idempotent);
