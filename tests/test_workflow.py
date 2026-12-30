@@ -54,6 +54,48 @@ class NewWorkflowTest(unittest.TestCase):
         self.assertIn("m bacon", self.text)
 
 
+class ManifestIsolationTest(unittest.TestCase):
+    """L63 (audit L61 4.1): a dispatch with a manifest input of its own builds
+    in a home of its own run, the persistent tree starts each run with local
+    manifests this repository produced, and build-info.txt names the manifest."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = BUILDTREE.read_text(encoding="utf-8")
+
+    def test_a_non_default_manifest_builds_in_its_own_run_home(self):
+        # The run home carries the run ids, the later steps read it through
+        # the same LINUX_ANDROID_HOME variable.
+        self.assertIn('run_home="$home/run-${GITHUB_RUN_ID', self.text)
+        self.assertIn('}-${GITHUB_RUN_ATTEMPT:-1}"', self.text)
+        self.assertIn('echo "LINUX_ANDROID_HOME=$run_home" >> "$GITHUB_ENV"', self.text)
+        match_url = self.text.index('case "$LINUX_ANDROID_MANIFEST_URL" in')
+        self.assertIn(
+            "https://github.com/LineageOS/android.git",
+            self.text[match_url : self.text.index("esac", match_url)],
+        )
+        match_device = self.text.index('case "$LINUX_ANDROID_DEVICE_MANIFEST" in')
+        self.assertIn(
+            "manifests/device.xml",
+            self.text[match_device : self.text.index("esac", match_device)],
+        )
+
+    def test_the_run_owns_the_local_manifests_it_leaves_behind(self):
+        clean = self.text.index("rm -rf .repo/local_manifests")
+        mkdir = self.text.index("mkdir -p .repo/local_manifests", clean)
+        copy = self.text.index('cp "/repo/$LINUX_ANDROID_DEVICE_MANIFEST"', mkdir)
+        sync = self.text.index("repo sync", mkdir)
+        self.assertLess(clean, mkdir)
+        self.assertLess(mkdir, copy)
+        self.assertLess(copy, sync)
+
+    def test_the_build_info_records_the_manifest(self):
+        start = self.text.index("Collect the outputs")
+        collect = self.text[start : self.text.index("Upload the build", start)]
+        self.assertIn("manifest=", collect)
+        self.assertIn("manifest_sha=", collect)
+
+
 class NegativeScanTest(unittest.TestCase):
     """L31: no astraloid literal remains in the pipeline directories.
 

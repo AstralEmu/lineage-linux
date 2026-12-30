@@ -58,6 +58,36 @@ def safe(value, where):
     return value
 
 
+def validated_options(entry, here):
+    """The options of a module, refused when anything is off, None when absent."""
+    options = entry.get("options")
+    if options is None:
+        return None
+    if not isinstance(options, dict) or not options:
+        raise ModuleError(f"{here}: options must be a non-empty object")
+    for key, option in options.items():
+        if not OPTION.match(key):
+            raise ModuleError(f"{here}: option {key!r} is not [a-z][a-z0-9_]*")
+        if not isinstance(option, dict) or set(option) != {"description", "default"}:
+            raise ModuleError(
+                f"{here}: option {key} must declare exactly description, default"
+            )
+        if (
+            not isinstance(option["description"], str)
+            or not option["description"].strip()
+        ):
+            raise ModuleError(
+                f"{here}: option {key}: description must be a non-empty string"
+            )
+        value = option["default"]
+        if not isinstance(value, str) or value != value.strip() or "\n" in value:
+            raise ModuleError(
+                f"{here}: option {key}: default must be a single-line "
+                "string (empty: the caller sets the value)"
+            )
+    return options
+
+
 def source_list(entry, where, sources):
     """The module's sources: known contract sources, each named once. A module
     without sources (tree files and options only: no pin, no patch set)
@@ -93,7 +123,7 @@ def validate(contract, root, where):
         if plain and "patches" in entry:
             raise ModuleError(f"{where}: a module without sources declares no patches")
         required = set(REQUIRED) - ({"patches"} if plain else set())
-        tolerated = {"options", "generator"} if plain else set()
+        tolerated = {"options", "generator"} if plain else {"options"}
         if set(entry) - required - tolerated or required - set(entry):
             raise ModuleError(
                 f"{where}: a module must declare exactly {', '.join(sorted(required))}"
@@ -158,39 +188,11 @@ def validate(contract, root, where):
                 "files": paths,
                 "kernel": fragment,
             }
+            options = validated_options(entry, here)
+            if options is not None:
+                modules[name]["options"] = options
             continue
-        options = entry.get("options")
-        if options is not None:
-            if not isinstance(options, dict) or not options:
-                raise ModuleError(f"{here}: options must be a non-empty object")
-            for key, option in options.items():
-                if not OPTION.match(key):
-                    raise ModuleError(f"{here}: option {key!r} is not [a-z][a-z0-9_]*")
-                if not isinstance(option, dict) or set(option) != {
-                    "description",
-                    "default",
-                }:
-                    raise ModuleError(
-                        f"{here}: option {key} must declare exactly "
-                        "description, default"
-                    )
-                if (
-                    not isinstance(option["description"], str)
-                    or not option["description"].strip()
-                ):
-                    raise ModuleError(
-                        f"{here}: option {key}: description must be a non-empty string"
-                    )
-                value = option["default"]
-                if (
-                    not isinstance(value, str)
-                    or value != value.strip()
-                    or "\n" in value
-                ):
-                    raise ModuleError(
-                        f"{here}: option {key}: default must be a single-line "
-                        "string (empty: the caller sets the value)"
-                    )
+        options = validated_options(entry, here)
         base = root / module_dir / "overlay"
         modules[name] = {
             "name": name,

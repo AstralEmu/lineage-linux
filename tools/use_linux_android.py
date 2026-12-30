@@ -189,16 +189,20 @@ class Runner:
             return "/stack" + token[len(str(self.stack)) :]
         return token
 
-    def command(self, args, cwd=None, needs_repo=False):
-        """The argv to run args (host paths) with working directory cwd."""
+    def command(self, args, cwd=None, needs_repo=False, token=False):
+        """The argv to run args (host paths) with working directory cwd.
+
+        token forwards the caller's GITHUB_TOKEN into the container, by name
+        only: the value never appears on a command line (audit L61 4.3)."""
         if self.engine == "host":
             return args, str(cwd) if cwd else None
         if self.engine == "podman":
             user = ["--userns=keep-id"]
         else:
             user = ["--user", f"{os.getuid()}:{os.getgid()}"]
-        # Forwarded by name only: the value never appears on a command line.
-        if os.environ.get("GITHUB_TOKEN"):
+        # Forwarded by name only, and only by the sync: the pinned apply and
+        # verify of the stack are run without the caller's token.
+        if token and os.environ.get("GITHUB_TOKEN"):
             user += ["-e", "GITHUB_TOKEN"]
         mounts = [
             "-v",
@@ -238,11 +242,20 @@ class Runner:
         ]
         return argv, None
 
-    def run(self, args, cwd=None, needs_repo=False):
-        """Run args; a non-zero exit stops with the command that failed."""
-        argv, where = self.command(args, cwd, needs_repo)
+    def run(self, args, cwd=None, needs_repo=False, token=False):
+        """Run args; a non-zero exit stops with the command that failed.
+
+        Only the repo sync keeps the caller's GITHUB_TOKEN: the pinned tools
+        of the stack are run without it (audit L61 4.3)."""
+        argv, where = self.command(args, cwd, needs_repo, token)
+        env = None
+        if self.engine == "host" and not token and os.environ.get("GITHUB_TOKEN"):
+            env = dict(os.environ)
+            del env["GITHUB_TOKEN"]
         try:
-            done = subprocess.run(argv, cwd=where, check=False, capture_output=False)
+            done = subprocess.run(
+                argv, cwd=where, check=False, capture_output=False, env=env
+            )
         except OSError as error:
             raise StackError(f"{argv[0]}: {error}") from error
         if done.returncode != 0:
@@ -381,7 +394,7 @@ def run(
         )
         return
     if sync and paths:
-        runner.run(["repo", *SYNC_ARGS, *paths], cwd=tree, needs_repo=True)
+        runner.run(["repo", *SYNC_ARGS, *paths], cwd=tree, needs_repo=True, token=True)
     asset_args = []
     if bootanimation:
         asset_args += ["--bootanimation", bootanimation]

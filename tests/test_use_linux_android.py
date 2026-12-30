@@ -480,6 +480,72 @@ class IntegrateTest(Fixture):
         self.assertEqual(len([c for c in args if "verify" in c]), 0)
 
 
+class TokenScopingTest(Fixture):
+    """L63 (audit L61 4.3): the caller's GITHUB_TOKEN reaches the tool's repo
+    sync child and no other child; the pinned apply and verify run without
+    it."""
+
+    def calls(self, engine, environ, **options):
+        argv = []
+
+        def record(run_argv, cwd=None, check=False, capture_output=False, env=None):
+            argv.append(
+                (
+                    " ".join(str(part) for part in run_argv),
+                    dict(env) if env is not None else dict(environ),
+                )
+            )
+            return subprocess.CompletedProcess(tuple(run_argv), 0)
+
+        def which(name):
+            return "/usr/bin/repo"
+
+        with (
+            mock.patch.object(subprocess, "run", record),
+            mock.patch.object(shutil, "which", which),
+            mock.patch.dict(os.environ, environ, clear=True),
+        ):
+            use_linux_android.run(
+                self.tree, self.stack, "App", engine=engine, **options
+            )
+        return argv
+
+    @staticmethod
+    def is_sync(command):
+        return "repo sync -c" in command
+
+    def test_the_host_apply_and_verify_children_lose_the_token(self):
+        calls = self.calls("host", {"GITHUB_TOKEN": "caller-token"})
+        sync = [env for command, env in calls if self.is_sync(command)]
+        other = [env for command, env in calls if not self.is_sync(command)]
+        self.assertEqual(1, len(sync), [command for command, _ in calls])
+        self.assertGreaterEqual(len(other), 2)
+        self.assertEqual("caller-token", sync[0].get("GITHUB_TOKEN"))
+        for env in other:
+            self.assertNotIn("GITHUB_TOKEN", env)
+
+    def test_the_container_apply_and_verify_children_lose_the_token(self):
+        calls = self.calls("podman", {"GITHUB_TOKEN": "caller-token"})
+        self.assertGreaterEqual(len(calls), 3)
+        for command, env in calls:
+            tokens = tuple(command.split())
+            if self.is_sync(command):
+                index = tokens.index("GITHUB_TOKEN")
+                self.assertEqual("-e", tokens[index - 1])
+                self.assertNotIn("caller-token", tokens)
+            else:
+                self.assertEqual("caller-token", env.get("GITHUB_TOKEN"))
+                self.assertNotIn("GITHUB_TOKEN", tokens)
+
+    def test_no_token_is_forwarded_when_the_caller_supplies_none(self):
+        for engine in ("host", "podman"):
+            calls = self.calls(engine, {})
+            self.assertGreaterEqual(len(calls), 3)
+            for command, env in calls:
+                self.assertNotIn("GITHUB_TOKEN", env)
+                self.assertNotIn("GITHUB_TOKEN", tuple(command.split()))
+
+
 class MainTest(Fixture):
     def call(self, *args):
         out, err = io.StringIO(), io.StringIO()

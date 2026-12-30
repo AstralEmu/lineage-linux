@@ -62,6 +62,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: RULES.md present
         run: |
           set -eu
@@ -77,6 +78,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Toolchain of the detected languages
         run: |
           set -eu
@@ -95,6 +97,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Toolchain of the detected languages
         run: |
           set -eu
@@ -113,6 +116,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Toolchain of the detected languages
         run: |
           set -eu
@@ -131,6 +135,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Toolchain of the detected languages
         run: |
           set -eu
@@ -157,6 +162,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: ticket to in-progress
         env:
           TK_REF: ${{ github.ref_name }}
@@ -188,6 +194,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: review column naming the jobs that did not succeed
         env:
           TK_REF: ${{ github.ref_name }}

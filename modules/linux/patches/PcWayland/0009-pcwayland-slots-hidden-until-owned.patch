@@ -2,15 +2,16 @@ diff --git a/README.md b/README.md
 index ba0547e..3935620 100644
 --- a/README.md
 +++ b/README.md
-@@ -276,7 +276,10 @@ ShortcutManager takes a limited number of shortcuts per launcher activity (usual
+@@ -276,7 +276,11 @@ ShortcutManager takes a limited number of shortcuts per launcher activity (usual
  shortcuts are spread over `AppsActivity` and 39 activity-aliases (`LinuxApps1`...`LinuxApps39`): 600 apps.
  `ShortcutSync` finds the holders by asking the package manager for the package's launcher activities, so
  holding more takes only more aliases in the manifest. Launcher3 hides all of PcWayland's own launcher activities; other launchers would show them,
 -and `AppsActivity` is still a plain list of the Linux apps. Running windows show in the taskbar and
-+and `AppsActivity` is still a plain list of the Linux apps. On every sync
-+'ShortcutSync' keeps the holders the shortcuts need enabled and turns the
-+empty ones off, so a launcher that does not hide the holders lists only the
-+slots a Linux app owns. Running windows show in the taskbar and
++and `AppsActivity` is still a plain list of the Linux apps. The manifest ships the
++`LinuxApps<n>` aliases disabled; on every sync `ShortcutSync` walks every holder,
++keeps the slots the shortcuts sit on enabled and turns the empty ones off, so a
++launcher that does not hide the holders lists only the slots a Linux app owns.
++Running windows show in the taskbar and
  Overview with their own title and icon. Every window is a task of PcWayland's package, so the window's
  task intent carries its Linux app in `Intent.setIdentifier` (`org.lineageos.pcwayland.app:` and the
  shortcut id, matched from the Wayland app_id; the app_id itself when no entry matches). Launcher3's
@@ -32,33 +33,38 @@ index 619e6e6..6423dd5 100644
          val shown = groups.sumOf { it.size }
          if (shown < plan.publish.size) Log.w(TAG, "${plan.publish.size} Linux apps, the launcher takes $shown")
          val infos = groups.flatMapIndexed { host, group -> group.mapIndexed { rank, s -> infoOf(s, rank, hosts[host]) } }
-@@ -85,6 +86,25 @@ class ShortcutSync(private val context: Context) {
+@@ -85,6 +86,30 @@ class ShortcutSync(private val context: Context) {
          if (plan.remove.isNotEmpty()) shortcuts.disableShortcuts(plan.remove.toList())
      }
  
 +    /**
 +     * Holds the slots in step with the shortcuts: a launcher that hides the holders shows the
 +     * shortcuts alone, but any other launcher lists each enabled holder as its own entry, so an
-+     * unowned slot shows a plain "Linux apps" icon with no app behind it. The holders no
-+     * shortcut uses are disabled, the ones a shortcut needs stay on: ShortcutManager does not
-+     * list the shortcuts of a disabled activity. AppsActivity keeps its state: it opens the
-+     * containers, it does not hold shortcuts.
++     * unowned slot shows a plain "Linux apps" icon with no app behind it. The plan gives a group
++     * to the holders the shortcuts fill and to none of the rest, and the manifest ships the
++     * aliases disabled: before the first sync no launcher lists an unowned slot, and every sync
++     * walks every holder, so the slots the shortcuts need stay (or come back) enabled and the
++     * empty ones turn off. ShortcutManager does not list the shortcuts of a disabled activity.
++     * AppsActivity keeps its state: it opens the containers, it does not hold shortcuts.
 +     */
 +    private fun syncHosts(hosts: List<String>, groups: List<List<AppShortcut>>) {
-+        for ((host, group) in hosts.zip(groups)) {
++        for (i in hosts.indices) {
++            val host = hosts[i]
 +            if (host == APPS_ACTIVITY) continue
++            val owned = groups.getOrNull(i).orEmpty()
 +            val component = ComponentName(context, host)
-+            val state = if (group.isEmpty()) PackageManager.COMPONENT_ENABLED_STATE_DISABLED
++            val state = if (owned.isEmpty()) PackageManager.COMPONENT_ENABLED_STATE_DISABLED
 +                else PackageManager.COMPONENT_ENABLED_STATE_ENABLED
 +            if (context.packageManager.getComponentEnabledSetting(component) == state) continue
 +            runCatching { context.packageManager.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP) }
 +                .onFailure { Log.w(TAG, "host $host: ${it.message}") }
 +        }
 +    }
++
      /**
       * The launcher activities that hold the shortcuts: AppsActivity and every LinuxApps<n> alias the manifest
       * declares, in order. ShortcutManager takes a limited number per activity; adding aliases to the manifest
-@@ -92,7 +112,9 @@ class ShortcutSync(private val context: Context) {
+@@ -92,7 +117,9 @@ class ShortcutSync(private val context: Context) {
       */
      private fun findHosts(): List<String> {
          val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName)
@@ -69,3 +75,285 @@ index 619e6e6..6423dd5 100644
              .map { it.activityInfo.name }
              .filter { it == APPS_ACTIVITY || it.startsWith(HOLDER_PREFIX) }
          return names.sortedBy { it.removePrefix(HOLDER_PREFIX).toIntOrNull() ?: 0 }.ifEmpty { listOf(APPS_ACTIVITY) }
+
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index ebdc32e..b77debc 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -71,43 +71,43 @@
+         <!-- More holders for the Linux apps' shortcuts: ShortcutManager takes a limited number per launcher
+              activity. Launcher3 hides every launcher activity of this package (LinuxApps.kt) and lists
+              the shortcuts as apps. -->
+-        <activity-alias android:name=".LinuxApps1" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps1" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps2" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps2" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps3" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps3" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps4" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps4" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps5" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps5" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps6" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps6" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps7" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps7" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -115,193 +115,193 @@
+         </activity-alias>
+         <!-- 40 holders in all: up to 600 Linux apps at the default 15 shortcuts per activity. ShortcutSync finds
+              every LinuxApps<n> alias by itself: add more here to hold more. -->
+-        <activity-alias android:name=".LinuxApps8" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps8" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps9" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps9" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps10" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps10" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps11" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps11" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps12" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps12" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps13" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps13" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps14" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps14" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps15" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps15" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps16" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps16" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps17" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps17" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps18" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps18" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps19" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps19" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps20" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps20" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps21" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps21" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps22" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps22" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps23" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps23" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps24" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps24" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps25" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps25" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps26" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps26" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps27" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps27" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps28" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps28" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps29" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps29" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps30" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps30" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps31" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps31" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps32" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps32" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps33" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps33" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps34" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps34" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps35" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps35" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps36" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps36" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps37" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps37" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps38" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps38" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity-alias>
+-        <activity-alias android:name=".LinuxApps39" android:targetActivity=".AppsActivity" android:exported="true">
++        <activity-alias android:name=".LinuxApps39" android:targetActivity=".AppsActivity" android:enabled="false" android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
