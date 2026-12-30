@@ -7,6 +7,7 @@
 # user's subordinate uid and gid ranges, without which rootless podman answers
 # "cannot find UID/GID for user user: no subuid ranges" (console 156ea02, ROM
 # 1798667605). No other distro profile changes.diff --git a/containerd/tests/test_basepkgs.c b/containerd/tests/test_basepkgs.c
+diff --git a/containerd/tests/test_basepkgs.c b/containerd/tests/test_basepkgs.c
 --- a/containerd/tests/test_basepkgs.c
 +++ b/containerd/tests/test_basepkgs.c
 undefined
