@@ -253,6 +253,11 @@ lacks "$p" 'RadioButton' 'the platform dialog draws the radio rows'
 if grep -qE '^\+.*(60Hz|120Hz|60 Hz|120 Hz|"60"|"120")' "$p"; then
     die 'the dialog names a rate: the options must come from the display modes'
 fi
+# The artifact is English-only (the owner mandate): the French value rides as
+# ASCII words, and no upstream context line (accented) rides in the artifact.
+if python3 -c 'import sys; sys.exit(0 if all(b < 128 for line in open(sys.argv[1], "rb") for b in line) else 1)' "$p"; then :; else
+    die 'the Settings patch carries non-ASCII bytes'
+fi
 
 # The contract pins the Settings project the patch is written against.
 root=$(cd "$module/../.." && pwd)
