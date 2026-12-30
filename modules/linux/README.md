@@ -21,7 +21,9 @@ unchanged.
   `bad_archive`, L37/L66); the earlier
   `0015-containerd-policy-moves-to-the-platform.patch` empties the
   system_ext declaration of the pc_containerd domain (the platform policy
-  owns it now).
+  owns it now). `0021-containerd-delete-survives-its-leftover.patch` finishes the
+  `.removing-<name>` tree an interrupted removal left behind before the next delete, and a delete of a
+  name that is already out of the list still cleans (the console refused "delete alpine" for ever, L66);
 - `patches/frameworks`: every Linux app PcWayland publishes is a launcher entry
   of its own, label and icon included, for any launcher (L48): the entries come
   from the dynamic shortcuts the publisher sends in the
@@ -61,7 +63,11 @@ unchanged.
   TIOCSPTLCK and TIOCGPTPEER ioctls the pty master needs and the platform allowlist misses, the chroot
   fallback of the container start in its real namespaces and inside the user namespace, the mkdir of the
   own home on the person's storage, the search of the mount folder and the capabilities/key reads of the
-  input devices.
+  input devices. For ROM 1798644116 it also grants the sudo pty (the lock of the pty slave and, on the
+  same allowxperm line, TIOCGPTN and TCXONC), the rename of the trees' symlinks (apk), the join of the
+  compositor's socket (connectto system_app), the fontconfig caches of the home (the atomic link and
+  the 0x5413 probe), the 0x5413 ioctls of the trees' files and of the daemon's own pipes, and the
+  unlink of the device nodes an interrupted delete left behind.
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).
