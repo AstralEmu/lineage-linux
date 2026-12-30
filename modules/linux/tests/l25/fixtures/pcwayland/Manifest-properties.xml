@@ -1,0 +1,22 @@
+android:name="org.lineageos.window.PROPERTY_HANDLES_CLOSE_REQUEST"
+                android:value="true" />
+        </activity>
+
+        <!-- A Linux window that draws its own title bar (client-side decorations): desktop windowing
+             gives its task resize edges and no caption (frameworks/base reads the property). -->
+        <activity
+            android:name=".SelfDecoratedWindowActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:documentLaunchMode="always"
+            android:launchMode="standard"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.PcWayland.Window"
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|colorMode|touchscreen">
+            <property
+                android:name="org.lineageos.desktop.PROPERTY_SELF_DECORATED"
+                android:value="true" />
+            <property
+                android:name="org.lineageos.window.PROPERTY_HANDLES_CLOSE_REQUEST"
+                android:value="true" />
+        </activity>
