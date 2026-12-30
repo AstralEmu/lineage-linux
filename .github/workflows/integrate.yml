@@ -179,8 +179,6 @@ jobs:
               exit 1
           fi
       - name: Add the Linux Android stack to the tree
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           args=(--tree "$LINUX_ANDROID_TREE" --stack .linux-android-stack

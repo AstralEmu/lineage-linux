@@ -70,6 +70,12 @@ LineageOS workflow:
           tree: ${{ github.workspace }}/lineage
 ```
 
+Pin the action to a full commit sha
+(`AstralEmu/lineage-linux/.github/actions/linux-android@<full sha>`), never to
+a moving ref: the action runs the tools of this repository on your runner. The
+apply and the verify they drive run without your `GITHUB_TOKEN`; only the
+`repo sync` of the tools may consume one.
+
 The action checks out this repository, writes the local manifest of the chosen
 sources, runs `repo sync` for those projects, applies the patches and the
 product/board/sepolicy wiring, and verifies the tree. Inputs:
@@ -111,6 +117,9 @@ jobs:
       variant: userdebug
       build: true
 ```
+
+Pin `integrate.yml` to a full commit sha the same way: the job runs the tools
+of this repository on your runner.
 
 Inputs: `device` (required), `branch`, `variant`, `modules`, `sources`, `manifest_url`,
 `tree` (path of the tree, default `lineage`), `build` (default `false`),

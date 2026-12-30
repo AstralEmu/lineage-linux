@@ -1212,7 +1212,10 @@ def install(tree, contract, selection, device=None):
     paths = paths_of(selection.module)
     if names:
         found = source_modules(tree, contract, names)
-        packages, _ = installed([m for name in names for m in found[name]])
+        modules_of = [m for name in names for m in found[name]]
+        # A source the product installs nothing from (product_modules: false)
+        # contributes no package: the module carries its change as patches.
+        packages, _ = installed(modules_of) if modules_of else ([], [])
         apply_patches(tree, contract, selection.patches, names)
         # A module without a platform-patches directory (the synthetic test
         # fixtures, the other modules) runs nothing: the tool itself refuses
@@ -1363,7 +1366,8 @@ def verify(tree, contract, selection, device=None, options=None):
     if names:
         try:
             found = source_modules(tree, contract, names)
-            packages, _ = installed([m for name in names for m in found[name]])
+            modules_of = [m for name in names for m in found[name]]
+            packages, _ = installed(modules_of) if modules_of else ([], [])
         except IntegrationError as error:
             return [str(error)]
         try:
