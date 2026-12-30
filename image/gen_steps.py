@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Writes the shell steps the qemu VM runs to assemble the postmarketOS rootfs: seed what
-# apk-tools 3 needs from the build server over http, install the packages, put the files the
+# apk-tools 3 needs from the build server over http, install the packages, configure the
+# Flathub remote and the apk-first filter inside the rootfs (L60), put the files the
 # container contract names in place, then stream the raw tar of the rootfs to the 9p share
 # (the host compresses it: xz of a gibibyte is too slow emulated). Every input stays
 # downloadable and checkable on the host.
@@ -15,6 +16,11 @@ def main():
     p.add_argument("--packages", required=True, help="comma separated apk package list")
     p.add_argument(
         "--http-base", required=True, help="base of the build server seen from the VM"
+    )
+    p.add_argument(
+        "--flatpak-remote-url",
+        help="the .flatpakrepo of the flatpak fallback configured in the rootfs; "
+        "empty or absent leaves no flatpak step",
     )
     args = p.parse_args()
     w = "wget -q " + args.http_base.rstrip("/") + "/share/"
@@ -49,8 +55,40 @@ def main():
         "; [ -f /build/etc/machine-id ] || : > /build/etc/machine-id"
         "; apk --root /build update > /hostshare/apk-update.log 2>&1;"
     )
+    if args.flatpak_remote_url:
+        # the remote is recorded by the flatpak of the rootfs itself, in its chroot: the
+        # /dev and /proc mounts answer the ostree keyring reads of remote-add; the base
+        # config string already ends with its own separator
+        config += (
+            "mkdir -p /build/dev /build/proc /build/var/lib/flatpak"
+            "; mount -o bind /dev /build/dev && mount -t proc proc /build/proc"
+            "; chroot /build /usr/bin/flatpak --system remote-add --if-not-exists flathub "
+            + args.flatpak_remote_url
+            + "; chroot /build /usr/bin/flatpak --system remotes"
+            "; umount /build/proc /build/dev"
+            "; grep -q 'flathub' /build/var/lib/flatpak/repo/config"
+            "; mkdir -p /build/usr/libexec /build/usr/lib/systemd/system"
+            " /build/etc/systemd/system/multi-user.target.wants"
+            "; " + w + "apk-first-filter -O /build/usr/libexec/apk-first-filter"
+            "; chmod 0755 /build/usr/libexec/apk-first-filter"
+            "; "
+            + w
+            + "apk-first-filter.service -O /build/usr/lib/systemd/system/apk-first-filter.service"
+            "; "
+            + w
+            + "apk-first-filter.path -O /build/usr/lib/systemd/system/apk-first-filter.path"
+            '; sed "s|%ARCH%|$(uname -m)|"'
+            " /build/usr/lib/systemd/system/apk-first-filter.path"
+            " > /build/usr/lib/systemd/system/apk-first-filter.path.out"
+            "; mv /build/usr/lib/systemd/system/apk-first-filter.path.out"
+            " /build/usr/lib/systemd/system/apk-first-filter.path"
+            "; ln -sf ../../../usr/lib/systemd/system/apk-first-filter.service"
+            " /build/etc/systemd/system/multi-user.target.wants/apk-first-filter.service"
+            "; ln -sf ../../../usr/lib/systemd/system/apk-first-filter.path"
+            " /build/etc/systemd/system/multi-user.target.wants/apk-first-filter.path"
+        )
     tar = "tar -C /build -c . | xz -1 -T0 > /hostshare/rootfs.tar.xz; [ -s /hostshare/rootfs.tar.xz ] && echo TARIOK"
-    steps = [[mount, 120], [seed, 180], [add, 480], [config, 240], [tar, 900]]
+    steps = [[mount, 120], [seed, 180], [add, 480], [config, 360], [tar, 900]]
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(json.dumps(steps))
     print("steps written: " + args.out + " (" + str(len(steps)) + " steps)")

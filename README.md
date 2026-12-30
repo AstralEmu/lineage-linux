@@ -230,12 +230,32 @@ list of the colour cases.
 `pc-containerd` extracts a rootfs from a `rootfs.tar.xz` (PcTerminal `ImageIndex.kt`), and
 images.linuxcontainers.org serves no postmarketOS, so `image/build-image.sh` assembles the
 image: a postmarketOS/Alpine release channel with systemd as init, musl for aarch64, Discover
-(apk backend) as the Linux app store, and the extra apk repository of this project already in
-`/etc/apk/repositories`. No PackageKit is part of it: no packagekit* package is served
-by pmOS v26.12 or Alpine v3.25 (grepped 2026-12-22), the app store reads apk directly
-through `discover-backend-apk`, and no Flatpak package and no Steam package is
-preinstalled. No Debian image is built and no second distribution is carried:
+(apk backend) as the Linux app store with Flatpak behind it (L60), and the extra apk
+repository of this project already in `/etc/apk/repositories`. No PackageKit is part of it:
+no packagekit* package is served by pmOS v26.12 or Alpine v3.25 (grepped 2026-12-22), the
+app store reads apk directly through `discover-backend-apk`, and no Steam package is
+preinstalled (L15). No Debian image is built and no second distribution is carried:
 this rootfs is the one the container runs.
+
+### apk first, Flatpak as the fallback (L60)
+
+Discover 6.8.4 merges no source: one AppStream identity served by two backends appears as
+two tiles, and the flatpak backend builds its catalog from an AppStream pool over the
+metadata flatpak materializes per remote (`FlatpakBackend::createPool`). The image
+therefore records the Flathub remote at build time (the flatpak of the rootfs runs
+`remote-add` in a chroot of the image; `--flatpak-remote-url` overrides the default
+`https://dl.flathub.org/repo/flathub.flatpakrepo`) and ships `image/apk-first-filter.sh`,
+enabled at boot (`apk-first-filter.service`) and on every appstream refresh
+(`apk-first-filter.path`): the applications the apk sources already serve leave Flathub,
+in the filter file `flatpak remote-modify --filter` records (the client refuses them) and
+in the materialized appstream files (the pool Discover reads). The identities come from the
+appstream catalog URLs of `alpine-appstream-data.json`, the file `discover-backend-apk`
+reads, gated by the package indexes of `/etc/apk/repositories` — the project apk
+repository takes part, and a catalog entry whose package an index no longer serves filters
+nothing. What the apk sources do not serve stays on Flathub. **Unverified** on a device (tk
+note L60 holds the commands): the image build and its tests prove the configuration and the
+filter logic; the result in Discover, bubblewrap user namespaces, a Flatpak launch reaching
+the Android launcher and the GPU verdict of Adreno stay console proofs.
 
 The assembly runs in a real aarch64 VM (`qemu-system-aarch64`, the Alpine netboot system of the
 paired Alpine release): every package script and systemd preset of the target executes natively,
@@ -253,7 +273,7 @@ The extra apk repository line is enabled only when its index is reachable and it
     bash image/build-image.sh                   # newest channel that answers (floor v25.06)
     bash image/verify-image.sh <image dir>      # the contract check, also run by the build
     bash tests/l36/test.sh                      # static, unit, red and end-to-end tests
-    bash tests/l38/test.sh                      # the app store guard: discover, its apk backend, no flatpak, no steam
+    bash tests/l38/test.sh                      # the app store guard: discover, its apk backend, flatpak behind, no steam
 
 `modules/linux/patches/PcTerminal/0013-pc-containerd-postmarketos-base-packages.patch`
 teaches the daemon to provision the postmarketOS image like an Alpine one (apk, PipeWire): without

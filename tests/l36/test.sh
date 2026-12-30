@@ -55,16 +55,30 @@ assert "wget -q http://10.0.2.2:1/share/pmos.pub" in steps[1][0], steps[1][0]
 assert "apk --root /build update" in steps[3][0] and "ln -sf /usr/lib/systemd/systemd" in steps[3][0], steps[3][0]
 print("unit: gen_steps ok")
 PY
+python3 image/gen_steps.py --out "$work/steps-flatpak.json" \
+	--packages "alpine-base,flatpak" --http-base http://10.0.2.2:1 \
+	--flatpak-remote-url https://dl.flathub.org/repo/flathub.flatpakrepo > /dev/null
+python3 - "$work/steps-flatpak.json" <<'PY'
+import json, sys
+steps = json.load(open(sys.argv[1]))
+config = steps[3][0]
+assert "remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo" in config, config
+assert "apk-first-filter" in config, config
+assert "multi-user.target.wants/apk-first-filter" in config, config
+print("unit: gen_steps flatpak ok")
+PY
 
 fixture=$work/fx/images/postmarketos/26.12/arm64/default/20261221_00:00
 rootfx=$work/fxroot
 make_fixture() { # <root>
-	mkdir -p "$1/sbin" "$1/usr/lib/systemd" "$1/lib" "$1/etc/apk/keys" "$1/usr/lib/tmpfiles.d" \
-		"$1/etc/sudoers.d"
+	mkdir -p "$1/sbin" "$1/usr/lib/systemd" "$1/usr/lib/systemd/system" "$1/lib" \
+		"$1/etc/apk/keys" "$1/usr/lib/tmpfiles.d" "$1/etc/sudoers.d" \
+		"$1/var/lib/flatpak/repo" "$1/usr/libexec" \
+		"$1/etc/systemd/system/multi-user.target.wants"
 	ln -sf /usr/lib/systemd/systemd "$1/sbin/init"
 	touch "$1/usr/lib/systemd/systemd"; chmod +x "$1/usr/lib/systemd/systemd"
 	: > "$1/lib/ld-musl-aarch64.so.1"
-	printf "alpine-base\npostmarketos-base-systemd\nbash\n" > "$1/etc/apk/world"
+	printf "alpine-base\npostmarketos-base-systemd\nbash\nflatpak\ndiscover-backend-flatpak\n" > "$1/etc/apk/world"
 	printf "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/\nhttps://dl-cdn.alpinelinux.org/alpine/v3.25/community/\nhttps://mirror.nura.eco/postmarketos/v26.12/\nhttps://mirror.nura.eco/postmarketos/extra-repos/systemd/v26.12/\n" > "$1/etc/apk/repositories"
 	: > "$1/etc/apk/keys/build.postmarketos.org.rsa.pub"
 	: > "$1/etc/apk/keys/alpine-devel@lists.alpinelinux.org-66ba20fe.rsa.pub"
@@ -72,6 +86,19 @@ make_fixture() { # <root>
 	printf '%s\n' '%sudo ALL=(ALL) NOPASSWD: ALL' > "$1/etc/sudoers.d/50-pc-no-passwd"
 	printf "ID=nura\nID_LIKE=alpine\n" > "$1/etc/os-release"
 	: > "$1/etc/machine-id"
+	# the app store of L60: the flatpak fallback and the apk-first filter it ships
+	printf '[remote "flathub"]\nurl=https://dl.flathub.org/repo/\n' > "$1/var/lib/flatpak/repo/config"
+	: > "$1/usr/libexec/apk-first-filter"
+	: > "$1/usr/lib/systemd/system/apk-first-filter.service"
+	printf 'ExecStart=/usr/libexec/apk-first-filter\n' >> "$1/usr/lib/systemd/system/apk-first-filter.service"
+	: > "$1/usr/lib/systemd/system/apk-first-filter.path"
+	printf 'PathChanged=/var/lib/flatpak/appstream/flathub/aarch64\nUnit=apk-first-filter.service\n' \
+		>> "$1/usr/lib/systemd/system/apk-first-filter.path"
+	chmod +x "$1/usr/libexec/apk-first-filter"
+	ln -sf ../../../usr/lib/systemd/system/apk-first-filter.service \
+		"$1/etc/systemd/system/multi-user.target.wants/apk-first-filter.service"
+	ln -sf ../../../usr/lib/systemd/system/apk-first-filter.path \
+		"$1/etc/systemd/system/multi-user.target.wants/apk-first-filter.path"
 }
 pack_fixture() { # <root> <image dir>
 	mkdir -p "$2"
@@ -108,6 +135,18 @@ cp -a "$rootfx" "$work/fx-glibc"
 : > "$work/fx-glibc/usr/lib/ld-linux-aarch64.so.1"
 pack_fixture "$work/fx-glibc" "$glibc"
 expect_failure "glibc loader" bash image/verify-image.sh "$glibc"
+
+noflathub=$work/fx-no-flathub/images/postmarketos/26.12/arm64/default/x
+cp -a "$rootfx" "$work/fx-no-flathub"
+rm "$work/fx-no-flathub/var/lib/flatpak/repo/config"
+pack_fixture "$work/fx-no-flathub" "$noflathub"
+expect_failure "no flathub remote" bash image/verify-image.sh "$noflathub"
+
+nofilter=$work/fx-no-filter/images/postmarketos/26.12/arm64/default/x
+cp -a "$rootfx" "$work/fx-no-filter"
+rm "$work/fx-no-filter/usr/libexec/apk-first-filter"
+pack_fixture "$work/fx-no-filter" "$nofilter"
+expect_failure "no apk-first filter" bash image/verify-image.sh "$nofilter"
 
 badsum=$work/fx-badsum/images/postmarketos/26.12/arm64/default/x
 pack_fixture "$rootfx" "$badsum"

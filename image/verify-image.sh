@@ -33,6 +33,10 @@ world=$work/root/etc/apk/world
 grep -qx "postmarketos-base-systemd" "$world" \
 	|| die "the world does not carry postmarketos-base-systemd: systemd is not installed"
 grep -qx "alpine-base" "$world" || die "the world does not carry alpine-base"
+grep -qx "flatpak" "$world" \
+	|| die "the world does not carry flatpak: the fallback of the app store (L60) is missing"
+grep -qx "discover-backend-flatpak" "$world" \
+	|| die "the world does not carry discover-backend-flatpak: the fallback backend of L60 is missing"
 ok world
 repos=$work/root/etc/apk/repositories
 grep -Eq "^https?://[^ ]*postmarketos[^ ]*/$" "$repos" \
@@ -60,4 +64,28 @@ ok sudo
 grep -Eq 'ID_LIKE="?alpine' "$work/root/etc/os-release" || die "the os-release is not Alpine based"
 [ -f "$work/root/etc/machine-id" ] || die "etc/machine-id is missing (systemd firstboot needs it)"
 ok os-release
+
+# ---- the app store: discover apk-first, Flatpak as the fallback (L60) --------------------
+flatpak_repo=$work/root/var/lib/flatpak/repo/config
+[ -s "$flatpak_repo" ] \
+	|| die "the flatpak system repository of the image holds no config: the Flathub remote is not configured"
+grep -qF '[remote "flathub"]' "$flatpak_repo" \
+	|| die "the Flathub remote is not recorded in the flatpak repository config"
+grep -q '^url=' "$flatpak_repo" || die "the flathub remote of the image carries no url"
+ok flathub
+[ -x "$work/root/usr/libexec/apk-first-filter" ] \
+	|| die "the apk-first filter of the image is missing or not executable"
+for unit in apk-first-filter.service apk-first-filter.path; do
+	[ -f "$work/root/usr/lib/systemd/system/$unit" ] \
+		|| die "the $unit unit of the image is missing"
+done
+if grep -q '%ARCH%' "$work/root/usr/lib/systemd/system/apk-first-filter.path"; then
+	die "the arch of the apk-first path unit was not resolved at build time"
+fi
+for unit in service path; do
+	want="../../../usr/lib/systemd/system/apk-first-filter.$unit"
+	got=$(readlink "$work/root/etc/systemd/system/multi-user.target.wants/apk-first-filter.$unit" 2>/dev/null || :)
+	[ "$got" = "$want" ] || die "multi-user does not enable apk-first-filter.$unit (wants: $got)"
+done
+ok apk-first
 printf "verify-image: %s\n" "$img"
