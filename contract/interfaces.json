@@ -21,6 +21,12 @@
       "commit": "98ced3cebfbd68ac216f0ed2a13e450fe237363c",
       "path": "system/vold"
     },
+    "Settings": {
+      "url": "https://github.com/LineageOS/android_packages_apps_Settings",
+      "commit": "3e01adbaf64049d4a67ee492739eed8257da0565",
+      "path": "packages/apps/Settings",
+      "product_modules": false
+    },
     "frameworks": {
       "url": "https://github.com/LineageOS/android_frameworks_base",
       "commit": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
@@ -115,8 +121,9 @@
     },
     {
       "name": "adaptive-refresh",
-      "description": "Adaptive panel refresh: an init service that bounds peak_refresh_rate/min_refresh_rate from the frame-rate need of the app in focus, the Settings homepage entry (automatic or a fixed rate) that writes adaptive_refresh_mode and overrides it, the runtime mode list of the panels read at every decision",
-      "sources": [],
+      "description": "Adaptive panel refresh: an init service that bounds peak_refresh_rate/min_refresh_rate from the frame-rate need of the app in focus, the Smooth Display preference of Settings > Display (peak_refresh_rate, the Smooth display switch) turned into a modal single-choice dialog (automatic first, then every rate the panel reports) writing adaptive_refresh_mode, the runtime mode list of the panels read at every decision",
+      "sources": ["Settings"],
+      "patches": "modules/adaptive-refresh/patches",
       "options": {
         "mode": {
           "description": "initial mode seeded once at boot: auto, or a fixed refresh rate in Hz (Settings.System adaptive_refresh_mode)",
@@ -125,17 +132,11 @@
       },
       "files": [
         "modules/adaptive-refresh/README.md",
+        "modules/adaptive-refresh/manifest.xml",
         "modules/adaptive-refresh/overlay/Android.bp",
         "modules/adaptive-refresh/overlay/product.mk",
         "modules/adaptive-refresh/overlay/adaptive-refresh.sh",
-        "modules/adaptive-refresh/overlay/adaptive-refresh.rc",
-        "modules/adaptive-refresh/overlay/entry/Android.bp",
-        "modules/adaptive-refresh/overlay/entry/AndroidManifest.xml",
-        "modules/adaptive-refresh/overlay/entry/res/values/strings.xml",
-        "modules/adaptive-refresh/overlay/entry/res/values/themes.xml",
-        "modules/adaptive-refresh/overlay/entry/res/values-fr/strings.xml",
-        "modules/adaptive-refresh/overlay/entry/src/org/lineageos/refresh/entry/ModePolicy.java",
-        "modules/adaptive-refresh/overlay/entry/src/org/lineageos/refresh/entry/AdaptiveRefreshEntryActivity.java"
+        "modules/adaptive-refresh/overlay/adaptive-refresh.rc"
       ]
     },
     {

@@ -211,7 +211,7 @@ class RegistryTest(PlainRepo):
                     modules.validate(contract, self.repo, "contract")
                 self.assertIn(expected, str(caught.exception))
 
-    def test_options_on_a_module_with_sources_are_refused(self):
+    def test_options_on_a_module_with_sources_are_carried(self):
         contract = json.loads(json.dumps(self.contract))
         contract["sources"] = {
             "up": {
@@ -235,9 +235,15 @@ class RegistryTest(PlainRepo):
                 "options": {"alpha": {"description": "x", "default": "1"}},
             }
         ]
+        declared = modules.validate(contract, self.repo, "contract")
+        self.assertEqual(
+            declared["sour"]["options"],
+            {"alpha": {"description": "x", "default": "1"}},
+        )
+        contract["modules"][0]["options"]["alpha"]["default"] = "1\n2"
         with self.assertRaises(modules.ModuleError) as caught:
             modules.validate(contract, self.repo, "contract")
-        self.assertIn("must declare exactly", str(caught.exception))
+        self.assertIn("single-line", str(caught.exception))
 
     def test_patchset_loads_a_contract_with_a_module_without_patches(self):
         sets, problems = patchset.all_sets(self.contract["sources"], self.contract_path)
