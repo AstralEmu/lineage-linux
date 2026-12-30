@@ -13,6 +13,8 @@ unchanged.
   the module no longer replaces it (L49).
 - `patches/PcWayland`, `patches/PcTerminal`, `patches/zstd`: the patch sets
   applied to those projects at their pins. The PcTerminal set ends with
+  `0019-containerd-map-the-default-project.patch` (the id-mapped home carries a project map, without which f2fs
+  refuses every new file, L66), after
   `0018-pcterminal-termius-touch-gestures.patch`, the Termius touch gestures
   of the terminal view (L58); the earlier
   `0015-containerd-policy-moves-to-the-platform.patch` empties the

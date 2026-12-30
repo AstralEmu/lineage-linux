@@ -86,6 +86,8 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         || { printf "FAIL S12 no file of the home can be created or read\n"; failed=1; }
     grep -qxF "typeattribute pc_containerd mlstrustedsubject;" "$te" \
         || { printf "FAIL S13 the files the Android apps left in the home carry categories the daemon cannot read\n"; failed=1; }
+    grep -qxF "net_domain(pc_containerd)" "$te" \
+        || { printf "FAIL S14 the containers have no network socket (apk cannot install anything)\n"; failed=1; }
     if grep -Eq "^permissive pc_containerd;$" "$te"; then
         printf "FAIL S7 the daemon stayed permissive (no permissive statement)\n"
         failed=1
@@ -104,12 +106,13 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
     printf "%s\n" "ok S11 allow pc_containerd media_rw_data_file:dir create_dir_perms"
     printf "%s\n" "ok S12 allow pc_containerd media_rw_data_file:file { create_file_perms map }"
     printf "%s\n" "ok S13 typeattribute pc_containerd mlstrustedsubject"
-    printf "%s\n" "13 checks, 0 failed"
+    printf "%s\n" "ok S14 net_domain(pc_containerd)"
+    printf "%s\n" "14 checks, 0 failed"
 }
 
 prepare_platform "$work/platform"
 out=$(checks "$work/platform") || { printf "%s\n" "$out" >&2; die "a check fails on the patched platform policy"; }
-grep -Eq "^13 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
+grep -Eq "^14 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
 printf "%s\n" "$out"
 
 # The composed policy still compiles, neverallows on: build.sh of tests/l18
@@ -149,7 +152,14 @@ red no-tree-pipes S10 "/^allow pc_containerd pc_linux_data_file:{ sock_file fifo
 red no-home-dirs S11 "/^allow pc_containerd media_rw_data_file:dir create_dir_perms;$/d"
 red no-home-files S12 "/^allow pc_containerd media_rw_data_file:file { create_file_perms map };$/d"
 red no-home-categories S13 "/^typeattribute pc_containerd mlstrustedsubject;$/d"
+red no-network S14 "/^net_domain(pc_containerd)$/d"
 red permissive-back S7 '$ a\permissive pc_containerd;'
+
+# The id-mapped home carries a project map: f2fs resolves the project of a new file through the mount's
+# namespace and answers EINVAL without one (console 156ea02, ROM a102494).
+grep -qF 'write_proc_file(pid, "projid_map", "0 0 1' "$root"/modules/linux/patches/PcTerminal/*.patch \
+    || die "S15 no file of the home can be created: the mount namespace has no project map"
+printf "%s\n" "ok S15 the storage mount namespace maps the default project"
 
 # The layout of every platform patch set, through the tool itself.
 python3 "$root/tools/platform_patches.py" check \

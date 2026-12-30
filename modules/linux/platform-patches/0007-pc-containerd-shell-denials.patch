@@ -21,7 +21,7 @@
 diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 --- a/private/pc_containerd.te
 +++ b/private/pc_containerd.te
-@@ -197,3 +197,52 @@
+@@ -197,3 +197,55 @@
  allow pc_containerd pc_wayland_data_file:fifo_file create;
  # { ioctl } (TCGETS probe of the shadow tools) on the domain's /proc files.
  allow pc_containerd self:file ioctl;
@@ -74,3 +74,6 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 +# attribute private/mls refuses their read. TE still limits the domain to the types granted here. The
 +# containers' programs run in this domain, so this is a widening to state in the report.
 +typeattribute pc_containerd mlstrustedsubject;
++# The containers install and reach the network like an app does (console 156ea02, ROM a102494: apk update failed,
++# { create } udp_socket). Their programs run in this domain.
++net_domain(pc_containerd)
