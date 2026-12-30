@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of system/sepolicy, applied by tools/platform_patches.py
+# at integration and undone before every repo sync.
+#
+# Without the detach of the old root the alpine container start fails at
+# pivot_root in enforcing mode (strace on console 156ea02, ROM 2e88659).
+
+diff --git a/private/pc_containerd.te b/private/pc_containerd.te
+index d066010..0b274a9 100644
+--- a/private/pc_containerd.te
++++ b/private/pc_containerd.te
+@@ -180,3 +180,20 @@ allow pc_containerd cgroup_v2:dir mounton;
+ allow pc_containerd tmpfs:dir { add_name create setattr };
+ allow pc_containerd tmpfs:file { create write open };
+ allow pc_containerd tmpfs:lnk_file { create getattr read };
++
++# Denials of the permissive start of ROM 2e88659 that the block above did not
++# carry over; the first one, hit in enforcing, fails the start at pivot_root.
++# switch_root() detaches the old root: { unmount } tcontext=labeledfs.
++allow pc_containerd labeledfs:filesystem unmount;
++# The stat of the host nodes the mount plan shares; without it they are skipped:
++# { getattr } path="/dev/snd", path="/dev/fuse".
++allow pc_containerd audio_device:dir getattr;
++allow pc_containerd fuse_device:chr_file getattr;
++# The removable volumes: { open read lock } path="/mnt/media_rw".
++allow pc_containerd mnt_media_rw_file:dir { open read lock };
++# { open read } path="/sys/class/input".
++allow pc_containerd sysfs:dir { open read };
++# { create } name="debian.out" in the Wayland folder.
++allow pc_containerd pc_wayland_data_file:fifo_file create;
++# { ioctl } (TCGETS probe of the shadow tools) on the domain's /proc files.
++allow pc_containerd self:file ioctl;

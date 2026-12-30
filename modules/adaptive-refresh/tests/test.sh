@@ -251,4 +251,24 @@ has "$d/entry/AndroidManifest.xml" 'android.permission.WRITE_SETTINGS' 'entry ma
 has "$d/entry/src/org/lineageos/refresh/entry/AdaptiveRefreshEntryActivity.java" 'getSupportedModes' 'the entry reads the runtime modes'
 has "$d/entry/src/org/lineageos/refresh/entry/AdaptiveRefreshEntryActivity.java" 'Display.getSupportedModes' 'the entry calls the named API'
 
+# --- the picker must clear the window bar and answer the system dark mode ----
+# (console 156ea02, ROM 2e88659: the stock action bar overlays the content and
+# hid the Automatic row, and the unthemed activity stayed light on a dark
+# system, night mode 2)
+has "$d/entry/AndroidManifest.xml" 'android:theme="@style/PickerTheme"' 'the picker theme'
+has "$d/entry/res/values/themes.xml" '<style name="PickerTheme" parent="@android:style/Theme.DeviceDefault.DayNight">' 'PickerTheme'
+has "$d/entry/res/values/themes.xml" '<item name="android:windowActionBar">false</item>' 'PickerTheme hides the overlay bar'
+has "$d/entry/res/values/themes.xml" '<item name="android:windowNoTitle">true</item>' 'PickerTheme hides the title'
+# The console reads fr-FR and read English rows: the module ships translations,
+# and every locale file covers exactly the default strings (no partial list).
+shopt -s nullglob
+locales=("$d"/entry/res/values-*/strings.xml)
+shopt -u nullglob
+[ "${#locales[@]}" -ge 1 ] || die "no locale strings: the picker stayed English on the fr-FR console"
+default_names=$(sed -n 's/<string name="\([^"]*\)".*/\1/p' "$d/entry/res/values/strings.xml" | sort)
+for file in "${locales[@]}"; do
+    [ "$(sed -n 's/<string name="\([^"]*\)".*/\1/p' "$file" | sort)" = "$default_names" ] \
+        || die "locale strings do not cover exactly the default set: $file"
+done
+
 echo "adaptive refresh tests passed"

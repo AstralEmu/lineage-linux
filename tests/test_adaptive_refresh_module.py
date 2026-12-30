@@ -110,6 +110,8 @@ class AdaptiveRefreshModule(unittest.TestCase):
                 "entry/src/org/lineageos/refresh/entry/ModePolicy.java",
                 "entry/src/org/lineageos/refresh/entry/AdaptiveRefreshEntryActivity.java",
                 "entry/res/values/strings.xml",
+                "entry/res/values/themes.xml",
+                "entry/res/values-fr/strings.xml",
             ):
                 self.assertEqual(
                     (dest / relative).read_text(encoding="utf-8"),
