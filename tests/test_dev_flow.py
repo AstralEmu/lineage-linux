@@ -131,6 +131,18 @@ class TkWorkflowTest(unittest.TestCase):
         self.assertIn('"$TK" ci "$TK_REF" merge --sha "$TK_SHA"', self.auto)
         self.assertIn("TK_FORGE_TOKEN: ${{ secrets.GITHUB_TOKEN }}", self.auto)
 
+    def test_every_checkout_persists_no_token(self):
+        # The gate jobs run branch-controlled code with a read-only token: a
+        # checkout that persists the token into .git/config hands it to that
+        # code. No checkout of tk.yml keeps a credential (audit L61 4.2).
+        checkouts = self.text.count("- uses: actions/checkout@")
+        self.assertGreater(checkouts, 0)
+        self.assertEqual(
+            checkouts,
+            self.text.count("persist-credentials: false"),
+            "every actions/checkout of tk.yml must set persist-credentials: false",
+        )
+
     def test_auto_merge_merges_the_tested_commit_pinned(self):
         # owner 2026-12-24 (tk-50528d): no pull request any more; the vendored tk
         # merges the tested sha straight into flow through the merges API, cites the

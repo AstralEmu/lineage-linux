@@ -657,12 +657,20 @@ class IntegrateTest(Temp):
         self.assertEqual(commands["apply"][-2:], ["--apps", declared])
         self.assertNotIn("--apps", commands["verify"])
 
-    def test_container_forwards_the_token_by_name(self):
+    def test_the_sync_container_forwards_the_token_by_name(self):
+        # Audit L61 4.3: the caller token is forwarded by name only, and only
+        # to the repo sync the tools run.
+        runner = use_linux_android.Runner("podman", "image", self.tree, ROOT)
+        with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "secret"}):
+            argv, _ = runner.command(["repo", "sync", "-c"], token=True)
+        self.assertIn("GITHUB_TOKEN", argv)
+        self.assertNotIn("secret", " ".join(argv))
+
+    def test_the_other_containers_do_not_forward_the_token(self):
         runner = use_linux_android.Runner("podman", "image", self.tree, ROOT)
         with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "secret"}):
             argv, _ = runner.command(["python3"])
-        self.assertIn("GITHUB_TOKEN", argv)
-        self.assertNotIn("secret", " ".join(argv))
+        self.assertNotIn("GITHUB_TOKEN", argv)
 
 
 class RegistryTest(Temp):
