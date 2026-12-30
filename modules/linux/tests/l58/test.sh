@@ -160,7 +160,10 @@ red no-keyboard G9 src/org/lineageos/pcterminal/ui/TerminalView.kt '/keyboard.sh
 red no-scrollbar G10 src/org/lineageos/pcterminal/ui/TerminalView.kt '/TerminalScrollbar(state, version, Modifier.align(Alignment.CenterEnd))/d'
 
 # ---- a stale patch refused ------------------------------------------------------------------
-sed 's/isFinger(change) -> gestures/isFinger(change) -> gestures-RED/' "$root/modules/linux/patches/PcTerminal/0018-pcterminal-termius-touch-gestures.patch" > "$work/stale.patch"
+# The removed line of the patch (the old route) is what a stale patch must find on the pin: corrupt
+# it and the patch no longer applies, as the build would refuse it. The red runs above mutated the
+# patch's added lines, which are only checked on the patched sources.
+sed 's/if (held.isEmpty()) target = if (isForProgram(event)) program else selection/if (held.isEmpty()) target = if (isForProgram(event)) program else selection-RED/' "$root/modules/linux/patches/PcTerminal/0018-pcterminal-termius-touch-gestures.patch" > "$work/stale.patch"
 if git -C "$checkout" apply --check "$work/stale.patch" >/dev/null 2>&1; then
     die 'a stale gestures patch was accepted'
 fi
