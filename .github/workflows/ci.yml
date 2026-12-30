@@ -84,6 +84,8 @@ jobs:
         run: L40_CACHE="$RUNNER_TEMP/l40-pins" bash modules/linux/tests/l40/test.sh
       - name: the terminal app fits the Thor bottom panel (L53)
         run: L53_CACHE="$RUNNER_TEMP/l53-pins" bash modules/linux/tests/l53/test.sh
+      - name: no empty LinuxApps slot in a launcher list (L65)
+        run: L65_CACHE="$RUNNER_TEMP/l65-pins" bash modules/linux/tests/l65/test.sh
       - name: the container gets the Adreno GPU (L55)
         run: L55_CACHE="$RUNNER_TEMP/l55-pins" bash modules/linux/tests/l55/test.sh
       - name: the touch gestures of Termius (L58)

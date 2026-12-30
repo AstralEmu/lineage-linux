@@ -38,6 +38,29 @@ class ActionInterfaceTest(unittest.TestCase):
             self.assertIn(f'echo "{name}=', self.text)
         self.assertIn('>> "$GITHUB_ENV"', self.text)
 
+    def apply_step(self, text, start_marker, end_marker):
+        start = text.index(start_marker)
+        return text[start : text.index(end_marker, start)]
+
+    def test_the_tool_step_of_the_action_carries_no_caller_token(self):
+        # The step the composite action delegates to runs the pinned apply and
+        # verify of an arbitrary stack: the caller's token must not sit in its
+        # env, only a repo sync consumes one (audit L61 4.3).
+        block = self.apply_step(
+            self.text,
+            "name: Integrate the Linux Android stack into the tree",
+            "name: Remove the tools checked out",
+        )
+        self.assertNotIn("GITHUB_TOKEN", block)
+
+    def test_the_tool_step_of_the_workflow_carries_no_caller_token(self):
+        block = self.apply_step(
+            self.integrate,
+            "name: Add the Linux Android stack to the tree",
+            "name: Build the ROM",
+        )
+        self.assertNotIn("GITHUB_TOKEN", block)
+
     def test_the_tool_receives_the_new_flags_and_envs(self):
         self.assertIn('--modules "$LINUX_ANDROID_MODULES"', self.text)
         self.assertIn("args+=(--manifest-only)", self.text)

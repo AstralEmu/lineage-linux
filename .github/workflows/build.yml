@@ -109,6 +109,29 @@ jobs:
           esac
           mkdir -p "$home"
           df -h "$home"
+      - name: Home of a custom manifest
+        # A dispatch that names another manifest repository or device manifest
+        # builds in the home of its own run: nothing of a once-dispatched
+        # foreign manifest stays in the persistent tree of the runner, and the
+        # later steps read the home through the same LINUX_ANDROID_HOME
+        # variable (audit L61 4.1).
+        run: |
+          set -euo pipefail
+          home=${LINUX_ANDROID_HOME:?LINUX_ANDROID_HOME is not set}
+          run_home=
+          case "$LINUX_ANDROID_MANIFEST_URL" in
+              "https://github.com/LineageOS/android.git") ;;
+              *) run_home="$home/run-${GITHUB_RUN_ID:-1}-${GITHUB_RUN_ATTEMPT:-1}" ;;
+          esac
+          case "$LINUX_ANDROID_DEVICE_MANIFEST" in
+              "manifests/device.xml") ;;
+              *) run_home="$home/run-${GITHUB_RUN_ID:-1}-${GITHUB_RUN_ATTEMPT:-1}" ;;
+          esac
+          if [ -n "$run_home" ]; then
+              mkdir -p "$run_home"
+              echo "LINUX_ANDROID_HOME=$run_home" >> "$GITHUB_ENV"
+          fi
+
       - name: Resolve the module ticks
         env:
           MODULES_TICKS: ${{ inputs.modules }}
@@ -176,6 +199,10 @@ jobs:
           fi
           # The platform patches of a previous run come off before the sync.
           python3 /repo/tools/platform_patches.py restore /tree
+          # The local manifests are produced by this run alone: anything a
+          # previous dispatch left behind is deleted first, so no foreign
+          # project is ever synced into this build (audit L61 4.1).
+          rm -rf .repo/local_manifests
           mkdir -p .repo/local_manifests
           cp "/repo/$LINUX_ANDROID_DEVICE_MANIFEST" .repo/local_manifests/device.xml
           for module in $LINUX_ANDROID_MODULES; do
@@ -309,6 +336,14 @@ jobs:
               "$(git describe --always --dirty)" "$(git rev-parse HEAD)" \
               "${GITHUB_EVENT_NAME:-local}" "${GITHUB_RUN_ID:-0}" "${GITHUB_RUN_ATTEMPT:-0}" \
               > dist/build-info.txt
+          # Which manifest the tree was inited and synced from, so a later
+          # check of a zip against a tree names its sources (audit L61 4.1).
+          sha=none
+          if [ -d "$home/tree/.repo/manifests/.git" ]; then
+              sha=$(git -C "$home/tree/.repo/manifests" rev-parse HEAD)
+          fi
+          printf 'manifest=%s\nmanifest_sha=%s\n' \
+              "$LINUX_ANDROID_MANIFEST_URL" "$sha" >> dist/build-info.txt
           for module in $LINUX_ANDROID_MODULES; do
               if [ -f "$home/tree/.repo/local_manifests/$module.xml" ]; then
                   cp "$home/tree/.repo/local_manifests/$module.xml" "dist/manifest-$module.xml"

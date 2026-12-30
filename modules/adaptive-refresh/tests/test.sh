@@ -211,64 +211,76 @@ has "$service" 'peak_refresh_rate' 'the bounds keys'
 has "$service" 'min_refresh_rate' 'the bounds keys'
 grep -E '^(PEAK_KEY|MIN_KEY|KEY)=' "$service"
 
-# --- the Settings entry logic on the host JVM -------------------------
-command -v javac >/dev/null || die "a JDK (javac) is required for the entry tests"
-readarray -t sources < <(find "$module/overlay/entry/src" "$module/tests" -name '*.java')
-javac -Xlint:all -Werror -d "$work" "${sources[@]}"
-java -cp "$work" org.lineageos.refresh.entry.PolicyTest
-
-# --- the packaging contract -------------------------------------------
+# --- the modal Smooth Display dialog of Settings > Display ---------------
+# Owner order on L41 (2026-12-30, newest): the separate picker screen is gone.
+# The existing Smooth Display switch of Settings > Display (peak_refresh_rate,
+# "Affichage fluide") is patched into a platform modal single-choice dialog
+# writing the key the service honours; the supported rates come from the
+# display, never by name.
 d=$module/overlay
 has "$d/Android.bp" 'name: "adaptive-refresh-service"' 'service Android.bp'
 has "$d/Android.bp" 'init_rc: ["adaptive-refresh.rc"]' 'service Android.bp'
 has "$d/product.mk" 'adaptive-refresh-service' 'product fragment'
-has "$d/product.mk" 'adaptive-refresh-settings' 'product fragment'
+lacks "$d/product.mk" 'adaptive-refresh-settings' 'product fragment (the entry app is gone)'
 has "$d/product.mk" 'options.conf' 'product fragment'
+lacks "$module/overlay/product.mk" "\\\$(" 'product.mk (make variables are expanded, not escaped)'
 has "$d/adaptive-refresh.rc" 'service adaptive-refresh' 'service rc'
 has "$d/adaptive-refresh.rc" 'user shell' 'service rc'
 has "$d/adaptive-refresh.rc" 'on property:sys.boot_completed=1' 'service rc'
-# An escaped make variable reaches the copy list literally: the destination becomes
-# \system_ext and Soong refuses its variables file (ROM run 52054263069).
-lacks "$module/overlay/product.mk" "\\\$(" 'product.mk (make variables are expanded, not escaped)'
 lacks "$d/adaptive-refresh.rc" 'oneshot' 'service rc'
 has "$d/adaptive-refresh.sh" 'ADAPTIVE_CONF:-/system_ext/etc/adaptive-refresh/options.conf' 'service conf path'
 has "$d/adaptive-refresh.sh" 'dumpsys display' 'service runtime mode list'
 has "$d/adaptive-refresh.sh" 'supported modes' 'service runtime mode list'
 has "$d/adaptive-refresh.sh" 'Display.getSupportedModes equivalent' 'service runtime mode list comment'
-has "$d/entry/Android.bp" 'name: "adaptive-refresh-settings"' 'entry Android.bp'
-# aapt2 generates R in the manifest package: it must be the package of the sources
-# that name R unqualified (ROM run: "package R does not exist").
-package=$(sed -n 's/.*package="\([^"]*\)".*/\1/p' "$module/overlay/entry/AndroidManifest.xml")
-for source in "$module"/overlay/entry/src/org/lineageos/refresh/entry/*.java; do
-    grep -Fxq "package $package;" "$source" || die "entry: $source is not in the manifest package $package"
-done
-for want in 'certificate: "platform"' 'privileged: true' 'system_ext_specific: true' 'platform_apis: true'; do
-    has "$d/entry/Android.bp" "$want" 'entry Android.bp'
-done
-has "$d/entry/AndroidManifest.xml" 'com.android.settings.action.EXTRA_SETTINGS' 'entry manifest'
-has "$d/entry/AndroidManifest.xml" 'com.android.settings.category.ia.homepage' 'entry manifest'
-has "$d/entry/AndroidManifest.xml" 'android.permission.WRITE_SETTINGS' 'entry manifest'
-has "$d/entry/src/org/lineageos/refresh/entry/AdaptiveRefreshEntryActivity.java" 'getSupportedModes' 'the entry reads the runtime modes'
-has "$d/entry/src/org/lineageos/refresh/entry/AdaptiveRefreshEntryActivity.java" 'Display.getSupportedModes' 'the entry calls the named API'
 
-# --- the picker must clear the window bar and answer the system dark mode ----
-# (console 156ea02, ROM 2e88659: the stock action bar overlays the content and
-# hid the Automatic row, and the unthemed activity stayed light on a dark
-# system, night mode 2)
-has "$d/entry/AndroidManifest.xml" 'android:theme="@style/PickerTheme"' 'the picker theme'
-has "$d/entry/res/values/themes.xml" '<style name="PickerTheme" parent="@android:style/Theme.DeviceDefault.DayNight">' 'PickerTheme'
-has "$d/entry/res/values/themes.xml" '<item name="android:windowActionBar">false</item>' 'PickerTheme hides the overlay bar'
-has "$d/entry/res/values/themes.xml" '<item name="android:windowNoTitle">true</item>' 'PickerTheme hides the title'
-# The console reads fr-FR and read English rows: the module ships translations,
-# and every locale file covers exactly the default strings (no partial list).
-shopt -s nullglob
-locales=("$d"/entry/res/values-*/strings.xml)
-shopt -u nullglob
-[ "${#locales[@]}" -ge 1 ] || die "no locale strings: the picker stayed English on the fr-FR console"
-default_names=$(sed -n 's/<string name="\([^"]*\)".*/\1/p' "$d/entry/res/values/strings.xml" | sort)
-for file in "${locales[@]}"; do
-    [ "$(sed -n 's/<string name="\([^"]*\)".*/\1/p' "$file" | sort)" = "$default_names" ] \
-        || die "locale strings do not cover exactly the default set: $file"
-done
+# The entry app tree is gone with it. Its JVM harness files (tests/stubs,
+# tests/PolicyTest.java) stay pending the owner: deleting a test path was
+# refused by no_test_deletion.py (reported on the ticket).
+[ ! -e "$d/entry" ] || die 'the entry app tree was not removed'
+
+p=$module/patches/Settings/0001-smooth-display-single-choice-dialog.patch
+[ -f "$p" ] || die "the Settings patch is missing: $p"
+has "$p" 'ListPreference' 'the platform modal single-choice dialog'
+has "$p" 'settings:controller="com.android.settings.display.AdaptiveRefreshRatePreferenceController"' 'the dialog controller is wired in display_settings.xml'
+has "$p" 'adaptive_refresh_mode' 'the key the service honours'
+# The Settings catalyst screen binds its own switch to the same key: left in place
+# it casts the list to a switch and the Display page crashes when opened.
+has "$p" '-                    +PeakRefreshRateSwitchPreference()' 'the catalyst screen no longer binds the upstream switch'
+has "$p" 'getSupportedModes' 'the runtime rate list of the panel'
+has "$p" 'smooth_display_auto' 'the localized automatic label'
+has "$p" 'Automatique' 'the French automatic label'
+lacks "$p" 'LinearLayout' 'no hand-made layout'
+lacks "$p" 'RadioButton' 'the platform dialog draws the radio rows'
+# The options come from the display modes: no rate named in the added lines
+# (the service refuses a rate no panel lists, so the dialog must list none).
+if grep -qE '^\+.*(60Hz|120Hz|60 Hz|120 Hz|"60"|"120")' "$p"; then
+    die 'the dialog names a rate: the options must come from the display modes'
+fi
+# The artifact is English-only (the owner mandate): the French value rides as
+# ASCII words, and no upstream context line (accented) rides in the artifact.
+if python3 -c 'import sys; sys.exit(0 if all(b < 128 for line in open(sys.argv[1], "rb") for b in line) else 1)' "$p"; then :; else
+    die 'the Settings patch carries non-ASCII bytes'
+fi
+
+# The contract pins the Settings project the patch is written against.
+root=$(cd "$module/../.." && pwd)
+contract=$root/contract/interfaces.json
+pin=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sources"]["Settings"]["commit"])' "$contract") \
+    || die 'no Settings source pinned in the contract'
+has "$contract" 'android_packages_apps_Settings' 'the pinned Settings project'
+[ -f "$module/manifest.xml" ] || die 'the module local manifest is missing'
+has "$module/manifest.xml" 'android_packages_apps_Settings' 'the local manifest pins Settings'
+
+# With a synced tree on the host (LINUX_TREE=/path/to/tree), the patch applies
+# at the pinned commit, read from the contract.
+tree=${LINUX_TREE:-}
+set=$tree/packages/apps/Settings
+if [ -n "$tree" ] && [ -e "$set/.git" ]; then
+    head=$(git -C "$set" rev-parse HEAD)
+    [ "$head" = "$pin" ] || die "the synced Settings is not at its pin: $head"
+    if git -C "$set" apply --check "$p"; then :; else
+        die 'the Settings patch no longer applies to the synced tree at its pin'
+    fi
+fi
 
 echo "adaptive refresh tests passed"

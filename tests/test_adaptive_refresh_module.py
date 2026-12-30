@@ -62,7 +62,11 @@ class AdaptiveRefreshModule(unittest.TestCase):
         declared = modules.load(CONTRACT)
         self.assertIn(MODULE, declared)
         entry = declared[MODULE]
-        self.assertEqual(entry["sources"], [])
+        self.assertEqual(entry["sources"], ["Settings"])
+        self.assertTrue(
+            str(entry["patches"]).endswith("modules/adaptive-refresh/patches"),
+            "the patch directory is modules/adaptive-refresh/patches",
+        )
         self.assertEqual(
             entry["options"]["mode"]["default"],
             "auto",
@@ -86,85 +90,36 @@ class AdaptiveRefreshModule(unittest.TestCase):
         self.assertEqual((code, ""), (0, ""))
         self.assertIn(MODULE, out)
 
-    def test_apply_writes_the_tree_files_and_the_conf(self):
+    def test_apply_names_the_pinned_source_when_it_is_missing(self):
         declared = modules.load(CONTRACT)
-        files = declared[MODULE]
-        self.assertTrue(all(path.is_file() for path in files["files"]))
+        self.assertTrue(all(path.is_file() for path in declared[MODULE]["files"]))
         with tempfile.TemporaryDirectory() as name:
-            tmp = Path(name)
-            tree = fake_tree(tmp)
-            code, out, err = run_tool(
+            tree = fake_tree(Path(name))
+            code, _, err = run_tool(
                 integrate,
                 ["apply", str(tree), "--module", MODULE, "--contract", str(CONTRACT)],
             )
-            self.assertEqual((code, err), (0, ""), err)
-            self.assertIn("no source", out)
-            dest = tree / "vendor" / "extra" / MODULE
-            for relative in (
-                "Android.bp",
-                "product.mk",
-                "adaptive-refresh.sh",
-                "adaptive-refresh.rc",
-                "entry/Android.bp",
-                "entry/AndroidManifest.xml",
-                "entry/src/org/lineageos/refresh/entry/ModePolicy.java",
-                "entry/src/org/lineageos/refresh/entry/AdaptiveRefreshEntryActivity.java",
-                "entry/res/values/strings.xml",
-                "entry/res/values/themes.xml",
-                "entry/res/values-fr/strings.xml",
-            ):
-                self.assertEqual(
-                    (dest / relative).read_text(encoding="utf-8"),
-                    (ROOT / "modules" / MODULE / "overlay" / relative).read_text(
-                        encoding="utf-8"
-                    ),
-                    relative,
-                )
-            conf = (dest / "options.conf").read_text(encoding="utf-8")
-            self.assertIn("mode=auto", conf, "the declared default is rendered")
-            board = (tree / "vendor" / "extra" / "BoardConfigExtra.mk").read_text(
-                encoding="utf-8"
-            )
-            self.assertIn("# >>> adaptive-refresh", board)
-            inherit = (tree / "vendor" / "extra" / "product.mk").read_text(
-                encoding="utf-8"
-            )
-            self.assertIn("vendor/extra/adaptive-refresh/product.mk", inherit)
-            self.assertFalse((tree / ".repo" / "local_manifests").exists())
-            code, _, err = run_tool(
-                integrate,
-                ["verify", str(tree), "--module", MODULE, "--contract", str(CONTRACT)],
-            )
-            self.assertEqual((code, err), (0, ""), err)
+            self.assertNotEqual(code, 0)
+            self.assertIn("packages/apps/Settings", err)
+            self.assertIn("missing from the tree", err)
 
-    def test_the_caller_mode_option_is_rendered_and_survives_a_rerun(self):
+    def test_the_mode_option_is_rendered_and_survives_a_rerun(self):
+        declared = modules.load(CONTRACT)
+        module = declared[MODULE]
+        self.assertIn("mode=auto", integrate.options_text(module, {"mode": "auto"}))
         with tempfile.TemporaryDirectory() as name:
-            tmp = Path(name)
-            tree = fake_tree(tmp)
-            code, _, err = run_tool(
-                integrate,
-                [
-                    "apply",
-                    str(tree),
-                    "--module",
-                    MODULE,
-                    "--option",
-                    "mode=120",
-                    "--contract",
-                    str(CONTRACT),
-                ],
+            tree = Path(name)
+            conf = tree / integrate.EXTRA / MODULE / "options.conf"
+            conf.parent.mkdir(parents=True)
+            conf.write_text(
+                integrate.options_text(module, {"mode": "120"}), encoding="utf-8"
             )
-            self.assertEqual((code, err), (0, ""), err)
-            conf = tree / "vendor" / "extra" / MODULE / "options.conf"
-            self.assertIn("mode=120", conf.read_text(encoding="utf-8"))
-            code, _, err = run_tool(
-                integrate,
-                ["apply", str(tree), "--module", MODULE, "--contract", str(CONTRACT)],
-            )
-            self.assertEqual((code, err), (0, ""), err)
-            conf = tree / "vendor" / "extra" / MODULE / "options.conf"
-            self.assertIn(
-                "mode=120",
-                conf.read_text(encoding="utf-8"),
+            self.assertEqual(
+                integrate.options_values(tree, module, {}),
+                {"mode": "120"},
                 "a rerun without the option keeps the caller value",
+            )
+            self.assertEqual(
+                integrate.options_values(tree, module, {"mode": "auto"}),
+                {"mode": "auto"},
             )
