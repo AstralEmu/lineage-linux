@@ -21,7 +21,7 @@
 diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 --- a/private/pc_containerd.te
 +++ b/private/pc_containerd.te
-@@ -197,3 +197,135 @@
+@@ -197,3 +197,133 @@
  allow pc_containerd pc_wayland_data_file:fifo_file create;
  # { ioctl } (TCGETS probe of the shadow tools) on the domain's /proc files.
  allow pc_containerd self:file ioctl;
@@ -177,6 +177,7 @@ diff --git a/private/file_contexts b/private/file_contexts
  /dev/pvrsrvkm		u:object_r:gpu_device:s0
 +/dev/dri		u:object_r:gpu_device:s0
  /dev/kmsg		u:object_r:kmsg_device:s0
+ /dev/kmsg_debug	u:object_r:kmsg_debug_device:s0
 
 diff --git a/contexts/file_contexts_test_data b/contexts/file_contexts_test_data
 --- a/contexts/file_contexts_test_data
@@ -186,4 +187,6 @@ diff --git a/contexts/file_contexts_test_data b/contexts/file_contexts_test_data
  /dev/pvrsrvkm                                                     gpu_device
 +/dev/dri                                                          gpu_device
  /dev/kmsg                                                         kmsg_device
+ /dev/kmsg_debug                                                   kmsg_debug_device
+
 
