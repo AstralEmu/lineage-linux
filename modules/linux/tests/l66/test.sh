@@ -21,6 +21,13 @@
 # module's platform patches, as tests/l40 does, and the composed policy
 # still compiles with its neverallows on (tests/l18/build.sh). Nothing here
 # starts a container or a device.
+# ROM 1798644116 (console 156ea02, 2026-12-30 evening, Enforcing) adds the
+# denials this suite red-tests too: the sudo pty (its manager's TIOCGPTN and
+# the pty slave lock, S1 and S16), the apk symlink renames (S17), the
+# compositor's wayland socket (S18), the fontconfig caches (S19 and S20), the
+# 0x5413 ioctls the platform allowlist misses on the trees' files and the
+# daemon's own pipes (S21 to S23) and the device nodes a refused delete
+# leaves behind (S24, the pin test of PcTerminal patch 0021).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l66-test.XXXXXX")
@@ -62,8 +69,8 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         printf "FAIL D0 the platform policy lost the pc_containerd domain\n"
         failed=1
     fi
-    grep -Eq "^allowxperm pc_containerd devpts:chr_file ioctl { 0x40045431 0x80005441 };$" "$te" \
-        || { printf "FAIL S1 the pty master ioctls carry no value (TIOCSPTLCK, TIOCGPTPEER)\n"; failed=1; }
+    grep -Eq "^allowxperm pc_containerd devpts:chr_file ioctl { 0x40045431 0x80005441 0x80045430 0x540a };" "$te" \
+        || { printf "FAIL S1 the pty master ioctls carry no value (TIOCSPTLCK, TIOCGPTPEER, TIOCGPTN and TCXONC)\n"; failed=1; }
     grep -Eq "^allow pc_containerd self:capability sys_chroot;$" "$te" \
         || { printf "FAIL S2 the container start cannot chroot in its real namespaces\n"; failed=1; }
     grep -Eq "^allow pc_containerd self:cap_userns sys_chroot;$" "$te" \
@@ -88,12 +95,30 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         || { printf "FAIL S13 the files the Android apps left in the home carry categories the daemon cannot read\n"; failed=1; }
     grep -qxF "net_domain(pc_containerd)" "$te" \
         || { printf "FAIL S14 the containers have no network socket (apk cannot install anything)\n"; failed=1; }
+    grep -qxF "allow pc_containerd devpts:chr_file lock;" "$te" \
+        || { printf "FAIL S16 the pty manager cannot lock the pty slave (sudo: unable to allocate pty)\n"; failed=1; }
+    grep -qxF "allow pc_containerd pc_linux_data_file:lnk_file rename;" "$te" \
+        || { printf "FAIL S17 apk cannot rename its package symlinks\n"; failed=1; }
+    grep -qxF "allow pc_containerd system_app:unix_stream_socket connectto;" "$te" \
+        || { printf "FAIL S18 no graphical app can join the compositor's wayland socket\n"; failed=1; }
+    grep -qxF "allow pc_containerd media_rw_data_file:file link;" "$te" \
+        || { printf "FAIL S19 the fontconfig caches cannot be replaced atomically\n"; failed=1; }
+    grep -qxF "allowxperm pc_containerd media_rw_data_file:file ioctl 0x5413;" "$te" \
+        || { printf "FAIL S20 the fontconfig file probe carries TIOCGWINSZ (0x5413)\n"; failed=1; }
+    grep -qxF "allowxperm pc_containerd pc_linux_data_file:file ioctl 0x5413;" "$te" \
+        || { printf "FAIL S21 the files of the trees carry no 0x5413 probe (apk, treescan, addgroup, sudo)\n"; failed=1; }
+    grep -qxF "allow pc_containerd pc_containerd:fifo_file ioctl;" "$te" \
+        || { printf "FAIL S22 the daemon's own pipes carry no ioctl\n"; failed=1; }
+    grep -qxF "allowxperm pc_containerd pc_containerd:fifo_file ioctl 0x5413;" "$te" \
+        || { printf "FAIL S23 the daemon's own pipes carry TIOCGWINSZ (0x5413)\n"; failed=1; }
+    grep -qxF "allow pc_containerd pc_linux_data_file:chr_file unlink;" "$te" \
+        || { printf "FAIL S24 the device nodes a failed delete left behind cannot be removed\n"; failed=1; }
     if grep -Eq "^permissive pc_containerd;$" "$te"; then
         printf "FAIL S7 the daemon stayed permissive (no permissive statement)\n"
         failed=1
     fi
     [ "$failed" = 0 ] || return 1
-    printf "%s\n" "ok S1 the pty master carries TIOCSPTLCK and TIOCGPTPEER (allowxperm)"
+    printf "%s\n" "ok S1 the pty master carries TIOCSPTLCK, TIOCGPTPEER, TIOCGPTN and TCXONC (allowxperm)"
     printf "%s\n" "ok S2 the container start chroots in its real namespaces"
     printf "%s\n" "ok S3 the open shell chroots inside the user namespace"
     printf "%s\n" "ok S4 the own home is made on the person's storage"
@@ -107,12 +132,21 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
     printf "%s\n" "ok S12 allow pc_containerd media_rw_data_file:file { create_file_perms map }"
     printf "%s\n" "ok S13 typeattribute pc_containerd mlstrustedsubject"
     printf "%s\n" "ok S14 net_domain(pc_containerd)"
-    printf "%s\n" "14 checks, 0 failed"
+    printf "%s\n" "ok S16 allow pc_containerd devpts:chr_file lock"
+    printf "%s\n" "ok S17 allow pc_containerd pc_linux_data_file:lnk_file rename"
+    printf "%s\n" "ok S18 allow pc_containerd system_app:unix_stream_socket connectto"
+    printf "%s\n" "ok S19 allow pc_containerd media_rw_data_file:file link"
+    printf "%s\n" "ok S20 allowxperm pc_containerd media_rw_data_file:file ioctl 0x5413"
+    printf "%s\n" "ok S21 allowxperm pc_containerd pc_linux_data_file:file ioctl 0x5413"
+    printf "%s\n" "ok S22 allow pc_containerd pc_containerd:fifo_file ioctl"
+    printf "%s\n" "ok S23 allowxperm pc_containerd pc_containerd:fifo_file ioctl 0x5413"
+    printf "%s\n" "ok S24 allow pc_containerd pc_linux_data_file:chr_file unlink"
+    printf "%s\n" "23 checks, 0 failed"
 }
 
 prepare_platform "$work/platform"
 out=$(checks "$work/platform") || { printf "%s\n" "$out" >&2; die "a check fails on the patched platform policy"; }
-grep -Eq "^14 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
+grep -Eq "^23 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
 printf "%s\n" "$out"
 
 # The composed policy still compiles, neverallows on: build.sh of tests/l18
@@ -140,7 +174,7 @@ red() { # <label> <expected id> <sed expression>
         || die "$label: more than one check went red"
     printf "red %s: %s\n" "$label" "$want"
 }
-red no-allowxperm S1 "/^allowxperm pc_containerd devpts:chr_file ioctl { 0x40045431 0x80005441 };$/d"
+red no-allowxperm S1 "/^allowxperm pc_containerd devpts:chr_file ioctl { 0x40045431 0x80005441 0x80045430 0x540a };$/d"
 red no-real-chroot S2 "/^allow pc_containerd self:capability sys_chroot;$/d"
 red no-userns-chroot S3 "/^allow pc_containerd self:cap_userns sys_chroot;$/d"
 red no-own-home S4 "/^allow pc_containerd media_rw_data_file:dir { write add_name create setattr };$/d"
@@ -152,6 +186,15 @@ red no-tree-pipes S10 "/^allow pc_containerd pc_linux_data_file:{ sock_file fifo
 red no-home-dirs S11 "/^allow pc_containerd media_rw_data_file:dir create_dir_perms;$/d"
 red no-home-files S12 "/^allow pc_containerd media_rw_data_file:file { create_file_perms map };$/d"
 red no-home-categories S13 "/^typeattribute pc_containerd mlstrustedsubject;$/d"
+red no-pts-lock S16 "/^allow pc_containerd devpts:chr_file lock;$/d"
+red no-lnk-rename S17 "/^allow pc_containerd pc_linux_data_file:lnk_file rename;$/d"
+red no-wayland-connect S18 "/^allow pc_containerd system_app:unix_stream_socket connectto;$/d"
+red no-fc-link S19 "/^allow pc_containerd media_rw_data_file:file link;$/d"
+red no-fc-ioctl S20 "/^allowxperm pc_containerd media_rw_data_file:file ioctl 0x5413;$/d"
+red no-file-ioctl S21 "/^allowxperm pc_containerd pc_linux_data_file:file ioctl 0x5413;$/d"
+red no-pipe-ioctl S22 "/^allow pc_containerd pc_containerd:fifo_file ioctl;$/d"
+red no-pipe-xperm S23 "/^allowxperm pc_containerd pc_containerd:fifo_file ioctl 0x5413;$/d"
+red no-chr-unlink S24 "/^allow pc_containerd pc_linux_data_file:chr_file unlink;$/d"
 red no-network S14 "/^net_domain(pc_containerd)$/d"
 red permissive-back S7 '$ a\permissive pc_containerd;'
 
