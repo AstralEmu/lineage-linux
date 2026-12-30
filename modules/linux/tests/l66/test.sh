@@ -33,6 +33,16 @@
 # JIT memfd execmod stays ungranted), the /dev/dri walk (S26), the compositor's
 # keymap memfd (S27), the core_pattern read of the Qt crash handler (S28) and the own
 # labelled proc files of the user-namespace defaults bwrap reads (S29 to S32).
+# The console pass of ROM 1798667605 (2026-12-30 23:55, Enforcing, build E of
+# 196895e) red-tests the map of the keymap memfd and the getattr of
+# core_pattern (S27 and S28 extended), the setpcap of the user-namespace
+# root bwrap becomes (S33), the own gpu_device label of the /dev/dri folder
+# and its file-contexts test-data line (S34 and S35) and the storage of
+# rootless podman on the id-mapped home: the mounton of the home folder, the
+# whiteout char nodes of the overlaid trees, the reparent of move_mount and
+# the proc_stat read (S36 to S39). The selinuxfs write and the nsfs getattr
+# of the same pass have no type named in their record and stay ungranted;
+# bwrap's umount old-root and loopback failures log no avc (not policy).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l66-test.XXXXXX")
@@ -96,6 +106,20 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         || { printf "FAIL S31 the overflowuid proc file carries no own label\n"; failed=1; }
     grep -qxF "genfscon proc /sys/kernel/overflowgid u:object_r:proc_kernel_overflow:s0" "$1/private/genfs_contexts" \
         || { printf "FAIL S32 the overflowgid proc file carries no own label\n"; failed=1; }
+    grep -qxF "allow pc_containerd self:cap_userns setpcap;" "$te" \
+        || { printf "FAIL S33 bwrap cannot adjust the capabilities of its user-namespace root\n"; failed=1; }
+    grep -Eq "^/dev/dri[[:space:]]+u:object_r:gpu_device:s0$" "$1/private/file_contexts" \
+        || { printf "FAIL S34 the /dev/dri folder answers the generic device label (no own gpu_device label)\n"; failed=1; }
+    grep -Eq "^/dev/dri[[:space:]]+gpu_device$" "$1/contexts/file_contexts_test_data" \
+        || { printf "FAIL S35 the gpu_device label of /dev/dri has no file-contexts test data\n"; failed=1; }
+    grep -qxF "allow pc_containerd proc_stat:file { open read };" "$te" \
+        || { printf "FAIL S36 podman cannot read /proc/stat\n"; failed=1; }
+    grep -qxF "allow pc_containerd media_rw_data_file:dir mounton;" "$te" \
+        || { printf "FAIL S37 the podman storage cannot mount over the id-mapped home\n"; failed=1; }
+    grep -qxF "allow pc_containerd { media_rw_data_file pc_linux_data_file }:chr_file create;" "$te" \
+        || { printf "FAIL S38 the overlay whiteouts (0:0 char nodes) cannot be created\n"; failed=1; }
+    grep -qxF "allow pc_containerd pc_linux_data_file:dir reparent;" "$te" \
+        || { printf "FAIL S39 the tree mounts cannot be reparented (move_mount)\n"; failed=1; }
     grep -qxF "allow pc_containerd media_rw_data_file:dir create_dir_perms;" "$te" \
         || { printf "FAIL S11 the folders of the home cannot be removed or renamed\n"; failed=1; }
     grep -qxF "allow pc_containerd media_rw_data_file:file { create_file_perms map };" "$te" \
@@ -130,10 +154,10 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
     fi
     grep -qxF "allow pc_containerd gpu_device:dir { getattr open read };" "$te" \
         || { printf "FAIL S26 the render node walk cannot list /dev/dri\n"; failed=1; }
-    grep -qxF "allow pc_containerd appdomain_tmpfs:file { read write };" "$te" \
-        || { printf "FAIL S27 the compositor's keymap memfd cannot be read or written\n"; failed=1; }
-    grep -qxF "allow pc_containerd usermodehelper:file { open read };" "$te" \
-        || { printf "FAIL S28 Qt cannot read core_pattern for its crash handler\n"; failed=1; }
+    grep -qxF "allow pc_containerd appdomain_tmpfs:file { read write map };" "$te" \
+        || { printf "FAIL S27 the compositor's keymap memfd cannot be read, written or mapped\n"; failed=1; }
+    grep -qxF "allow pc_containerd usermodehelper:file { open read getattr };" "$te" \
+        || { printf "FAIL S28 Qt cannot read or stat core_pattern for its crash handler\n"; failed=1; }
     grep -qxF "type proc_kernel_overflow, fs_type, proc_type;" "$te" \
         || { printf "FAIL S29 the overflowuid and overflowgid files carry no type of their own\n"; failed=1; }
     grep -qxF "allow pc_containerd proc_kernel_overflow:file { open read };" "$te" \
@@ -168,18 +192,25 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
     printf "%s\n" "ok S24 allow pc_containerd pc_linux_data_file:chr_file unlink"
     printf "%s\n" "ok S25 allow pc_containerd self:process execmem, no file-class execmod grant"
     printf "%s\n" "ok S26 allow pc_containerd gpu_device:dir { getattr open read }"
-    printf "%s\n" "ok S27 allow pc_containerd appdomain_tmpfs:file { read write }"
-    printf "%s\n" "ok S28 allow pc_containerd usermodehelper:file { open read }"
+    printf "%s\n" "ok S27 allow pc_containerd appdomain_tmpfs:file { read write map }"
+    printf "%s\n" "ok S28 allow pc_containerd usermodehelper:file { open read getattr }"
     printf "%s\n" "ok S29 type proc_kernel_overflow, fs_type, proc_type"
     printf "%s\n" "ok S30 allow pc_containerd proc_kernel_overflow:file { open read }"
     printf "%s\n" "ok S31 genfscon proc /sys/kernel/overflowuid -> proc_kernel_overflow"
     printf "%s\n" "ok S32 genfscon proc /sys/kernel/overflowgid -> proc_kernel_overflow"
-    printf "%s\n" "31 checks, 0 failed"
+    printf "%s\n" "ok S33 allow pc_containerd self:cap_userns setpcap"
+    printf "%s\n" "ok S34 genfsline /dev/dri -> gpu_device (private file_contexts)"
+    printf "%s\n" "ok S35 the gpu_device label of /dev/dri sits in the file-contexts test data"
+    printf "%s\n" "ok S36 allow pc_containerd proc_stat:file { open read }"
+    printf "%s\n" "ok S37 allow pc_containerd media_rw_data_file:dir mounton"
+    printf "%s\n" "ok S38 allow pc_containerd { media_rw_data_file pc_linux_data_file }:chr_file create"
+    printf "%s\n" "ok S39 allow pc_containerd pc_linux_data_file:dir reparent"
+    printf "%s\n" "38 checks, 0 failed"
 }
 
 prepare_platform "$work/platform"
 out=$(checks "$work/platform") || { printf "%s\n" "$out" >&2; die "a check fails on the patched platform policy"; }
-grep -Eq "^31 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
+grep -Eq "^38 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
 printf "%s\n" "$out"
 
 # The composed policy still compiles, neverallows on: build.sh of tests/l18
@@ -248,6 +279,13 @@ red no-overflow-type S29 "/^type proc_kernel_overflow, fs_type, proc_type;$/d"
 red no-overflow-read S30 "/^allow pc_containerd proc_kernel_overflow:file { open read };$/d"
 redf no-overflowuid-label S31 private/genfs_contexts "/^genfscon proc \/sys\/kernel\/overflowuid u:object_r:proc_kernel_overflow:s0$/d"
 redf no-overflowgid-label S32 private/genfs_contexts "/^genfscon proc \/sys\/kernel\/overflowgid u:object_r:proc_kernel_overflow:s0$/d"
+red no-setpcap S33 "/^allow pc_containerd self:cap_userns setpcap;$/d"
+redf no-dri-label S34 private/file_contexts "/^\/dev\/dri[[:space:]]+u:object_r:gpu_device:s0$/d"
+redf no-dri-testdata S35 contexts/file_contexts_test_data "/^\/dev\/dri[[:space:]]+gpu_device$/d"
+red no-proc-stat S36 "/^allow pc_containerd proc_stat:file { open read };$/d"
+red no-mounton S37 "/^allow pc_containerd media_rw_data_file:dir mounton;$/d"
+red no-whiteout S38 "/^allow pc_containerd { media_rw_data_file pc_linux_data_file }:chr_file create;$/d"
+red no-reparent S39 "/^allow pc_containerd pc_linux_data_file:dir reparent;$/d"
 red no-chr-unlink S24 "/^allow pc_containerd pc_linux_data_file:chr_file unlink;$/d"
 red no-network S14 "/^net_domain(pc_containerd)$/d"
 red permissive-back S7 '$ a\permissive pc_containerd;'
