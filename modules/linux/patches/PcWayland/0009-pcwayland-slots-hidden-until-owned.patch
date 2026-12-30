@@ -60,7 +60,7 @@ index 619e6e6..6423dd5 100644
 +                .onFailure { Log.w(TAG, "host $host: ${it.message}") }
 +        }
 +    }
-+    }
++
      /**
       * The launcher activities that hold the shortcuts: AppsActivity and every LinuxApps<n> alias the manifest
       * declares, in order. ShortcutManager takes a limited number per activity; adding aliases to the manifest
