@@ -21,7 +21,7 @@
 diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 --- a/private/pc_containerd.te
 +++ b/private/pc_containerd.te
-@@ -197,3 +197,91 @@
+@@ -197,3 +197,115 @@
  allow pc_containerd pc_wayland_data_file:fifo_file create;
  # { ioctl } (TCGETS probe of the shadow tools) on the domain's /proc files.
  allow pc_containerd self:file ioctl;
@@ -113,3 +113,41 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 +# "delete alpine" answer "io" for ever); the tree walk of util.c needs the
 +# unlink beyond the sets above.
 +allow pc_containerd pc_linux_data_file:chr_file unlink;
++# The nested containers and the graphical apps of the ROM 1798660868 console
++# pass (installed with the Updater by the main session), every rule quoting
++# the denial it answers.
++# QML JIT: the engines of the graphical apps map their JIT code and run it:
++# { execmem } on the process (the anonymous mapping) and { execmod } on the
++# memfd file itself (memfd:JITCode, the anon inode of the domain): without
++# them Discover starts and exits. execmod is a file permission; execmod and
++# execmem on the process class do not exist in this policy's class set.
++allow pc_containerd self:process execmem;
++allow pc_containerd pc_containerd:file execmod;
++# The render node walk: the listing of /dev/dri ({ read } on the folder).
++allow pc_containerd gpu_device:dir { getattr open read };
++# The compositor's keymap memfd (memfd:pc-wayland-keymap, appdomain_tmpfs):
++# read and write on the fd the compositor hands over (0002).
++allow pc_containerd appdomain_tmpfs:file { read write };
++# Qt reads /proc/sys/kernel/core_pattern for its crash handler ({ read } on
++# the usermodehelper type of that file).
++allow pc_containerd usermodehelper:file { open read };
++# The user-namespace defaults bwrap reads before unsharing:
++# /proc/sys/kernel/overflowuid ({ read } on the generic proc type - reading
++# that type would open every proc file, so the two files carry their own
++# type now, genfs-con of the section below).
++type proc_kernel_overflow, fs_type, proc_type;
++allow pc_containerd proc_kernel_overflow:file { open read };
+
+diff --git a/private/genfs_contexts b/private/genfs_contexts
+--- a/private/genfs_contexts
++++ b/private/genfs_contexts
+@@ -58,7 +58,9 @@
+ genfscon proc /sys/kernel/hung_task_ u:object_r:proc_hung_task:s0
+ genfscon proc /sys/kernel/kptr_restrict u:object_r:proc_security:s0
+ genfscon proc /sys/kernel/modprobe u:object_r:usermodehelper:s0
++genfscon proc /sys/kernel/overflowgid u:object_r:proc_kernel_overflow:s0
++genfscon proc /sys/kernel/overflowuid u:object_r:proc_kernel_overflow:s0
+ genfscon proc /sys/kernel/modules_disabled u:object_r:proc_security:s0
+ genfscon proc /sys/kernel/panic_on_oops u:object_r:proc_panic:s0
+ genfscon proc /sys/kernel/perf_event_max_sample_rate u:object_r:proc_perf:s0
+ genfscon proc /sys/kernel/perf_event_paranoid u:object_r:proc_perf:s0

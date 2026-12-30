@@ -67,7 +67,11 @@ unchanged.
   same allowxperm line, TIOCGPTN and TCXONC), the rename of the trees' symlinks (apk), the join of the
   compositor's socket (connectto system_app), the fontconfig caches of the home (the atomic link and
   the 0x5413 probe), the 0x5413 ioctls of the trees' files and of the daemon's own pipes, and the
-  unlink of the device nodes an interrupted delete left behind.
+  unlink of the device nodes an interrupted delete left behind. ROM build 1798660868 (the
+  console pass) adds the QML JIT of the graphical apps (the process execmem and the own
+  memfd's execmod), the walk of /dev/dri, the compositor's keymap memfd, the core_pattern
+  read of the Qt crash handler, and the own labelled overflowuid and overflowgid proc files
+  (genfs_contexts of the same patch) bwrap reads before unsharing.
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).
