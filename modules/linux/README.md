@@ -29,7 +29,17 @@ unchanged.
   (any launcher, no `LauncherApps` call) over at the activity start service and
   launches the same publisher shortcut, the launcher staying the caller the
   shortcut service judges the access with. No launcher fork and no per-launcher
-  code. `frameworks` sits at the lineage-24.0 commit the patch was written
+  code. `0003-pcwayland-self-decorated-windows.patch` honours the self-decorated
+  Linux windows (L25): `DesktopModeCompatPolicy` reads the app property
+  `org.lineageos.desktop.PROPERTY_SELF_DECORATED` (the root activity's manifest
+  property, through `PackageManager.getProperty`, cached per component),
+  `DefaultWindowDecoration` gives freeform self-decorated tasks
+  `CaptionType.NO_CAPTION` with their resize edges kept (the client's title bar
+  drives move, resize, maximize and minimize), and the legacy decor path
+  (`DesktopModeWindowDecorViewModel.shouldCreateWindowDecor`, the branch the
+  window-decoration-refactor flag is off on) gives such tasks no decoration at
+  all. Tests: `tests/test_l25_self_decorated.py` (unit, no network) and
+  `modules/linux/tests/l25/test.sh` (live pins). `frameworks` sits at the lineage-24.0 commit the patch was written
   against; before the first publication the manifest entries stand, and the
   source has `product_modules: false` in the contract: its Soong modules are
   never read and the product fragment installs nothing from it.
