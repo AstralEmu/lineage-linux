@@ -19,7 +19,7 @@ diff --git a/core/java/com/android/internal/policy/DesktopModeCompatPolicy.java 
      public DesktopModeCompatPolicy(@NonNull Context context) {
          mContext = context;
          mSystemUiPackage = context.getResources().getString(R.string.config_systemUi);
-@@ -83,6 +94,32 @@
+@@ -83,6 +94,39 @@
      public void setDefaultHomePackageSupplier(
              @NonNull Supplier<String> defaultHomePackageSupplier) {
          mDefaultHomePackageSupplier = defaultHomePackageSupplier;
@@ -44,8 +44,15 @@ diff --git a/core/java/com/android/internal/policy/DesktopModeCompatPolicy.java 
 +        if (cached != null) {
 +            return cached;
 +        }
-+        final PackageManager.Property property = getPackageManager().getProperty(
-+                PROPERTY_SELF_DECORATED, component);
++        final PackageManager.Property property;
++        try {
++            property = getPackageManager().getProperty(PROPERTY_SELF_DECORATED, component);
++        } catch (PackageManager.NameNotFoundException e) {
++            // The javadoc contract: an unreadable property reads as not self-decorated,
++            // so the default keeps the system caption.
++            mSelfDecoratedCache.put(key, false);
++            return false;
++        }
 +        final boolean selfDecorated = property != null && property.getBoolean();
 +        mSelfDecoratedCache.put(key, selfDecorated);
 +        return selfDecorated;

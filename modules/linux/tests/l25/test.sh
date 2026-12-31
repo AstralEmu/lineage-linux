@@ -58,6 +58,45 @@ patch=$(ls "$root"/modules/linux/patches/frameworks/0003-*.patch)
 git -C "$repo" apply --check "$patch" || die "the patch does not apply to the pin fixtures"
 git -C "$repo" apply "$patch"
 
+# ---- the compile the ROM does: tree javac of the patched policy ---------------------
+# The laptop ROM build failed only where a fixture check cannot reach: javac catches
+# what grep cannot, here getPackageManager().getProperty declaring a checked
+# NameNotFoundException the patch ignored (laptop-build/build-flow-1231c.log:4604, the
+# framework-minus-apex javac26 shard). This replays that compile on the patched policy
+# with the javac the synced tree carries. The three values are host artifacts: a sourced
+# FRAMEWORK_JAVAC_ENV file (${L25_JAVAC_ENV:...} default in ${XDG_CACHE_HOME}/l25-java)
+# with FRAMEWORK_JAVAC_TREE (the tree holding prebuilts/), FRAMEWORK_JAVAC_SYSTEM (its
+# --system module path) and FRAMEWORK_JAVAC_CLASSPATH (the -classpath of a framework
+# javac command, tree-root-relative). Without the file the block is skipped and the
+# rest runs.
+javac_env=${L25_JAVAC_ENV:-${XDG_CACHE_HOME:-$HOME/.cache}/l25-java/framework-javac.env}
+if [ -e "$javac_env" ]; then
+    # shellcheck source=/dev/null
+    . "$javac_env"
+    : "${FRAMEWORK_JAVAC_TREE:?FRAMEWORK_JAVAC_ENV must set FRAMEWORK_JAVAC_TREE}"
+    treeroot=$FRAMEWORK_JAVAC_TREE
+    jdk=$treeroot/prebuilts/jdk/jdk21/linux-x86/bin/javac
+    [ -x "$jdk" ] || die "the tree has no JDK 21 javac at $jdk"
+    : "${FRAMEWORK_JAVAC_CLASSPATH:?FRAMEWORK_JAVAC_ENV must set FRAMEWORK_JAVAC_CLASSPATH}"
+    : "${FRAMEWORK_JAVAC_SYSTEM:?FRAMEWORK_JAVAC_ENV must set FRAMEWORK_JAVAC_SYSTEM}"
+    compile() { # <policy.java> <errfile> <classes-dir>
+        (cd "$treeroot" && "$jdk" -J-Xmx3g -encoding UTF-8 -nowarn -proc:none -source 21 \
+            -target 21 -sourcepath "" -classpath "$FRAMEWORK_JAVAC_CLASSPATH" \
+            --system="$FRAMEWORK_JAVAC_SYSTEM" -d "$3" "$1") 2>"$2"
+    }
+    compile "$repo/$manuscript" "$work/javac-green.err" "$work/green" \
+        || die "the patched policy does not compile: $(tail -4 "$work/javac-green.err" | tr '\n' ' ')"
+    mkdir -p "$work/bite/$(dirname "$manuscript")"
+    sed 's|catch (PackageManager.NameNotFoundException e)|catch (RuntimeException e)|' \
+        "$repo/$manuscript" > "$work/bite/$manuscript"
+    if compile "$work/bite/$manuscript" "$work/javac-bite.err" "$work/bite-cls"; then
+        die "the compile check does not bite: an unchecked catch was accepted"
+    fi
+    grep -q NameNotFoundException "$work/javac-bite.err" \
+        || die "the compile failure is not the unreported exception: $(tail -2 "$work/javac-bite.err" | tr '\n' ' ')"
+fi
+
+
 # ---- the checks, then proof that they bite -------------------------------------------------
 python3 -I "$root/modules/linux/tests/l25/check_l25.py" "$repo" \
     "$root/modules/linux/tests/l25/fixtures/pcwayland"
@@ -80,5 +119,6 @@ if [ -e "$tree/.git" ]; then
     git -C "$tree" apply --check "$patch" \
         || die "the patch does not apply to the synced frameworks/base"
 fi
+
 
 printf 'l25 tests passed\n'
