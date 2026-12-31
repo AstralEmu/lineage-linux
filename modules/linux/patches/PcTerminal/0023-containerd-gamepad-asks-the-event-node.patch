@@ -163,4 +163,3 @@ diff --git a/containerd/src/util.h b/containerd/src/util.h
  int remove_tree_at(int dirfd, const char *name);
 +/* The key bitmap of a host event node, asked with EVIOCGBIT(EV_KEY, cap): the byte count, or -1. */
 +int probe_event_key_bits(const char *source, unsigned char *bits, size_t cap);
-\n
