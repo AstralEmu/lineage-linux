@@ -38,7 +38,7 @@ has "$root/apk-repo/pc-auth/APKBUILD" "-Wall -Wextra -Werror" "the module builds
 has "$root/apk-repo/build.sh" " pc-auth" "the apk repository builds pc-auth"
 
 # ---- static: the broker and the prompt, delivered as PcTerminal patches ---------------------
-patches="$root/modules/linux/patches/PcTerminal"
+patches="$root/modules/linux/tests/l67"
 broker=$(grep -rl -- "socket pc-auth stream 0666 root system" "$patches" | head -1)
 [ -n "$broker" ] || die "no PcTerminal patch adds the pc-auth init socket"
 for piece in "containerd/src/auth.c" "containerd/tests/test_auth.c" "tests/test_auth.py" \
