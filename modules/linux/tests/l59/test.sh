@@ -93,6 +93,23 @@ sys.exit(1)
 PY
 printf 'pins: PcWayland %s\n' "${pc_pin}"
 
+# The SVG icons: the same rule and the same brace discipline on the geometry file.
+python3 -I - "${patched}/core/src/org/lineageos/pcwayland/core/SvgGeometry.kt" <<'PY' || die "SvgGeometry.kt: the class is closed early or left open"
+import re, sys
+code = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"', '', open(sys.argv[1], encoding="utf-8").read(), flags=re.S)
+depth = 0
+for token in re.findall(r"[{}]|\bcompanion object\b", code):
+    if token == "companion object":
+        sys.exit(0 if depth == 1 and code.count("{") == code.count("}") else 1)
+    depth += 1 if token == "{" else -1
+sys.exit(1)
+PY
+
+# The SVG number grammar on the shipped strings (the console report of Discover).
+out=$(python3 -I "${here}/svg_numbers.py" "${patched}") \
+    || { printf '%s\n' "${out}" >&2; die "the SVG number grammar fails on the patched pin"; }
+printf '%s\n' "${out}" | sed -n 's/^ok /  /p'
+
 # ---- the red runs --------------------------------------------------------------------------
 # One anchor per check: the copy is mutated, and the check that guards it must
 # go red, alone.
@@ -130,5 +147,12 @@ red flatpak-folded flatpak 's/partition { it.app.isFlatpak }/partition { it.app.
 red appcatalog-stale appcatalog 's/ShortcutPlan.launcherEntries(entries())/entries().filter { !it.app.isHidden }/' \
     src/org/lineageos/pcwayland/AppCatalog.kt
 red readme-stale readme '/real desktop applications/d' README.md
+
+geo=core/src/org/lineageos/pcwayland/core/SvgGeometry.kt
+red svg-numbers-gone svg-numbers 's/private fun numbersOf(text: String): List<Double>/private fun numbersOfGone(text: String): List<Double>/' "${geo}"
+red svg-parse-old svg-parse 's/numbersOf(match.groupValues/numbersOfStale(match.groupValues/' "${geo}"
+red svg-split-back svg-split-gone 's/^object SvgTransform {/object SvgTransform {\n    val STALE = "split(SEPARATOR).mapNotNull { it.toDoubleOrNull() }"/' "${geo}"
+
+red svg-readme-gone svg-readme '/a sign starts the next number/d' README.md
 
 echo 'l59 tests passed'

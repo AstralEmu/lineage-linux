@@ -70,6 +70,12 @@ CHECKS = (
         "README.md",
         "real desktop applications",
     ),
+    (
+        "svg-readme",
+        "the pin README states the SVG transform rule",
+        "README.md",
+        "a sign starts the next number",
+    ),
 )
 
 
@@ -88,7 +94,42 @@ def main():
             failed += 1
             continue
         print(f"ok {ident}: {label}")
-    print(f"{len(CHECKS)} checks, {failed} failed")
+
+    # The icons: an SVG icon the launcher can show needs the number grammar in
+    # the transforms (the console report of Discover, L59). Checks 1-2 must sit
+    # in the file, the third must have left it.
+    svg_checks = (
+        (
+            "svg-numbers",
+            "the rule the SVG icons render by: a sign starts the next number",
+            "core/src/org/lineageos/pcwayland/core/SvgGeometry.kt",
+            "private fun numbersOf(text: String): List<Double>",
+        ),
+        (
+            "svg-parse",
+            "the transform builder receives the grammar's numbers",
+            "core/src/org/lineageos/pcwayland/core/SvgGeometry.kt",
+            "numbersOf(match.groupValues[2])",
+        ),
+        (
+            "svg-split-gone",
+            "the old separator split that lost the signed pairs is gone",
+            "core/src/org/lineageos/pcwayland/core/SvgGeometry.kt",
+            "split(SEPARATOR).mapNotNull { it.toDoubleOrNull() }",
+        ),
+    )
+    for index, (ident, label, relative, mark) in enumerate(svg_checks):
+        present = mark in (root / relative).read_text(encoding="utf-8")
+        wanted = index < 2
+        good = present == wanted
+        if not good:
+            state = "missing from" if wanted else "still in"
+            print(f"FAIL {ident}: {label}: {mark!r} {state} {relative}")
+            failed += 1
+            continue
+        print(f"ok {ident}: {label}")
+
+    print(f"{len(CHECKS) + len(svg_checks)} checks, {failed} failed")
     return 1 if failed else 0
 
 
