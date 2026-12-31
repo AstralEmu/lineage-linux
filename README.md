@@ -335,7 +335,7 @@ ticket (L39).
   workflow.
 - `.github/workflows/integrate.yml`: the reusable workflow; `build.yml` builds
   the ROM of this repository on a one-shot dispatch.
-- `tests/`: offline unit tests run by `python3 -m unittest discover -s tests -p 'test_*.py'`.
+- `tests/`: offline unit tests run by `python3 -m unittest discover -s tests -p 'test_*.py'`, plus the device acceptance scripts `tests/<ticket>/test.sh` (run against the console: `tests/l43/test.sh` checks Widevine L3 and SELinux Enforcing).
 
 ## License
 
