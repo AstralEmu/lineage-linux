@@ -144,6 +144,10 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         || { printf "FAIL S47 the namespace files cannot be probed\n"; failed=1; }
     grep -qxF "genfscon nsfs / u:object_r:nsfs:s0" "$1/private/genfs_contexts" \
         || { printf "FAIL S48 nsfs carries no genfs label\n"; failed=1; }
+    grep -qxF "neverallow { domain -dexopt_chroot_setup -init -pc_containerd } proc:{ file dir } mounton;" "$1/private/domain.te" \
+        || { printf "FAIL S49 the proc mounton neverallow keeps no pc_containerd carveout\n"; failed=1; }
+    grep -qxF "neverallow { domain -dexopt_chroot_setup -init -zygote -pc_containerd } proc_type:{ file dir } mounton;" "$1/private/domain.te" \
+        || { printf "FAIL S50 the proc_type mounton neverallow keeps no pc_containerd carveout\n"; failed=1; }
     grep -qxF "allow pc_containerd media_rw_data_file:dir create_dir_perms;" "$te" \
         || { printf "FAIL S11 the folders of the home cannot be removed or renamed\n"; failed=1; }
     grep -qxF "allow pc_containerd media_rw_data_file:file { create_file_perms map };" "$te" \
@@ -238,12 +242,14 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
     printf "%s\n" "ok S46 type nsfs, fs_type"
     printf "%s\n" "ok S47 allow pc_containerd nsfs:file getattr"
     printf "%s\n" "ok S48 genfscon nsfs / -> nsfs"
-    printf "%s\n" "47 checks, 0 failed"
+    printf "%s\n" "ok S49 neverallow proc:{ file dir } mounton keeps its pc_containerd carveout"
+    printf "%s\n" "ok S50 neverallow proc_type:{ file dir } mounton keeps its pc_containerd carveout"
+    printf "%s\n" "49 checks, 0 failed"
 }
 
 prepare_platform "$work/platform"
 out=$(checks "$work/platform") || { printf "%s\n" "$out" >&2; die "a check fails on the patched platform policy"; }
-grep -Eq "^47 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
+grep -Eq "^49 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
 printf "%s\n" "$out"
 
 # The composed policy still compiles, neverallows on: build.sh of tests/l18
@@ -328,6 +334,8 @@ red no-tmpfs-winsz S45 "/^allowxperm pc_containerd tmpfs:file ioctl 0x5413;$/d"
 red no-nsfs-type S46 "/^type nsfs, fs_type;$/d"
 red no-nsfs-getattr S47 "/^allow pc_containerd nsfs:file getattr;$/d"
 redf no-nsfs-label S48 private/genfs_contexts "/^genfscon nsfs \/ u:object_r:nsfs:s0$/d"
+redf no-mounton-carveout S49 private/domain.te "/^neverallow { domain -dexopt_chroot_setup -init -pc_containerd } proc:{ file dir } mounton;$/s/ -pc_containerd//"
+redf no-zygote-carveout S50 private/domain.te "/^neverallow { domain -dexopt_chroot_setup -init -zygote -pc_containerd } proc_type:{ file dir } mounton;$/s/ -pc_containerd//"
 red no-chr-unlink S24 "/^allow pc_containerd pc_linux_data_file:chr_file unlink;$/d"
 red no-network S14 "/^net_domain(pc_containerd)$/d"
 red permissive-back S7 '$ a\permissive pc_containerd;'
