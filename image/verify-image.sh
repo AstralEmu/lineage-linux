@@ -64,6 +64,8 @@ grep -Fq '%sudo ALL=(ALL) ALL' "$sudoers" \
 	|| die "the group rule of sudoers is not the authenticated one (L67)"
 grep -Fq "Defaults timestamp_timeout=0" "$sudoers" \
 	|| die "sudo caches the authorisation: one approval must stand for one command (timestamp_timeout=0)"
+grep -Fq "Defaults passwd_tries=1" "$sudoers" \
+	|| die "sudo retries the prompt: one device prompt per command, no retry loop (passwd_tries=1)"
 if grep -rqI 'NOPASSWD\|!authenticate' "$work/root/etc/sudoers" "$work/root/etc/sudoers.d" 2>/dev/null; then
 	die "a passwordless rule remains in the sudoers of the image"
 fi

@@ -13,9 +13,18 @@
  * timeout) is PAM_AUTH_ERR: sudo stays closed. Nothing is stored, nothing is
  * cached, nothing is shown.
  *
+ * The server must be outside the container: the daemon runs in another pid
+ * namespace, so SO_PEERCRED reports its pid as 0 here. A server whose pid is
+ * visible lives inside the container, where any process can bind that path:
+ * it is no broker and is refused before the request (nonce, tty) is sent. The
+ * host test of the suite can only run its fake broker in its own pid
+ * namespace; its build says so with -DPC_AUTH_TEST_ALLOW_LOCAL_PEER, which no
+ * package build defines.
+ *
  * Argument: socket=PATH (default /dev/socket/pc-auth). The host test of the
  * suite (modules/linux/tests/l67) substitutes its own broker with it; nothing
  * else is configurable on purpose. */
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -210,8 +219,21 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **ar
 		close(fd);
 		return PAM_AUTH_ERR;
 	}
+#ifndef PC_AUTH_TEST_ALLOW_LOCAL_PEER
+	struct ucred peer;
+	socklen_t peer_len = sizeof peer;
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) || peer.pid != 0) {
+		close(fd);
+		return PAM_AUTH_ERR;
+	}
+#endif
+	/* A module that cannot bound its wait must not wait: a failed option is a refusal. */
 	struct timeval wait = { REPLY_TIMEOUT_S, 0 };
-	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait)
+		|| setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait)) {
+		close(fd);
+		return PAM_AUTH_ERR;
+	}
 	if (write_all(fd, request, (size_t)len)) {
 		close(fd);
 		return PAM_AUTH_ERR;

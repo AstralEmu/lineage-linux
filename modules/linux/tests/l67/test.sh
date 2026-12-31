@@ -38,11 +38,12 @@ has "$root/apk-repo/pc-auth/APKBUILD" "-Wall -Wextra -Werror" "the module builds
 has "$root/apk-repo/build.sh" " pc-auth" "the apk repository builds pc-auth"
 
 # ---- static: the broker and the prompt, delivered as PcTerminal patches ---------------------
-patches="$root/modules/linux/tests/l67"
+patches="$root/modules/linux/patches/PcTerminal"
 broker=$(grep -rl -- "socket pc-auth stream 0666 root system" "$patches" | head -1)
 [ -n "$broker" ] || die "no PcTerminal patch adds the pc-auth init socket"
 for piece in "containerd/src/auth.c" "containerd/tests/test_auth.c" "tests/test_auth.py" \
-	"auth_serve" "/dev/socket/pc-auth" "containerd/src/mounts.c" "auth_request" "auth_result"; do
+	"auth_serve" "/dev/socket/pc-auth" "containerd/src/mounts.c" "auth_request" "auth_result" \
+	"AUTH_READ_DEADLINE_MS" "turn_away" "SO_RCVTIMEO" "pc_auth_socket"; do
 	grep -q -- "$piece" "$broker" || die "the broker patch does not carry $piece"
 done
 app=$(grep -rl -- "TerminalAuthPolicy" "$patches" | head -1)
@@ -50,6 +51,26 @@ app=$(grep -rl -- "TerminalAuthPolicy" "$patches" | head -1)
 for piece in "BiometricPrompt" "isDeviceSecure" "auth_result" "TerminalAuthTest"; do
 	grep -q -- "$piece" "$app" || die "the app patch does not carry $piece"
 done
+# The label of the socket is its own type, not the daemon's control socket type (review 3).
+if grep -E '^\+/dev/socket/pc-auth +u:object_r:pc_containerd_socket' "$broker" >/dev/null; then
+	die "pc-auth carries the type of the control socket"
+fi
+grep -Eq '^\+/dev/socket/pc-auth +u:object_r:pc_auth_socket:s0' "$broker" \
+	|| die "the broker patch does not label /dev/socket/pc-auth as pc_auth_socket"
+platform=$(grep -l -- "type pc_auth_socket" "$root"/modules/linux/platform-patches/*.patch | head -1)
+[ -n "$platform" ] || die "no platform patch declares the type pc_auth_socket"
+grep -Eq '^\+type pc_auth_socket, file_type, coredomain_socket, mlstrustedobject;' "$platform" \
+	|| die "pc_auth_socket is not declared as a socket file type"
+grep -Eq '^\+allow pc_containerd pc_auth_socket:sock_file \{ append getattr read write \};' "$platform" \
+	|| die "the daemon has no grant on its own pc-auth socket type"
+# No allow rule beyond the daemon's own socket: the console avc is quoted before any other (review 7).
+[ "$(grep -c '^+allow ' "$platform")" = 1 ] || die "the platform patch of pc_auth_socket carries more than the one grant"
+# The module bounds its own wait and is never configured to trust a local server.
+has "$root/apk-repo/pc-auth/pam_pc_auth.c" "if (setsockopt(" "the module checks its socket option"
+has "$root/apk-repo/pc-auth/pam_pc_auth.c" "SO_PEERCRED" "the module reads the peer of the server"
+lacks "$root/apk-repo/pc-auth/APKBUILD" "PC_AUTH_TEST_ALLOW_LOCAL_PEER" "the package build never trusts a local server"
+has "$root/image/build-image.sh" "Defaults passwd_tries=1" "one prompt per sudo, no retry loop"
+has "$root/image/verify-image.sh" "passwd_tries=1" "verify-image asserts the single try"
 printf 'l67: static artifacts ok
 '
 
@@ -85,9 +106,16 @@ mkdir -p "$work/stub/security"
 	printf 'int pam_sm_setcred(pam_handle_t *pamh, int flags, int argc, const char **argv);
 '
 } > "$work/stub/security/pam_modules.h"
-cc -O1 -g -Wall -Wextra -Werror -std=gnu11 -I"$work/stub" -o "$work/pam_test" \
+# Two builds of the module: the host fake broker lives in this very pid namespace, which the
+# shipped module refuses by design (review 5), so the cases that need an approving local
+# broker run on a build that says so on its command line; one strict build is the shipped
+# behaviour and has its own case.
+cc -O1 -g -Wall -Wextra -Werror -std=gnu11 -DPC_AUTH_TEST_ALLOW_LOCAL_PEER -I"$work/stub" -o "$work/pam_test" \
 	"$root/modules/linux/tests/l67/driver.c" "$root/apk-repo/pc-auth/pam_pc_auth.c" \
 	|| die "pam_pc_auth.c does not compile with -Wall -Wextra -Werror"
+cc -O1 -g -Wall -Wextra -Werror -std=gnu11 -I"$work/stub" -o "$work/pam_test_strict" \
+	"$root/modules/linux/tests/l67/driver.c" "$root/apk-repo/pc-auth/pam_pc_auth.c" \
+	|| die "the shipped build of pam_pc_auth.c does not compile with -Wall -Wextra -Werror"
 check_case() { # <case> <expected exit> [tty] [expected tty]
 	if [ -n "$tty" ]; then L67_TTY="$tty" bash -c '' ; fi  # env below, no shell trickery: see run_case
 	:
@@ -117,6 +145,16 @@ run_case "timeout is refused" timeout 6 /dev/pts/7 /dev/pts/7
 run_case "a nonce mismatch is refused" mismatch 6 /dev/pts/7 /dev/pts/7
 run_case "a broken reply is refused" broken 6 /dev/pts/7 /dev/pts/7
 run_case "a hung-up broker is refused" hangup 6 /dev/pts/7 /dev/pts/7
+# The shipped module: a server visible in the pid namespace of the container is no broker (the
+# daemon is outside it, SO_PEERCRED pid 0). The approving fake is refused and told nothing.
+# The shipped module: a server visible in the pid namespace of the container is no broker (the
+# daemon is outside it, SO_PEERCRED pid 0). The approving fake is refused and told nothing.
+if ! L67_EXPECT_TTY=/dev/pts/7 python3 "$root/modules/linux/tests/l67/broker_once.py" \
+	"$work/pam_test_strict" "$work/auth.sock" local_peer 6 /dev/pts/7; then
+	die "a server inside the container pid namespace was served"
+fi
+printf 'l67 module: a local-pid-namespace server is refused
+'
 L67_TTY=/dev/pts/7 "$work/pam_test" socket=/nonexistent/auth.sock && \
 	die "an unreachable socket answered PAM_SUCCESS" || printf 'l67 module: unreachable socket refused
 '
@@ -145,6 +183,7 @@ fixture_root() { # <root> a well-formed image tree with the authenticated sudo; 
 	{
 		printf '%s\n' '%sudo ALL=(ALL) ALL'
 		printf '%s\n' 'Defaults timestamp_timeout=0'
+		printf '%s\n' 'Defaults passwd_tries=1'
 	} > "$r/etc/sudoers.d/50-pc-auth"
 	printf '%s\n' '#%PAM-1.0' 'auth required pam_pc_auth.so' 'account required pam_permit.so' \
 		'password required pam_deny.so' 'session required pam_permit.so' > "$r/etc/pam.d/sudo"
@@ -192,6 +231,10 @@ pack "$nopass" "$nopass.img"; expect_refused "the passwordless sudoers" "$nopass
 nover="$work/img-no-timestamp"; cp -a "$rootfx" "$nover"
 sed -i '/timestamp_timeout/d' "$nover/etc/sudoers.d/50-pc-auth"
 pack "$nover" "$nover.img"; expect_refused "sudo caching" "$nover.img"
+
+notries="$work/img-tries"; cp -a "$rootfx" "$notries"
+sed -i '/passwd_tries/d' "$notries/etc/sudoers.d/50-pc-auth"
+pack "$notries" "$notries.img"; expect_refused "a sudo that retries the prompt" "$notries.img"
 
 nomod="$work/img-no-module"; cp -a "$rootfx" "$nomod"
 rm "$nomod/usr/lib/security/pam_pc_auth.so"

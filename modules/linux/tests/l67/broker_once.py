@@ -5,6 +5,7 @@ module driven through it, the return compared to the expectation. Exits 0 on a m
 
 usage: broker_once.py <pam_test binary> <socket path> <case> <expected> [tty]"""
 
+import contextlib
 import json
 import os
 import socket
@@ -15,10 +16,8 @@ import threading
 binary, path, case, want = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 tty = sys.argv[5] if len(sys.argv) > 5 else None
 
-try:
+with contextlib.suppress(FileNotFoundError):
     os.unlink(path)
-except FileNotFoundError:
-    pass
 
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 server.bind(path)
@@ -35,6 +34,11 @@ def broker():
             break
         line += chunk
     holder["request"] = line.decode()
+    if case == "local_peer":
+        # The module refused this server before saying anything: nothing was disclosed.
+        conn.close()
+        server.close()
+        return
     nonce = json.loads(line.decode())["nonce"]
     if case == "nominal":
         reply = json.dumps({"v": 1, "nonce": nonce, "ok": True})
@@ -76,4 +80,7 @@ module = subprocess.run(
 )
 worker.join(timeout=60)
 print(f"l67 module case {case}: module={module.returncode}")
+if case == "local_peer" and holder.get("request") != "":
+    print(f"l67 module case {case}: the module sent {holder.get('request')!r} to a local server")
+    sys.exit(1)
 sys.exit(0 if module.returncode == want else 1)

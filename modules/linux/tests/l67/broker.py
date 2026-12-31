@@ -2,16 +2,15 @@
 """The fake pc-auth broker of the l67 suite: verifies the request one line at a time
 (v, a fresh 32-hex nonce, a tty), then replies the line the case asks for and hangs up."""
 
+import contextlib
 import json
 import os
 import socket
 import sys
 
 path, case = sys.argv[1], sys.argv[2]
-try:
+with contextlib.suppress(FileNotFoundError):
     os.unlink(path)
-except FileNotFoundError:
-    pass
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 server.bind(path)
 server.listen(1)

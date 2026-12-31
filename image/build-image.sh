@@ -206,6 +206,7 @@ printf "d /run/pc-wayland 0777 root root -\nd /run/pc-x11 0777 root root -\n" \
 {
 	printf '%s\n' '%sudo ALL=(ALL) ALL'
 	printf '%s\n' 'Defaults timestamp_timeout=0'
+	printf '%s\n' 'Defaults passwd_tries=1'
 } > "$share/sudoers-pc"
 {
 	printf '%s\n' '#%PAM-1.0'
