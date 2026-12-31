@@ -13,11 +13,12 @@ this check.
 
 usage: neverallow_guard.py <composed> <pin> <exemptions-file>
 """
+
 import pathlib
 import re
 import sys
 
-STATEMENT = re.compile(r"\bneverallow(?:xperm)?\b.*?;", re.S)
+STATEMENT = re.compile(r"\bneverallow(?:xperm)?\b.*?;", re.DOTALL)
 
 
 def clean(text):
@@ -32,7 +33,9 @@ def clean(text):
 
 def statements(text):
     """The neverallow and neverallowxperm statements (multiline, to the first ;)."""
-    return [" ".join(m.group(0).split()) for m in STATEMENT.finditer("\n".join(clean(text)))]
+    return [
+        " ".join(m.group(0).split()) for m in STATEMENT.finditer("\n".join(clean(text)))
+    ]
 
 
 def defines(text):
@@ -79,7 +82,7 @@ def entries(path):
         if line.startswith("patch:") and entry:
             out.append(entry)
             entry = {}
-            entry["patch"] = line[len("patch:"):].strip()
+            entry["patch"] = line[len("patch:") :].strip()
             continue
         if line.startswith(("patch:", "before:", "after:")):
             entry[line.split(":", 1)[0].strip()] = line.split(":", 1)[1].strip()
@@ -93,7 +96,7 @@ def entries(path):
 
 def refuse(kind, texts):
     for text in texts:
-        print("%s: %s" % (kind, text[:200]))
+        print(f"{kind}: {text[:200]}")
     return 1
 
 
@@ -106,7 +109,12 @@ def main():
     for entry in documented:
         before, after = entry.get("before"), entry.get("after")
         if not before or not after:
-            bad = refuse("exemption entry without before/after", [entry.get("patch", "?")]) or bad
+            bad = (
+                refuse(
+                    "exemption entry without before/after", [entry.get("patch", "?")]
+                )
+                or bad
+            )
             continue
         if before not in removed or after not in added:
             bad = refuse("stale exemption entry", [entry.get("patch", "?")]) or bad
@@ -116,10 +124,14 @@ def main():
         if text not in exercised:
             bad = refuse("neverallow edit (no documented exemption)", [text]) or bad
     for text in removed:
-        if not any(e.get('before') == text and e.get('after') in added for e in documented):
+        if not any(
+            e.get("before") == text and e.get("after") in added for e in documented
+        ):
             bad = refuse("neverallow removal (no documented exemption)", [text]) or bad
     if bad:
-        print("the platform patches edit the neverallows beyond the documented exemptions")
+        print(
+            "the platform patches edit the neverallows beyond the documented exemptions"
+        )
     return bad
 
 
