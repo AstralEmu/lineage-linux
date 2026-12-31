@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Expose the SteamRT4 glibc loader at the path arm64 glibc ELF interpreters
+# name (the pmOS host is musl), so the binaries of this runtime and of fex-emu
+# start from the host and from FEX. The absolute target is correct whether
+# /lib is a real directory or a symlink to usr/lib.
+set -eu
+loader=/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1
+if [ -e "$loader" ] && [ ! -e /lib/ld-linux-aarch64.so.1 ] && [ ! -L /lib/ld-linux-aarch64.so.1 ]; then
+	ln -s "$loader" /lib/ld-linux-aarch64.so.1
+fi

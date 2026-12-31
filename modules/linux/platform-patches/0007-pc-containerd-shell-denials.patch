@@ -1,0 +1,220 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of system/sepolicy, applied by tools/platform_patches.py
+# at integration and undone before every repo sync (the machinery of 0001
+# and 0002).
+#
+# The open shell of the terminal and the own home of the containers, under
+# the enforcing policy: the grants the ROM d961ef3 asked for and 0001..0006
+# lack. No other domain is named, no permissive statement, no grant the
+# synced policy does not narrow to the exact values, and no neverallow of the
+# platform is edited: the proc mounton and the sysfs coredomain lines the
+# earlier pass carved out of private/domain.te and private/coredomain.te are
+# withdrawn here.
+diff --git a/private/pc_containerd.te b/private/pc_containerd.te
+--- a/private/pc_containerd.te
++++ b/private/pc_containerd.te
+@@ -197,3 +197,171 @@
+ allow pc_containerd pc_wayland_data_file:fifo_file create;
+ # { ioctl } (TCGETS probe of the shadow tools) on the domain's /proc files.
+ allow pc_containerd self:file ioctl;
++# The open shell and the own home of ROM d961ef3 (console 156ea02, 2026-12-30,
++# Enforcing; dmesg audit serials 47 to 52 and 70 to 74), every rule quoting
++# the denial it answers.
++# The pty's own ioctls: the platform allowlist for the devpts masters is the
++# unpriv_tty_ioctls set of private/domain.te (the common tty ioctls: TCGETS,
++# TIOCSWINSZ, TIOCSCTTY and their kind), a plain allow of ioctl (0001)
++# carries no value, and the pty management ioctls are not in the set.
++# open_host_pty and open_pty (sysops_linux.c:1095 and :541) issue TIOCSPTLCK
++# (0x40045431, the low half 0x5431 the kernel logs: serials 70, 72, 74,
++# { ioctl } on /dev/pts/ptmx, ROM d961ef3), TIOCSWINSZ (already in the
++# platform set), TIOCGPTPEER (0x80005441, asm-generic/ioctls.h, never
++# reached: the first ioctl fails short), TIOCGPTN (0x80045430, logged
++# 0x5430: sudo's allocate_pty asks the pty number, audit serial 521, ROM
++# 1798644116) and TCXONC (0x540a: the shell's flow control on its pty
++# slave, serial 565). All of them here.
++allowxperm pc_containerd devpts:chr_file ioctl { 0x40045431 0x80005441 0x80045430 0x540a };
++# switch_root() falls back to MS_MOVE plus chroot when pivot_root cannot
++# (sysops_linux.c:323): { sys_chroot } capability 18 at the container start
++# (serial 51) and class cap_userns at open shell inside the container's
++# user namespace (serials 71 and 73).
++allow pc_containerd self:capability sys_chroot;
++allow pc_containerd self:cap_userns sys_chroot;
++# prepare_own_home (server.c) builds the container's home on the person's
++# storage when the container owns its home,
++# /data/media/<user>/linux/<name>/home: mkdirat of the three folders and
++# their fchmodat and chownat. Serials 47, 48, 49: { write } on the folder
++# named 0 (media_rw_data_file, dir, the first of { add_name, create,
++# setattr } the three levels ask).
++allow pc_containerd media_rw_data_file:dir { write add_name create setattr };
++# clone_volume (sysops_media.c) opens the tree of a removable volume below
++# the external root: the walk asks the { search } of the mount folder
++# (serial 50) that the open, read and lock of 0006 miss.
++allow pc_containerd mnt_media_rw_file:dir search;
++# The gamepad probe (hostdev.c) asks the device's own event node for its key
++# bitmap with EVIOCGBIT(EV_KEY, 96), the one command computed by
++# _IOC(_IOC_READ, 'E', 0x21, 96) = 0x80604521; the serial 52 sysfs:file read
++# of the capabilities/key file (ROM d961ef3) goes with the probe itself, so
++# no sysfs grant and no neverallow carveout stay.
++allow pc_containerd input_device:chr_file { open read ioctl };
++allowxperm pc_containerd input_device:chr_file ioctl 0x80604521;
++# The container's own tmpfs (/run, /dev/shm; console 156ea02, ROM a102494, 2026-12-30): { read rename } file,
++# { rmdir } dir, { unlink } lnk_file, { create } fifo_file, and { lock } on /run/pc-base-packages.lock, whose
++# refusal made the base package script exit 0 before installing anything.
++allow pc_containerd tmpfs:dir create_dir_perms;
++allow pc_containerd tmpfs:{ file lnk_file sock_file fifo_file } create_file_perms;
++# Pipes and sockets in the container tree (/tmp): { create } fifo_file.
++allow pc_containerd pc_linux_data_file:{ sock_file fifo_file } create_file_perms;
++# The home is the person's storage (/data/media/<user> idmapped on /home): { create } .ash_history and
++# { getattr } on the files already there: the shell works on them as a file manager does.
++allow pc_containerd media_rw_data_file:dir create_dir_perms;
++allow pc_containerd media_rw_data_file:file { create_file_perms map };
++# Files written by the apps through MediaProvider carry their MLS categories (s0:c121,...): without the
++# attribute private/mls refuses their read. TE still limits the domain to the types granted here. The
++# containers' programs run in this domain, so this is a widening to state in the report.
++typeattribute pc_containerd mlstrustedsubject;
++# The containers install and reach the network like an app does (console 156ea02, ROM a102494: apk update failed,
++# { create } udp_socket). Their programs run in this domain.
++net_domain(pc_containerd)
++# The denials of ROM 1798644116 (console 156ea02, 2026-12-30 evening,
++# Enforcing), every rule quoting the dmesg audit serials it answers; the
++# xperm lines only add commands to the allowlist the platform's
++# private/domain.te leaves on each pair (FIOCLEX, FIONCLEX): a plain allow
++# of ioctl is cut down to them.
++# The pty slave: sudo's pty manager locks the slave it opened (serials 522
++# and 523, { lock } on /dev/pts/4).
++allow pc_containerd devpts:chr_file lock;
++# The trees' symlinks: apk renames its temporary .apk.<sha> links on every
++# package operation (serials 47 to 73).
++allow pc_containerd pc_linux_data_file:lnk_file rename;
++# The compositor's socket: a graphical app joins the wayland listener of
++# the system app at /data/misc/pc-wayland/0/wayland-0 (plasma-discover,
++# serials 535, 560, 562, 564) and dies in SIGABRT without the connectto.
++allow pc_containerd system_app:unix_stream_socket connectto;
++# The fontconfig caches of the home: FcAtomic links its old cache as a
++# backup (serial 537) and probes the files with ioctl TIOCGWINSZ 0x5413
++# (serials 536 and 538).
++allow pc_containerd media_rw_data_file:file link;
++allowxperm pc_containerd media_rw_data_file:file ioctl 0x5413;
++# The files of the trees: apk and the base packages probe /var/log and
++# /var/lib (serials 48 to 55), addgroup /etc/group (68, 69), sudo
++# /etc/sudoers (515 to 520): TIOCGWINSZ 0x5413 on pc_linux_data_file files.
++allowxperm pc_containerd pc_linux_data_file:file ioctl 0x5413;
++# The daemon's own files: the pipes of dirname, treescan and ping are the
++# domain's anonymous pipes (serials 53 and 514, { ioctl } 0x5413 on them).
++allow pc_containerd pc_containerd:fifo_file ioctl;
++allowxperm pc_containerd pc_containerd:fifo_file ioctl 0x5413;
++# The removal of the trees: a delete must unlink the device nodes a failed
++# removal left in rootfs/dev (the .removing-<name> leftover that made
++# "delete alpine" answer "io" for ever); the tree walk of util.c needs the
++# unlink beyond the sets above.
++allow pc_containerd pc_linux_data_file:chr_file unlink;
++# The nested containers and the graphical apps of the ROM 1798660868 console
++# pass (installed with the Updater by the main session), every rule quoting
++# the denial it answers.
++# QML JIT: the engines of the graphical apps map their JIT code and run it:
++# { execmem } on the process (the anonymous mapping); without it Discover
++# starts and exits, and execmem exists on the process class. The file-side
++# { execmod } denial names memfd:JITCode with the generic tmpfs type
++# (ROM 1798660868, 2026-12-30 23:12) and the pinned platform policy
++# neverallows every execute on an fs_type file for the domain
++# (private/domain.te), so it gets no grant here: the pc_containerd
++# file-class execmod rule of the earlier revision answered a type the
++# denial never named.
++allow pc_containerd self:process execmem;
++# The render node walk: the listing of /dev/dri ({ read } on the folder).
++allow pc_containerd gpu_device:dir { getattr open read };
++# The compositor's keymap memfd (memfd:pc-wayland-keymap, appdomain_tmpfs):
++# read, write and map on the fd the compositor hands over (0002): the ROM
++# 1798667605 pass makes { map } the fatal denial (the client mmaps it).
++allow pc_containerd appdomain_tmpfs:file { read write map };
++# Qt reads /proc/sys/kernel/core_pattern for its crash handler ({ read } on
++# the usermodehelper type of that file; the ROM 1798667605 pass names the
++# { getattr } ride of the same handler too).
++allow pc_containerd usermodehelper:file { open read getattr };
++# The user-namespace defaults bwrap reads before unsharing:
++# /proc/sys/kernel/overflowuid ({ read } on the generic proc type - reading
++# that type would open every proc file, so the two files carry their own
++# type now, genfs-con of the section below).
++type proc_kernel_overflow, fs_type, proc_type;
++allow pc_containerd proc_kernel_overflow:file { open read };
++# bwrap adjusts the capabilities of the root it becomes in its user
++# namespace ({ setpcap }, ROM 1798667605: no other capability asked).
++allow pc_containerd self:cap_userns setpcap;
++# The rootless podman of the same pass, its storage on the id-mapped home:
++# the CPU walk reads /proc/stat (its own type).
++allow pc_containerd proc_stat:file { open read };
++# the overlay storage mounts over the home folder.
++allow pc_containerd media_rw_data_file:dir mounton;
++# the overlay leaves 0:0 char nodes as whiteouts in the trees it layers
++# ({ create } on the two types the pass named).
++allow pc_containerd { media_rw_data_file pc_linux_data_file }:chr_file create;
++# move_mount reparents the mounts of a tree.
++allow pc_containerd pc_linux_data_file:dir reparent;
++# The nested containers, the second console pass of ROM 6c774a8
++# (installed with the Updater by the main session, 2026-12-31, Enforcing),
++# every rule quoting the denial text it answers (ticket note of that pass).
++# podman info and the container shell read /proc/uptime ("cat /proc/uptime
++# -> Permission denied": { read } on proc_uptime:file).
++allow pc_containerd proc_uptime:file { open read };
++# bwrap binds the root and mounts a fresh proc over /newroot/proc ("Can't
++# mount proc on /proc": { mounton } on proc:dir; one mount(2) also checks
++# the superblock of the instance, proc:filesystem mount). The recorded mount
++# point was the host proc dir itself, and the platform neverallows bar every
++# other domain from mounting on it: no grant without a carveout exists, so
++# the fresh proc mounts over a folder of a type the grants already cover
++# (tmpfs:dir mounton of 0001, the bwrap line the pending console proof runs)
++# and only the superblock grant stays.
++allow pc_containerd proc:filesystem mount;
++# bwrap probes the namespace files /proc/self/ns/mnt and /proc/self/ns/pid
++# ("{ getattr } nsfs mnt/pid on unlabeled:file"): the nsfs filesystem has no
++# genfscon, so the inodes fell to unlabeled. The type is declared and
++# labelled here (the genfscon hunk below) and only the getattr the record
++# names is granted.
++type nsfs, fs_type;
++allow pc_containerd nsfs:file getattr;
++# podman builds the command symlinks of the alpine rootfs at container
++# start ("symlink /bin/busybox /bin/arch: permission denied", { create } on
++# the media_rw type; the add_name of the folder sits in the home set above).
++allow pc_containerd media_rw_data_file:lnk_file create;
++# The device walk of the daemon binds the host sound nodes (HOST_DEVICES,
++# PcTerminal src/mounts.c:43) and lists /dev/snd every four seconds (live
++# dmesg 2026-12-31, audit serials 134 and up, one line every 4 s since
++# boot): { read } on the audio_device folder.
++allow pc_containerd audio_device:dir read;
++# The same pass saw a TIOCGWINSZ ioctl (0x5413, the isatty probe of a lib
++# in the daemon) on the pulse pid file of the container tmpfs; the xperm
++# grants that one value of the set the other 0x5413 lines already carry.
++allowxperm pc_containerd tmpfs:file ioctl 0x5413;
+diff --git a/private/genfs_contexts b/private/genfs_contexts
+--- a/private/genfs_contexts
++++ b/private/genfs_contexts
+@@ -58,7 +58,10 @@
+ genfscon proc /sys/kernel/hung_task_ u:object_r:proc_hung_task:s0
+ genfscon proc /sys/kernel/kptr_restrict u:object_r:proc_security:s0
+ genfscon proc /sys/kernel/modprobe u:object_r:usermodehelper:s0
++genfscon proc /sys/kernel/overflowgid u:object_r:proc_kernel_overflow:s0
++genfscon proc /sys/kernel/overflowuid u:object_r:proc_kernel_overflow:s0
++genfscon nsfs / u:object_r:nsfs:s0
+ genfscon proc /sys/kernel/modules_disabled u:object_r:proc_security:s0
+ genfscon proc /sys/kernel/panic_on_oops u:object_r:proc_panic:s0
+ genfscon proc /sys/kernel/perf_event_max_sample_rate u:object_r:proc_perf:s0
+ genfscon proc /sys/kernel/perf_event_paranoid u:object_r:proc_perf:s0
+diff --git a/private/file_contexts b/private/file_contexts
+--- a/private/file_contexts
++++ b/private/file_contexts
+@@ -144,4 +144,5 @@
+ /dev/ptmx		u:object_r:ptmx_device:s0
+ /dev/pvrsrvkm		u:object_r:gpu_device:s0
++/dev/dri		u:object_r:gpu_device:s0
+ /dev/kmsg		u:object_r:kmsg_device:s0
+ /dev/kmsg_debug	u:object_r:kmsg_debug_device:s0
+
+diff --git a/contexts/file_contexts_test_data b/contexts/file_contexts_test_data
+--- a/contexts/file_contexts_test_data
++++ b/contexts/file_contexts_test_data
+@@ -173,4 +173,5 @@
+ /dev/ptmx                                                         ptmx_device
+ /dev/pvrsrvkm                                                     gpu_device
++/dev/dri                                                          gpu_device
+ /dev/kmsg                                                         kmsg_device
+ /dev/kmsg_debug                                                   kmsg_debug_device

@@ -1,0 +1,377 @@
+# SPDX-License-Identifier: Apache-2.0
+name: build
+# One-shot ROM build of the extension modules of this repository, on a pure
+# LineageOS/AOSP tree, on a self-hosted runner. Everything is a caller input
+# of the dispatch: no build of another repository is read or written here.
+# - The tree is synced from manifest_url (default: LineageOS) at branch, into
+#   the persistent home of the LINUX_ANDROID_HOME repository variable, with
+#   the container image of the LINUX_ANDROID_BUILD_IMAGE repository variable.
+#   The device projects, and with them the kernel sources, come from the
+#   device manifest of this repository (default: manifests/device.xml).
+# - The modules input is a space list of module names: empty integrates every
+#   module declared in contract/interfaces.json, "none" installs none and
+#   builds pure LineageOS. Every module is installed by the tools the shared
+#   composite action .github/actions/linux-android also runs: the local
+#   manifests and the pinned sources first (patch sets restored before the
+#   sync), then the integration, breakfast, m bacon, and the verification of
+#   the tree and of the built product at the end.
+# - The concurrency group keeps one ROM build at a time on the runner, and a
+#   cancelled job removes its own build container.
+# The flash stays out of CI: tools/integrate.py flash runs on the host where
+# the device is attached.
+# Never add pull_request here: the build job runs on a self-hosted runner,
+# where a pull request from a fork could execute arbitrary code.
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Device codename; empty takes the one the local manifests of the tree declare
+        required: false
+        type: string
+        default: ''
+      branch:
+        description: LineageOS branch of the tree (repo init)
+        required: false
+        type: string
+        default: lineage-24.0
+      variant:
+        description: Build variant
+        required: false
+        type: string
+        default: userdebug
+      manifest_url:
+        description: LineageOS manifest repository given to repo init
+        required: false
+        type: string
+        default: https://github.com/LineageOS/android.git
+      device_manifest:
+        description: Local manifest of this repository declaring the device projects and their kernel sources
+        required: false
+        type: string
+        default: manifests/device.xml
+      modules:
+        description: Space-separated extension modules to install; empty installs every declared module, none installs none
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# One ROM build at a time: every run uses the one tree of the runner, and a
+# running build is never cancelled.
+concurrency:
+  group: rom-build
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: unit tests (no network)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: python unit tests
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: the container kernel fragment
+        run: |
+          python3 tools/kernel_config.py check
+          bash modules/linux/tests/kernel/test.sh
+
+  rom:
+    name: ROM build (self-hosted)
+    needs: [test]
+    runs-on: ${{ fromJSON(vars.LINUX_ANDROID_RUNNER_LABELS || '["self-hosted","linux","x64"]') }}
+    timeout-minutes: 1440
+    env:
+      LINUX_ANDROID_HOME: ${{ vars.LINUX_ANDROID_HOME }}
+      LINUX_ANDROID_BUILD_IMAGE: ${{ vars.LINUX_ANDROID_BUILD_IMAGE }}
+      LINUX_ANDROID_DEVICE: ${{ inputs.device }}
+      LINUX_ANDROID_BRANCH: ${{ inputs.branch }}
+      LINUX_ANDROID_VARIANT: ${{ inputs.variant }}
+      LINUX_ANDROID_MANIFEST_URL: ${{ inputs.manifest_url }}
+      LINUX_ANDROID_DEVICE_MANIFEST: ${{ inputs.device_manifest }}
+      BUILD_CONTAINER: lineage-linux-build
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the home of the tree
+        run: |
+          set -euo pipefail
+          home=${LINUX_ANDROID_HOME:?LINUX_ANDROID_HOME is not set}
+          case "$home" in
+              /*) ;;
+              *) echo "::error::LINUX_ANDROID_HOME must be an absolute path: $home"; exit 1 ;;
+          esac
+          mkdir -p "$home"
+          df -h "$home"
+      - name: Home of a custom manifest
+        # A dispatch that names another manifest repository or device manifest
+        # builds in the home of its own run: nothing of a once-dispatched
+        # foreign manifest stays in the persistent tree of the runner, and the
+        # later steps read the home through the same LINUX_ANDROID_HOME
+        # variable (audit L61 4.1).
+        run: |
+          set -euo pipefail
+          home=${LINUX_ANDROID_HOME:?LINUX_ANDROID_HOME is not set}
+          run_home=
+          case "$LINUX_ANDROID_MANIFEST_URL" in
+              "https://github.com/LineageOS/android.git") ;;
+              *) run_home="$home/run-${GITHUB_RUN_ID:-1}-${GITHUB_RUN_ATTEMPT:-1}" ;;
+          esac
+          case "$LINUX_ANDROID_DEVICE_MANIFEST" in
+              "manifests/device.xml") ;;
+              *) run_home="$home/run-${GITHUB_RUN_ID:-1}-${GITHUB_RUN_ATTEMPT:-1}" ;;
+          esac
+          if [ -n "$run_home" ]; then
+              mkdir -p "$run_home"
+              echo "LINUX_ANDROID_HOME=$run_home" >> "$GITHUB_ENV"
+          fi
+
+      - name: Resolve the module ticks
+        env:
+          MODULES_TICKS: ${{ inputs.modules }}
+        run: |
+          set -euo pipefail
+          resolved=$(MODULES_TICKS="$MODULES_TICKS" python3 - <<'PY'
+          import json, os, sys
+
+          names = os.environ["MODULES_TICKS"].split()
+          with open("contract/interfaces.json", encoding="utf-8") as handle:
+              contract = json.load(handle)
+          declared = [entry["name"] for entry in contract.get("modules", [])]
+          if not declared:
+              sys.exit("contract/interfaces.json declares no module")
+          if "none" in names and names != ["none"]:
+              sys.exit("the ticks name modules and none together: %s" % names)
+          if names == ["none"]:
+              chosen, sources = [], []
+          else:
+              unknown = [name for name in names if name not in declared]
+              if unknown:
+                  sys.exit("unknown module(s): %s (declared: %s)"
+                           % (", ".join(unknown), ", ".join(declared)))
+              chosen = names or declared
+              by_name = {entry["name"]: entry for entry in contract["modules"]}
+              sources = []
+              for name in chosen:
+                  for source in by_name[name]["sources"]:
+                      if source not in sources:
+                          sources.append(source)
+          print("LINUX_ANDROID_MODULES=" + " ".join(chosen))
+          print("LINUX_ANDROID_SOURCES=" + " ".join(sources))
+          PY
+          )
+          printf '%s\n' "$resolved" >> "$GITHUB_ENV"
+      - name: Sync the LineageOS tree when missing
+        run: |
+          set -euo pipefail
+          home=${LINUX_ANDROID_HOME:?LINUX_ANDROID_HOME is not set}
+          tree="$home/tree"
+          mkdir -p "$tree" "$home/home"
+          engine=${CONTAINER_ENGINE:-podman}
+          image=${LINUX_ANDROID_BUILD_IMAGE:?LINUX_ANDROID_BUILD_IMAGE is not set}
+          args=(--rm --init --name "$BUILD_CONTAINER-sync")
+          if [[ $("$engine" --version) == podman* ]]; then
+              args+=(--userns=keep-id --http-proxy=false)
+          fi
+          args+=(--security-opt label=disable
+              -v "$GITHUB_WORKSPACE:/repo:ro" -v "$tree:/tree" -v "$home/home:/home/build"
+              -e HOME=/home/build
+              -e LINUX_ANDROID_BRANCH="${LINUX_ANDROID_BRANCH:?LINUX_ANDROID_BRANCH is not set}"
+              -e LINUX_ANDROID_MANIFEST_URL="$LINUX_ANDROID_MANIFEST_URL"
+              -e LINUX_ANDROID_DEVICE_MANIFEST="$LINUX_ANDROID_DEVICE_MANIFEST"
+              -e LINUX_ANDROID_MODULES="$LINUX_ANDROID_MODULES")
+          "$engine" run -i "${args[@]}" "$image" bash -l -s <<'SCRIPT'
+          set -eo pipefail
+          cd /tree
+          git config --global user.name lineage-linux-build
+          git config --global user.email build@localhost
+          git config --global color.ui false
+          git lfs install --skip-repo >/dev/null
+          if [ ! -d .repo/manifests ]; then
+              repo init -u "$LINUX_ANDROID_MANIFEST_URL" -b "$LINUX_ANDROID_BRANCH" \
+                  --git-lfs --depth=1 --no-clone-bundle
+          fi
+          # The platform patches of a previous run come off before the sync.
+          python3 /repo/tools/platform_patches.py restore /tree
+          # The local manifests are produced by this run alone: anything a
+          # previous dispatch left behind is deleted first, so no foreign
+          # project is ever synced into this build (audit L61 4.1).
+          rm -rf .repo/local_manifests
+          mkdir -p .repo/local_manifests
+          cp "/repo/$LINUX_ANDROID_DEVICE_MANIFEST" .repo/local_manifests/device.xml
+          for module in $LINUX_ANDROID_MODULES; do
+              python3 /repo/tools/local_manifest.py --module "$module" \
+                  --output ".repo/local_manifests/$module.xml"
+          done
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --fail-fast \
+              --retry-fetches=3 --force-sync -j4
+          SCRIPT
+      - name: Resolve the device of the tree
+        run: |
+          set -euo pipefail
+          if [ -n "${LINUX_ANDROID_DEVICE:-}" ]; then
+              exit 0
+          fi
+          tree="${LINUX_ANDROID_HOME:?LINUX_ANDROID_HOME is not set}/tree"
+          cands=()
+          shopt -s nullglob
+          for m in "$tree"/.repo/local_manifests/*.xml; do
+              while IFS= read -r p; do
+                  if [ -f "$tree/$p/AndroidProducts.mk" ]; then cands+=("$p"); fi
+              done < <(sed -n 's/.*path="\(device\/[^"]*\)".*/\1/p' "$m")
+          done
+          mapfile -t cands < <(printf '%s\n' "${cands[@]}" | sed '/^$/d' | sort -u)
+          if [ "${#cands[@]}" -ne 1 ]; then
+              echo "::error::expected one device project with AndroidProducts.mk in $tree/.repo/local_manifests, found ${#cands[@]}: ${cands[*]:-none}; pass the device input"
+              exit 1
+          fi
+          echo "LINUX_ANDROID_DEVICE=$(basename "${cands[0]}")" >> "$GITHUB_ENV"
+      - name: Check the runner environment
+        run: |
+          set -euo pipefail
+          tree="${LINUX_ANDROID_HOME:?LINUX_ANDROID_HOME is not set}/tree"
+          [ -f "$tree/build/envsetup.sh" ] \
+              || { echo "::error::$tree holds no build/envsetup.sh: sync the tree first"; exit 1; }
+          engine=${CONTAINER_ENGINE:-podman}
+          command -v "$engine" >/dev/null \
+              || { echo "::error::$engine is required on the runner"; exit 1; }
+          image=${LINUX_ANDROID_BUILD_IMAGE:?LINUX_ANDROID_BUILD_IMAGE is not set}
+          "$engine" image inspect "$image" >/dev/null 2>&1 \
+              || { echo "::error::the build image $image is missing on the runner"; exit 1; }
+      - name: Remove a leftover build container
+        run: |
+          set -euo pipefail
+          engine=${CONTAINER_ENGINE:-podman}
+          if "$engine" container inspect "$BUILD_CONTAINER" >/dev/null 2>&1; then
+              "$engine" rm -f "$BUILD_CONTAINER"
+          fi
+      - name: Apply the integration, sync the Linux sources and build
+        run: |
+          set -euo pipefail
+          engine=${CONTAINER_ENGINE:-podman}
+          image=${LINUX_ANDROID_BUILD_IMAGE:?LINUX_ANDROID_BUILD_IMAGE is not set}
+          home=${LINUX_ANDROID_HOME:?LINUX_ANDROID_HOME is not set}
+          tree="$home/tree"
+          ccache_host=${CCACHE_DIR:-$home/ccache}
+          mkdir -p "$ccache_host" "$home/home"
+          cpus=${LINUX_ANDROID_CPUS:-$(nproc)}
+          jobs=${LINUX_ANDROID_JOBS:-$cpus}
+          rm -f "$home/build-start"
+          touch "$home/build-start"
+          args=(--rm --init --name "$BUILD_CONTAINER")
+          if [[ $("$engine" --version) == podman* ]]; then
+              args+=(--userns=keep-id --http-proxy=false)
+          fi
+          args+=(--security-opt label=disable --cpus "$cpus" --cpu-shares 256
+              -v "$GITHUB_WORKSPACE:/repo:ro" -v "$tree:/tree" -v "$home/home:/home/build"
+              -v "$ccache_host:/ccache"
+              -e HOME=/home/build -e USER=build -e CCACHE_DIR=/ccache -e USE_CCACHE=1
+              -e CCACHE_EXEC=/usr/bin/ccache
+              -e LINUX_ANDROID_MODULES="$LINUX_ANDROID_MODULES"
+              -e DEVICE="${LINUX_ANDROID_DEVICE:?LINUX_ANDROID_DEVICE is not set}"
+              -e VARIANT="${LINUX_ANDROID_VARIANT:-userdebug}"
+              -e JOBS="$jobs")
+          "$engine" run -i "${args[@]}" "$image" bash -l -s <<'SCRIPT'
+          set -eo pipefail
+          cd /tree
+          git config --global user.name lineage-linux-build
+          git config --global user.email build@localhost
+          git config --global color.ui false
+          git lfs install --skip-repo >/dev/null
+          if [ -n "$LINUX_ANDROID_MODULES" ]; then
+              # The patch sets of the previous run are restored, the local
+              # manifests are written again and the modules are applied; the
+              # sync of the first step already checked out the pinned sources.
+              python3 /repo/tools/use_linux_android.py --tree /tree --stack /repo \
+                  --engine host --modules "$LINUX_ANDROID_MODULES" \
+                  --no-sync --no-verify
+          fi
+          set +e
+          # shellcheck source=/dev/null
+          source build/envsetup.sh
+          breakfast "$DEVICE" "$VARIANT" || exit 1
+          set -e
+          m -j"$JOBS" bacon
+          SCRIPT
+      - name: Stop the build container of a cancelled job
+        if: cancelled()
+        run: |
+          engine=${CONTAINER_ENGINE:-podman}
+          if "$engine" container inspect "$BUILD_CONTAINER" >/dev/null 2>&1; then
+              "$engine" rm -f "$BUILD_CONTAINER"
+          fi
+      - name: Verify the tree against this repository
+        if: env.LINUX_ANDROID_MODULES != ''
+        env:
+          DEVICE: ${{ env.LINUX_ANDROID_DEVICE }}
+        run: |
+          set -euo pipefail
+          for module in $LINUX_ANDROID_MODULES; do
+              python3 tools/integrate.py verify "${LINUX_ANDROID_HOME:?LINUX_ANDROID_HOME is not set}/tree" --module "$module"
+          done
+      - name: Check the built product tree and kernel configuration
+        if: env.LINUX_ANDROID_MODULES != ''
+        run: |
+          set -euo pipefail
+          home=${LINUX_ANDROID_HOME:?LINUX_ANDROID_HOME is not set}
+          out="$home/tree/out/target/product/${LINUX_ANDROID_DEVICE:?LINUX_ANDROID_DEVICE is not set}"
+          for module in $LINUX_ANDROID_MODULES; do
+              python3 tools/integrate.py check-output "$out" --tree "$home/tree" --module "$module"
+          done
+      - name: Collect the outputs
+        if: always()
+        run: |
+          set -euo pipefail
+          home="${LINUX_ANDROID_HOME:?LINUX_ANDROID_HOME is not set}"
+          out="$home/tree/out/target/product/${LINUX_ANDROID_DEVICE:?LINUX_ANDROID_DEVICE is not set}"
+          rm -rf dist
+          mkdir -p dist
+          printf 'version=%s\ncommit=%s\nevent=%s\nrun=%s/%s\n' \
+              "$(git describe --always --dirty)" "$(git rev-parse HEAD)" \
+              "${GITHUB_EVENT_NAME:-local}" "${GITHUB_RUN_ID:-0}" "${GITHUB_RUN_ATTEMPT:-0}" \
+              > dist/build-info.txt
+          # Which manifest the tree was inited and synced from, so a later
+          # check of a zip against a tree names its sources (audit L61 4.1).
+          sha=none
+          if [ -d "$home/tree/.repo/manifests/.git" ]; then
+              sha=$(git -C "$home/tree/.repo/manifests" rev-parse HEAD)
+          fi
+          printf 'manifest=%s\nmanifest_sha=%s\n' \
+              "$LINUX_ANDROID_MANIFEST_URL" "$sha" >> dist/build-info.txt
+          for module in $LINUX_ANDROID_MODULES; do
+              if [ -f "$home/tree/.repo/local_manifests/$module.xml" ]; then
+                  cp "$home/tree/.repo/local_manifests/$module.xml" "dist/manifest-$module.xml"
+              fi
+          done
+          # The five flashable images of the device; the other partition images stay
+          # in out/.
+          for image in boot dtbo vbmeta vendor_boot recovery; do
+              cp "$out/$image.img" dist/
+          done
+          # Only the zip this run built: the warm out/ keeps older ones.
+          zips=()
+          for zip in "$out"/lineage-*.zip; do
+              if [ "$zip" -nt "$home/build-start" ]; then zips+=("$zip"); fi
+          done
+          if [ "${#zips[@]}" -eq 0 ]; then
+              echo "::warning::no ROM zip newer than the start of this build in $out"
+          else
+              cp "${zips[@]}" dist/
+          fi
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+      - name: Upload the build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rom
+          path: dist/
+          compression-level: 0
+

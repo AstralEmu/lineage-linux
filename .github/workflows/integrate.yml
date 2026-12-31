@@ -1,0 +1,226 @@
+# SPDX-License-Identifier: Apache-2.0
+name: integrate
+# Reusable workflow for LineageOS builders: a full job that syncs a LineageOS
+# tree, adds one extension module of this repository (default: linux, the
+# PcWayland compositor, the PcTerminal container daemon and the zstd it needs)
+# and optionally builds the ROM. The caller's device comes from LineageOS's own
+# roomservice (breakfast).
+# Call it from a workflow:
+#
+#   jobs:
+#     rom:
+#       uses: AstralEmu/lineage-linux/.github/workflows/integrate.yml@flow
+#       with:
+#         device: mydevice
+#
+# On a self-hosted runner with an existing tree, pass tree: /path/to/tree. The
+# tools need repo, git and python3 on the runner; the build needs the LineageOS
+# build environment. A fork or another source repository can be named with
+# stack_repository and stack_ref.
+on:
+  workflow_call:
+    inputs:
+      device:
+        description: Device codename, as LineageOS roomservice knows it
+        required: true
+        type: string
+      branch:
+        description: LineageOS branch to initialize the tree with
+        required: false
+        type: string
+        default: lineage-24.0
+      variant:
+        description: Build variant
+        required: false
+        type: string
+        default: userdebug
+      modules:
+        description: Space-separated extension modules to install; empty installs every module declared in contract/interfaces.json
+        required: false
+        type: string
+        default: ''
+      sources:
+        description: Space-separated names of the contract sources to integrate; empty installs every source of the module
+        required: false
+        type: string
+        default: ''
+      module_options:
+        description: Space-separated KEY=VALUE values for the options of the selected module, rendered into its options.conf
+        required: false
+        type: string
+        default: ''
+      apps:
+        description: 'JSON object of the apps module: sources, apps and shizuku (modules/apps/README.md)'
+        required: false
+        type: string
+        default: ''
+      manifest_url:
+        description: Manifest repository for repo init
+        required: false
+        type: string
+        default: https://github.com/LineageOS/android.git
+      tree:
+        description: Directory of the LineageOS tree (relative to the workspace or absolute)
+        required: false
+        type: string
+        default: lineage
+      build:
+        description: Build the ROM after the integration (breakfast and m bacon)
+        required: false
+        type: boolean
+        default: false
+      runs_on:
+        description: JSON list of runner labels
+        required: false
+        type: string
+        default: '["self-hosted","linux","x64"]'
+      stack_repository:
+        description: Repository (owner/name) holding the lineage-linux tools
+        required: false
+        type: string
+        default: AstralEmu/lineage-linux
+      stack_ref:
+        description: Branch, tag or commit of that repository
+        required: false
+        type: string
+        default: flow
+      bootanimation:
+        description: Optional boot animation zip (holding a desc.txt), a path in the caller's repository or absolute on the runner; empty adds none
+        required: false
+        type: string
+        default: ''
+      recovery-images:
+        description: Optional directory of recovery pictures to install instead of the upstream ones, in the caller's repository or absolute on the runner
+        required: false
+        type: string
+        default: ''
+      recovery-colors:
+        description: Optional colour codes of the recovery UI, NAME=RRGGBB pairs
+        required: false
+        type: string
+        default: ''
+      diagnostics:
+        description: Optional directory of the caller's diagnostics patches, one subdirectory per tree-relative repository path each holding .patch files; a patch that no longer applies stops the apply
+        required: false
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  integrate:
+    name: Linux Android integration
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 1440
+    env:
+      LINUX_ANDROID_TREE: ${{ inputs.tree }}
+      LINUX_ANDROID_MODULES: ${{ inputs.modules }}
+      LINUX_ANDROID_SOURCES: ${{ inputs.sources }}
+      LINUX_ANDROID_OPTIONS: ${{ inputs.module_options }}
+      LINUX_ANDROID_APPS: ${{ inputs.apps }}
+      LINUX_ANDROID_DEVICE: ${{ inputs.device }}
+      LINUX_ANDROID_BRANCH: ${{ inputs.branch }}
+      LINUX_ANDROID_VARIANT: ${{ inputs.variant }}
+      LINUX_ANDROID_MANIFEST_URL: ${{ inputs.manifest_url }}
+      LINUX_ANDROID_BOOTANIMATION: ${{ inputs.bootanimation }}
+      LINUX_ANDROID_RECOVERY_IMAGES: ${{ inputs.recovery-images }}
+      LINUX_ANDROID_RECOVERY_COLORS: ${{ inputs.recovery-colors }}
+      LINUX_ANDROID_DIAGNOSTICS: ${{ inputs.diagnostics }}
+    steps:
+      - name: Check out the Linux Android stack
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.stack_repository }}
+          ref: ${{ inputs.stack_ref }}
+          path: .linux-android-stack
+          persist-credentials: false
+          sparse-checkout: |
+            tools
+            contract
+            modules
+      # A called workflow starts with none of the caller's files: its branding
+      # pictures are checked out apart, away from the tree.
+      - name: Check out the caller's branding files
+        if: inputs.bootanimation != '' || inputs.recovery-images != '' || inputs.diagnostics != ''
+        uses: actions/checkout@v7
+        with:
+          path: .linux-android-caller
+          persist-credentials: false
+      - name: Initialize and sync the LineageOS tree
+        run: |
+          set -euo pipefail
+          tree="$LINUX_ANDROID_TREE"
+          case "$tree" in
+              /*) ;;
+              *) tree="$GITHUB_WORKSPACE/$tree"; echo "LINUX_ANDROID_TREE=$tree" >> "$GITHUB_ENV" ;;
+          esac
+          mkdir -p "$tree"
+          cd "$tree"
+          # The platform patches of a previous run come off before the sync.
+          python3 "$GITHUB_WORKSPACE/.linux-android-stack/tools/platform_patches.py" \
+              restore "$tree"
+          if [ ! -d .repo/manifests ]; then
+              repo init -u "$LINUX_ANDROID_MANIFEST_URL" -b "$LINUX_ANDROID_BRANCH" \
+                  --git-lfs --depth=1 --no-clone-bundle
+          fi
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --fail-fast \
+              --retry-fetches=3 --force-sync -j"$(nproc)"
+      - name: Fetch the device tree and its dependencies
+        run: |
+          set -euo pipefail
+          cd "$LINUX_ANDROID_TREE"
+          set +e
+          # shellcheck source=/dev/null
+          source build/envsetup.sh
+          breakfast "$LINUX_ANDROID_DEVICE" "$LINUX_ANDROID_VARIANT"
+          rc=$?
+          set -e
+          if [ "$rc" != 0 ]; then
+              echo "::error::breakfast $LINUX_ANDROID_DEVICE $LINUX_ANDROID_VARIANT failed"
+              exit 1
+          fi
+      - name: Add the Linux Android stack to the tree
+        run: |
+          set -euo pipefail
+          args=(--tree "$LINUX_ANDROID_TREE" --stack .linux-android-stack
+              --modules "$LINUX_ANDROID_MODULES" --sources "$LINUX_ANDROID_SOURCES")
+          opts=()
+          # Relative asset paths name files of the caller's repository.
+          for name in LINUX_ANDROID_BOOTANIMATION LINUX_ANDROID_RECOVERY_IMAGES
+              LINUX_ANDROID_DIAGNOSTICS; do
+              case "${!name}" in
+                  ''|/*) ;;
+                  *) printf -v "$name" '%s' "$GITHUB_WORKSPACE/.linux-android-caller/${!name}" ;;
+              esac
+          done
+          [ -z "$LINUX_ANDROID_BOOTANIMATION" ] \
+              || opts+=(--bootanimation "$LINUX_ANDROID_BOOTANIMATION")
+          [ -z "$LINUX_ANDROID_RECOVERY_IMAGES" ] \
+              || opts+=(--recovery-images "$LINUX_ANDROID_RECOVERY_IMAGES")
+          [ -z "$LINUX_ANDROID_RECOVERY_COLORS" ] \
+              || opts+=(--recovery-colors "$LINUX_ANDROID_RECOVERY_COLORS")
+          [ -z "$LINUX_ANDROID_DIAGNOSTICS" ] \
+              || opts+=(--diagnostics "$LINUX_ANDROID_DIAGNOSTICS")
+          python3 .linux-android-stack/tools/use_linux_android.py "${args[@]}" "${opts[@]}"
+      - name: Build the ROM
+        if: inputs.build
+        run: |
+          set -euo pipefail
+          cd "$LINUX_ANDROID_TREE"
+          set +e
+          # shellcheck source=/dev/null
+          source build/envsetup.sh
+          breakfast "$LINUX_ANDROID_DEVICE" "$LINUX_ANDROID_VARIANT"
+          rc=$?
+          set -e
+          if [ "$rc" != 0 ]; then
+              echo "::error::breakfast $LINUX_ANDROID_DEVICE $LINUX_ANDROID_VARIANT failed"
+              exit 1
+          fi
+          m -j"$(nproc)" bacon
+      - name: Upload the ROM zip
+        if: inputs.build
+        uses: actions/upload-artifact@v4
+        with:
+          name: rom
+          path: ${{ env.LINUX_ANDROID_TREE }}/out/target/product/${{ inputs.device }}/*.zip
+          compression-level: 0

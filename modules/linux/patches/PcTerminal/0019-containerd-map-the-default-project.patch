@@ -1,0 +1,14 @@
+diff --git a/containerd/src/sysops_linux.c b/containerd/src/sysops_linux.c
+index 64ddb04..b15c23c 100644
+--- a/containerd/src/sysops_linux.c
++++ b/containerd/src/sysops_linux.c
+@@ -145,6 +145,9 @@ static int make_idmap_userns_keeping(unsigned uid_inside, unsigned gid_inside, u
+ 		int failed = write_proc_file(pid, "uid_map", map);
+ 		snprintf(map, sizeof map, "%u %u 1\n", gid_inside, outside);
+ 		failed = failed || write_proc_file(pid, "gid_map", map);
++		/* f2fs takes the project of a new file from the mount's namespace: with no project map it has no id
++		 * for it and every create outside a project-inheriting folder answers EINVAL. */
++		failed = failed || write_proc_file(pid, "projid_map", "0 0 1\n");
+ 		snprintf(path, sizeof path, "/proc/%d/ns/user", pid);
+ 		fd = failed ? -1 : open(path, O_RDONLY | O_CLOEXEC);
+ 	}

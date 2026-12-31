@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# The Vulkan stack of the pmOS containers (L55): the optional list of the
+# postmarketOS profile gains the Vulkan loader and tools of Alpine and the
+# turnip-kgsl driver of the project apk repository. The install of the optional
+# list already falls back to one package at a time, so a repository without a
+# name skips it (basepkgs.c, "not installed").
+
+diff --git a/containerd/src/basepkgs.c b/containerd/src/basepkgs.c
+index 76eaec8..7ab5ba3 100644
+--- a/containerd/src/basepkgs.c
++++ b/containerd/src/basepkgs.c
+@@ -59,7 +59,10 @@ static const struct base_profile PACMAN = {
+ };
+ 
+ /* The rootfs image of our repository (L36) is postmarketOS/Alpine with systemd: apk with the
+- * same sound set, found by the distro name the image index carries. */
++ * same sound set, found by the distro name the image index carries. The Vulkan
++ * names stay in the optional list (L55): the loader and tools are served by
++ * Alpine; the turnip-kgsl driver only by the project apk repository, which the
++ * per-package fallback skips when the repositories do not carry it. */
+ static const struct base_profile POSTMARKETOS = {
+ 	"",
+ 	"apk update",
+@@ -67,7 +70,7 @@ static const struct base_profile POSTMARKETOS = {
+ 	"pipewire pipewire-pulse wireplumber",
+ 	"pipewire-alsa libpulse mesa-dri-gallium mesa-egl mesa-gbm mesa-gl wayland-libs-egl mesa-vulkan-intel "
+ 	"mesa-vulkan-ati mesa-vulkan-nouveau mesa-vulkan-swrast mesa-vulkan-virtio mesa-va-gallium intel-media-driver "
+-	"libva-intel-driver",
++	"libva-intel-driver vulkan-loader vulkan-tools turnip-kgsl",
+ };
+ 
+ static const struct base_profile APK = {

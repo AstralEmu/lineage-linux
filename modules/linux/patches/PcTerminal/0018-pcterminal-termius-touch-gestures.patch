@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: Apache-2.0
+# The Termius touch gestures of the PcTerminal terminal view (L58): a double tap (a third quick tap
+# repeats it) sends Tab, a single tap goes to the program as before the gestures and never copies
+# (the copy lives in the menu, Android's own clipboard), and a held finger opens the menu with paste
+# first, then copy and select all. A dragged finger still selects (a double tap a word, a triple a
+# line), the scrollbar, the wheel and the on-screen keyboard are untouched, a pen or a mouse keep the
+# pointer's own behaviour, and the tabs PcWayland opens share the view, so the gestures carry to the
+# compositor's terminals.
+diff --git a/src/org/lineageos/pcterminal/ui/Mouse.kt b/src/org/lineageos/pcterminal/ui/Mouse.kt
+index 5c59f8d..39ad5cb 100644
+--- a/src/org/lineageos/pcterminal/ui/Mouse.kt
++++ b/src/org/lineageos/pcterminal/ui/Mouse.kt
+@@ -58,12 +58,22 @@ private interface MouseTarget {
+  * wheel go to the program, unless Shift is held, as in other terminals. Otherwise the left button selects
+  * (double click: words, triple click: lines), the right one opens the menu, the middle one pastes the last
+  * selection and the wheel scrolls back (on the alternate screen, where there is no history, it sends arrows).
++ * A finger of the touch screen takes the Termius gestures instead: a double tap sends Tab, a single tap
++ * goes to the program as before the gestures and never copies (the menu's Copy does), a held finger
++ * opens the menu, and a dragged finger selects as the left button does.
+  */
+-class MouseHandler(private val state: TerminalViewState, private val metrics: CellMetrics, doubleClickMs: Long) {
++class MouseHandler(
++    private val state: TerminalViewState,
++    private val metrics: CellMetrics,
++    doubleClickMs: Long,
++    private val longPressMs: Long,
++    private val touchSlop: Float,
++) {
+     private val session = state.session
+     private val clicks = ClickCounter(doubleClickMs)
+     private val program = ProgramMouse()
+     private val selection = SelectionMouse()
++    private val gestures = TouchGestures()
+     private var held = emptySet<MouseButton>()
+     private var target: MouseTarget = selection
+ 
+@@ -76,9 +86,19 @@ class MouseHandler(private val state: TerminalViewState, private val metrics: Ce
+ 
+     fun onPointerEvent(event: PointerEvent) {
+         val change = event.changes.firstOrNull() ?: return
+-        if (event.type == PointerEventType.Scroll) return onWheel(change, event)
++        if (event.type == PointerEventType.Scroll) {
++            gestures.cancelTap()
++            return onWheel(change, event)
++        }
+         val pressed = findPressed(change, event)
+-        if (held.isEmpty()) target = if (isForProgram(event)) program else selection
++        if (held.isEmpty()) {
++            target = when {
++                isFinger(change) -> gestures
++                isForProgram(event) -> program
++                else -> selection
++            }
++        }
++        if (event.changes.size > 1) gestures.cancelTap()
+         val previous = held
+         held = pressed
+         (pressed - previous).forEach { target.onPress(it, change, event) }
+@@ -86,6 +106,10 @@ class MouseHandler(private val state: TerminalViewState, private val metrics: Ce
+         if (event.type == PointerEventType.Move) target.onMove(change, event)
+     }
+ 
++    /** A finger of the touch screen: the Termius gestures take it, even while the program tracks the
++     * mouse; a pen and a mouse keep the pointer's own selection, menu and paste. */
++    private fun isFinger(change: PointerInputChange): Boolean = change.type == PointerType.Touch
++
+     /** Mouse buttons by their state; a finger on a touch screen counts as the left button. */
+     private fun findPressed(change: PointerInputChange, event: PointerEvent): Set<MouseButton> {
+         if (change.type == PointerType.Touch) return if (change.pressed) setOf(MouseButton.LEFT) else emptySet()
+@@ -121,6 +145,20 @@ class MouseHandler(private val state: TerminalViewState, private val metrics: Ce
+ 
+     private fun findRow(position: Offset): Int = floor(position.y / metrics.height).toInt()
+ 
++    /** Dragging above or below the terminal scrolls the history one line per move. */
++    private fun scrollPastEdge(position: Offset) {
++        val row = findRow(position)
++        if (row < 0) state.scrollBy(1)
++        if (row >= session.rows) state.scrollBy(-1)
++    }
++
++    /** The point [position] selects on screen, by the unit the selection counts with. */
++    private fun findPoint(position: Offset, unit: SelectionUnit): TextPoint {
++        val row = findRow(position).coerceIn(0, session.rows - 1)
++        val col = UNIT_COLUMNS.getValue(unit)(position.x / metrics.width, session.cols)
++        return TextPoint(session.findLineNumber(row, state.scrollOffset), col)
++    }
++
+     private fun readModifiers(event: PointerEvent): KeyModifiers = event.keyboardModifiers.let {
+         KeyModifiers(shift = it.isShiftPressed, alt = it.isAltPressed, ctrl = it.isCtrlPressed)
+     }
+@@ -178,18 +216,78 @@ class MouseHandler(private val state: TerminalViewState, private val metrics: Ce
+             val point = findPoint(change.position, unit)
+             state.selection = TextSelection(point, point, unit, session.isAlternateScreen)
+         }
++    }
+ 
+-        /** Dragging above or below the terminal scrolls the history one line per move. */
+-        private fun scrollPastEdge(position: Offset) {
+-            val row = findRow(position)
+-            if (row < 0) state.scrollBy(1)
+-            if (row >= session.rows) state.scrollBy(-1)
++    /** Termius's gestures of a finger: drag to select, a double tap sends Tab, a single tap goes to
++     * the program as before the gestures and never copies, a held finger opens the menu. The copy
++     * lives in the menu alone. */
++    private inner class TouchGestures : MouseTarget {
++        private var prior: TextSelection? = null
++        private var pressedAtMs = 0L
++        private var from: Offset? = null
++        private var isTap = false
++        private var tapCount = 0
++        private var tappedForProgram = false
++
++        override fun onPress(button: MouseButton, change: PointerInputChange, event: PointerEvent) {
++            if (button != MouseButton.LEFT) return
++            if (from == null) prior = state.selection
++            pressedAtMs = change.uptimeMillis
++            from = change.position
++            isTap = true
++            tapCount = clicks.count(pressedAtMs, findCell(change.position))
++            tappedForProgram = isForProgram(event)
++            val unit = CLICK_UNITS[tapCount - 1]
++            val point = findPoint(change.position, unit)
++            state.selection = TextSelection(point, point, unit, session.isAlternateScreen)
++        }
++
++        override fun onRelease(button: MouseButton, change: PointerInputChange, event: PointerEvent) {
++            if (button != MouseButton.LEFT || from == null) return
++            from = null
++            val holdMs = change.uptimeMillis - pressedAtMs
++            if (isTap && holdMs >= longPressMs) {
++                // A held finger opens the menu where it rests; the selection the gesture had taken the
++                // view from comes back, so the menu's Copy still holds it.
++                state.selection = prior
++                state.menuPosition = change.position
++                return
++            }
++            if (!isTap) {
++                state.finishSelection()
++                return
++            }
++            if (tapCount >= 2) {
++                // A double tap (a third quick tap repeats it) is Termius's Tab: no band the taps
++                // started stays, and the key scrolls to the bottom like every typing key does.
++                state.selection = null
++                session.sendKey(TerminalKey.TAB, KeyModifiers.NONE)
++                state.scrollToBottom()
++                return
++            }
++            // A single tap goes to the program as before the gestures: the interactive TUI receives
++            // the whole click, otherwise it ends as the left button's release did, no key, no copy.
++            if (tappedForProgram) {
++                state.selection = null
++                program.onPress(MouseButton.LEFT, change, event)
++                program.onRelease(MouseButton.LEFT, change, event)
++            } else {
++                selection.onRelease(MouseButton.LEFT, change, event)
++            }
++        }
++
++        override fun onMove(change: PointerInputChange, event: PointerEvent) {
++            val startedAt = from ?: return
++            if (isTap && (startedAt - change.position).getDistance() > touchSlop) isTap = false
++            if (isTap) return
++            scrollPastEdge(change.position)
++            val selection = state.selection ?: return
++            state.selection = selection.moveFocus(findPoint(change.position, selection.unit))
+         }
+ 
+-        private fun findPoint(position: Offset, unit: SelectionUnit): TextPoint {
+-            val row = findRow(position).coerceIn(0, session.rows - 1)
+-            val col = UNIT_COLUMNS.getValue(unit)(position.x / metrics.width, session.cols)
+-            return TextPoint(session.findLineNumber(row, state.scrollOffset), col)
++        /** A second finger or the wheel ends the tap, never the selection a drag began. */
++        fun cancelTap() {
++            if (from != null) isTap = false
+         }
+     }
+ }
+diff --git a/src/org/lineageos/pcterminal/ui/TerminalMenu.kt b/src/org/lineageos/pcterminal/ui/TerminalMenu.kt
+index b36ec2e..94eefab 100644
+--- a/src/org/lineageos/pcterminal/ui/TerminalMenu.kt
++++ b/src/org/lineageos/pcterminal/ui/TerminalMenu.kt
+@@ -17,12 +17,13 @@ import org.lineageos.pcterminal.R
+ private class MenuEntry(val label: Int, val keys: Int, val isEnabled: (TerminalViewState) -> Boolean, val run: (TerminalViewState) -> Unit)
+ 
+ private val MENU_ENTRIES = listOf(
+-    MenuEntry(R.string.menu_copy, R.string.keys_copy, TerminalViewState::hasSelection, TerminalViewState::copy),
+     MenuEntry(R.string.menu_paste, R.string.keys_paste, TerminalViewState::hasClipboardText, TerminalViewState::paste),
++    MenuEntry(R.string.menu_copy, R.string.keys_copy, TerminalViewState::hasSelection, TerminalViewState::copy),
+     MenuEntry(R.string.menu_select_all, R.string.keys_select_all, { true }, TerminalViewState::selectAll),
+ )
+ 
+-/** The menu the right button opens where it was pressed: copy, paste, select all. [onClose] after it closes. */
++/** The menu the right button opens where it was pressed, the one a held finger opens too: paste,
++ * then copy, then select all. [onClose] after it closes. */
+ @Composable
+ fun TerminalMenu(state: TerminalViewState, onClose: () -> Unit) {
+     val position = state.menuPosition ?: return
+diff --git a/src/org/lineageos/pcterminal/ui/TerminalView.kt b/src/org/lineageos/pcterminal/ui/TerminalView.kt
+index d023ea4..f980931 100644
+--- a/src/org/lineageos/pcterminal/ui/TerminalView.kt
++++ b/src/org/lineageos/pcterminal/ui/TerminalView.kt
+@@ -83,7 +83,8 @@ private val VIEW_SHORTCUTS: Map<Shortcut, (TerminalViewState) -> Unit> = mapOf(
+ 
+ /**
+  * One terminal drawn with the platform's monospace font, with the mouse selection on top. Keys go to its
+- * session, the mouse to [MouseHandler], the right button's menu is [TerminalMenu].
++ * session, the mouse to [MouseHandler], whose finger takes the Termius gestures, and the right button's
++ * menu is [TerminalMenu].
+  */
+ @Composable
+ fun TerminalView(tab: TerminalTab, onSize: (Int, Int) -> Unit, onShortcut: (Shortcut) -> Unit, modifier: Modifier = Modifier) {
+@@ -103,8 +104,10 @@ fun TerminalView(tab: TerminalTab, onSize: (Int, Int) -> Unit, onShortcut: (Shor
+     val context = LocalContext.current
+     val clipboard = remember(context) { TerminalClipboard(context) }
+     val state = remember(tab) { TerminalViewState(tab.session, clipboard) }
+-    val doubleClickMs = LocalViewConfiguration.current.doubleTapTimeoutMillis
+-    val mouse = remember(state, metrics, doubleClickMs) { MouseHandler(state, metrics, doubleClickMs) }
++    val viewConfig = LocalViewConfiguration.current
++    val mouse = remember(state, metrics, viewConfig) {
++        MouseHandler(state, metrics, viewConfig.doubleTapTimeoutMillis, viewConfig.longPressTimeoutMillis, viewConfig.touchSlop)
++    }
+     val currentOnShortcut by rememberUpdatedState(onShortcut)
+     val keys = remember(state) {
+         KeyHandler { shortcut -> VIEW_SHORTCUTS[shortcut]?.invoke(state) ?: currentOnShortcut(shortcut) }

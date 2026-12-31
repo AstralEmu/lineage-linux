@@ -1,0 +1,162 @@
+# Linux extension module
+
+The Linux application stack for a LineageOS 24 tree: the PcWayland compositor,
+the PcTerminal container daemon (pc-containerd), the zstd it needs and the
+container kernel fragment. This is the module the L12/L23 integration installs,
+unchanged.
+
+## What it adds to a tree
+
+- `manifest.xml`: the local manifest of the pinned projects (PcWayland,
+  PcTerminal, zstd and frameworks/base), copied to
+  `.repo/local_manifests/linux.xml`. The tree keeps its own LineageOS Launcher3:
+  the module no longer replaces it (L49).
+- `patches/PcWayland`, `patches/PcTerminal`, `patches/zstd`: the patch sets
+  applied to those projects at their pins. The PcTerminal set ends with
+  `0018-pcterminal-termius-touch-gestures.patch`, the Termius touch gestures
+  of the terminal view (L58); the earlier
+  `0015-containerd-policy-moves-to-the-platform.patch` empties the
+  system_ext declaration of the pc_containerd domain (the platform policy
+  owns it now). `0021-containerd-delete-survives-its-leftover.patch` finishes the
+  `.removing-<name>` tree an interrupted removal left behind before the next delete, and a delete of a
+  name that is already out of the list still cleans (the console refused "delete alpine" for ever, L66);
+  `0024-pcterminal-double-tap-slop.patch` counts a finger double tap by the double tap slop of the
+  screen and the window from its previous lift, where the Termius gestures first reused the mouse's
+  one cell counter (L68), and the keyboard ask of a finger waits for that window, so the taps of one
+  double tap never land on the keyboard the first tap opened;
+- `patches/frameworks`: every Linux app PcWayland publishes is a launcher entry
+  of its own, label and icon included, for any launcher (L48): the entries come
+  from the dynamic shortcuts the publisher sends in the
+  `org.lineageos.pcwayland.category.LINUX_APP` category, the holder activities
+  (`AppsActivity` and the `LinuxApps1..40` aliases) leave the list once an entry
+  exists, and an entry launches through its publisher shortcut. The patch set is
+  an ordered chain: `0001` lists and launches the entries for
+  `LauncherApps` calls, `0002` takes a plain, explicit start of an entry
+  (any launcher, no `LauncherApps` call) over at the activity start service and
+  launches the same publisher shortcut, the launcher staying the caller the
+  shortcut service judges the access with. No launcher fork and no per-launcher
+  code. `0003-pcwayland-self-decorated-windows.patch` honours the self-decorated
+  Linux windows (L25): `DesktopModeCompatPolicy` reads the app property
+  `org.lineageos.desktop.PROPERTY_SELF_DECORATED` (the root activity's manifest
+  property, through `PackageManager.getProperty`, cached per component),
+  `DefaultWindowDecoration` gives freeform self-decorated tasks
+  `CaptionType.NO_CAPTION` with their resize edges kept (the client's title bar
+  drives move, resize, maximize and minimize), and the legacy decor path
+  (`DesktopModeWindowDecorViewModel.shouldCreateWindowDecor`, the branch the
+  window-decoration-refactor flag is off on) gives such tasks no decoration at
+  all. Tests: `tests/test_l25_self_decorated.py` (unit, no network) and
+  `modules/linux/tests/l25/test.sh` (live pins).
+Which entries publish is the rule of the publisher
+  (0010-pcwayland-real-desktop-applications.patch, L59): real desktop applications
+  publish, one entry per app with its real name and icon; a
+  settings entry (the preferences editor of an app) and the non-canonical
+  launcher of a program (its server) list nowhere, NoDisplay entries stay
+  open-with handlers, every entry of a Flatpak install publishes, and
+  PcWayland's own app list (the desktop mode's app view) follows the same rule
+  as the published plan, so every launcher and the compositor name the same
+  set. No package is named: the rule reads the Categories vocabulary and the
+  canonical desktop id.
+ `frameworks` sits at the lineage-24.0 commit the patch was written
+  against; before the first publication the manifest entries stand, and the
+  source has `product_modules: false` in the contract: its Soong modules are
+  never read and the product fragment installs nothing from it.
+- `platform-patches/`: the patches applied to the tree's `system/sepolicy` by
+  `tools/platform_patches.py` (applied at integration, undone before every
+  sync). The sets of the stack apply before any module tooling of the run and
+  stack with each other: a set whose files carry a change that no applied set
+  of the stack explains is refused. `0001-pc-containerd-enforcing-policy.patch` declares the runtime
+  domain of pc-containerd in platform private policy and carries the six
+  targeted neverallow lines of the enforcing policy (L18); raw block device
+  access stays refused and every allow rule names its evidence in a comment.
+  `0002-pc-containerd-flow-grants.patch` carries on that platform copy the
+  three grants the flow series had added on the pin (the pty fd and the
+  daemon fds the system app receives, and the read of the rendered
+  container-profile options.conf). `0005-pc-containerd-console-start.patch`
+  holds what the alpine start still asked for on ROM 2e88659: the DAC work in
+  the user namespace, the rootfs hard links, the cgroup2 mount point and the
+  container's own /dev.
+  `0003-pc-containerd-start-denials.patch` carries the grants the enforcing
+  boot of the runtime asked for with the alpine container (ROM 241e684): the
+  chown walk's fsetid, the lchown setattr of the trees' symlinks, the
+  container-root mounton (rootfs), the read of the Android packages list and
+  the boot stat of the trees' device nodes.
+  `0007-pc-containerd-shell-denials.patch` holds the open shell and the own home of ROM d961ef3: the
+  TIOCSPTLCK and TIOCGPTPEER ioctls the pty master needs and the platform allowlist misses, the chroot
+  fallback of the container start in its real namespaces and inside the user namespace, the mkdir of the
+  own home on the person's storage, the search of the mount folder and the event-node gamepad probe (the
+  EVIOCGBIT(EV_KEY, 96) ioctl granted, as the one value the headers compute,
+  through allowxperm). For ROM 1798644116 it also grants the sudo pty (the lock of the pty slave and, on the
+  same allowxperm line, TIOCGPTN and TCXONC), the rename of the trees' symlinks (apk), the join of the
+  compositor's socket (connectto system_app), the fontconfig caches of the home (the atomic link and
+  the 0x5413 probe), the 0x5413 ioctls of the trees' files and of the daemon's own pipes, and the
+  unlink of the device nodes an interrupted delete left behind. ROM build 1798660868 (the
+  console pass) adds the QML JIT of the graphical apps (the process execmem; the memfd
+  execmod denial answers the generic tmpfs type of the JIT file and the pinned policy
+  neverallows execute on an fs_type file, so it carries no grant), the walk of /dev/dri,
+  the compositor's keymap memfd, the core_pattern read of the Qt crash handler, and the
+  own labelled overflowuid and overflowgid proc files
+  (genfs_contexts of the same patch) bwrap reads before unsharing. The console
+  pass of ROM 1798667605 adds the map of the keymap memfd (the client mmaps
+  it; that was the fatal error), the getattr ride of core_pattern, the
+  setpcap of bwrap's user-namespace root, the proc_stat read and the storage
+  mount of rootless podman over the home (its overlay driver creates the 0:0
+  whiteout nodes of the overlaid trees and move_mount reparents the mounts),
+  and labels the /dev/dri folder gpu_device in the private file contexts,
+  with its file-contexts test-data line. The selinuxfs write and the nsfs
+  getattr of the same pass stay ungranted (their record names no type; the
+  next pass captures them), and bwrap's umount and loopback failures log no
+  avc (not a policy matter). The second console pass of ROM 6c774a8
+  (2026-12-31) grants the container shell's /proc/uptime read (podman info
+  fails on it), the fresh proc superblock mount and the nsfs probe of bwrap (the nsfs
+  type is declared and labelled by a genfscon of the same patch, so the
+  inodes no longer fall to unlabeled), the busybox command symlinks of
+  podman's alpine rootfs, the /dev/snd walk of the daemon's device list
+  (HOST_DEVICES of PcTerminal src/mounts.c:43) and the TIOCGWINSZ probe of
+  the pulse pid file on the container tmpfs (S40 to S48). The neverallow rule
+  of L66 same day then withdrew the two carveouts the pass carried (the
+  proc:dir mounton of private/domain.te and the sysfs line of
+  private/coredomain.te): the fresh proc mounts over a folder the grants
+  already cover and the gamepad probe asks the event node instead of
+  capabilities/key, and the neverallow guard (neverallow_guard.py) keeps every
+  other platform neverallow line the pin's own, the six documented exemptions
+  of 0001 apart.
+- `overlay/BoardConfigExtra.mk`: the board block written to
+  `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
+  daemon and the container kernel fragment name).
+- `overlay/kernel/container.config`: the kernel fragment copied into the kernel
+  configs directory before the build.
+- The policy `overlay/sepolicy/pc_wayland.te`: the system_ext grants the
+  compositor's serving side and the catalog's direct icon reads need over the
+  pc-containerd policy the pins ship (L13), installed with the module's
+  SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS line.
+- The product fragment `vendor/extra/linux/product.mk`, generated from the
+  Android.bp files of the sources by `tools/integrate.py` (frameworks/base
+  contributes none).
+
+## One step in a workflow
+
+```yaml
+      - name: Add the linux extension module
+        uses: AstralEmu/lineage-linux/.github/actions/linux-android@flow
+        with:
+          modules: linux
+          tree: ${{ github.workspace }}/lineage
+```
+
+Or from the command line, on a synced tree:
+
+    python3 tools/use_linux_android.py --tree /path/to/lineage --stack . --module linux
+
+`--module linux` is also the default when the input or option is omitted.
+
+## Tests
+
+The module carries its own tests under `tests/`: `tests/kernel/test.sh`
+(kernel fragment and its merge), `tests/l6`, `tests/l7`, `tests/l8`,
+`tests/l9`, `tests/l10`, `tests/l11`, `tests/l13`, `tests/l14`, `tests/l18`,
+`tests/l35`, `tests/l40`, `tests/l48`, `tests/l53`, `tests/l65` (SELinux: the enforcing policy of pc-containerd, its six targeted
+neverallow exemptions on the platform and the refusal regressions) and the container
+definitions `tests/Containerfile.l*`. Run one from the repository root, for
+example `bash modules/linux/tests/kernel/test.sh`; CI runs the same scripts. The
+launch-chain suite also carries the SELinux test of the compositor grants,
+`tests/l13/policy.sh`.

@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: Apache-2.0
+# turnip-kgsl: Mesa's Turnip Vulkan driver for the Adreno GPU, built with the
+# KGSL kernel-mode driver, for the containers of the ROM (L55).
+#
+# What rolls: the newest Mesa release tarball the archive.mesa3d.org index
+# lists (its pattern reads release names only, so a release candidate is
+# skipped); apkrepo.py resolve writes the "resolved" block below at build
+# time, and nothing of upstream is pinned here.
+#
+# Why the project builds it: the distribution package mesa-vulkan-freedreno
+# of Alpine v3.25 (26.3.2, read from the package 2026-12-27) is built with
+# -Dfreedreno-kmds=msm,virtio and its libvulkan_freedreno.so carries no
+# /dev/kgsl-3d0; the Adreno of the Thor exposes only that node, so the
+# container needs the KGSL backend. The flags are the ones
+# gpu/build-turnip.sh (L1) proved rendering on the device, and the ICD file is
+# the one that run installed (the loader of the container reads
+# /usr/share/vulkan/icd.d).
+#
+# The package lives in https://astralemu.github.io/lineage-linux/apk/aarch64/
+# and the distro image installs it with the Vulkan loader and tools
+# (image/build-image.sh, the graphics list and the enabled repository).
+
+# >>> resolved
+pkgver=
+_mesa_url=
+_mesa_sha512=
+# <<< resolved
+
+pkgname=turnip-kgsl
+pkgrel=0
+pkgdesc="Turnip Vulkan driver for Adreno with the KGSL kernel-mode driver"
+url="https://www.mesa3d.org"
+arch="aarch64"
+license="MIT"
+depends="vulkan-loader"
+makedepends="meson ninja bison flex py3-mako py3-yaml py3-packaging libdrm-dev zlib-dev glslang"
+options="!check"
+source="freedreno_icd.kgsl.json
+	mesa-$pkgver.tar.xz::$_mesa_url"
+sha512sums="
+b811eeef295933e8ced7620c6a16be471bf010f7af0749db22d9cb45c1e377c814698f0e6e009b114e43be8685a90129474415945dc05ff28e23e35b6c2f9103  freedreno_icd.kgsl.json
+	$_mesa_sha512  mesa-$pkgver.tar.xz
+"
+builddir="$srcdir/mesa-$pkgver"
+
+build() {
+	meson setup --prefix=/usr build \
+		-Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl \
+		-Dgallium-drivers= -Dplatforms= -Dbuild-tests=false \
+		-Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
+		-Dopengl=false -Dllvm=disabled -Dgallium-rusticl=false \
+		-Dvideo-codecs= -Dzstd=disabled \
+		-Dvalgrind=disabled -Dshader-cache=disabled -Dtools=
+	meson compile -C build
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C build
+	# Mesa installs its generated ICD beside the loader's: drop every generated
+	# name so the proven KGSL file is the one the container's loader reads, and
+	# the distro package would not share two definitions should both ever be
+	# installed.
+	rm -f "$pkgdir"/usr/share/vulkan/icd.d/freedreno_icd.*.json \
+		"$pkgdir"/usr/share/vulkan/icd.d/*_icd.*.aarch64.json
+	install -D -m 644 "$srcdir/freedreno_icd.kgsl.json" \
+		"$pkgdir/usr/share/vulkan/icd.d/freedreno_icd.kgsl.json"
+}

@@ -1,0 +1,82 @@
+diff --git a/containerd/src/store.c b/containerd/src/store.c
+--- a/containerd/src/store.c
++++ b/containerd/src/store.c
+@@ -171,9 +171,16 @@
+ 	int dirfd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+ 	if (dirfd < 0)
+ 		return -1;
+-	/* Out of the list at once, then removed at leisure. */
++	/* Out of the list at once, then removed at leisure. A tree an older
++	 * removal left half-removed (the device nodes its policy refused) must
++	 * not block this one: it is finished first, so the rename below gets an
++	 * empty place, and a name already out of the list is cleaned too. */
+ 	snprintf(doomed, sizeof doomed, ".removing-%s", name);
+-	int failed = renameat(dirfd, name, dirfd, doomed) || remove_tree_at(dirfd, doomed);
++	int failed = remove_tree_at(dirfd, doomed);
++	if (renameat(dirfd, name, dirfd, doomed) == 0 || errno == ENOENT)
++		failed = remove_tree_at(dirfd, doomed) || failed;
++	else
++		failed = 1;
+ 	close(dirfd);
+ 	return failed ? -1 : 0;
+ }
+diff --git a/containerd/tests/test_store.c b/containerd/tests/test_store.c
+--- a/containerd/tests/test_store.c
++++ b/containerd/tests/test_store.c
+@@ -1,6 +1,7 @@
+ /* Containers on disk: /data/linux/<userId>/<name>/{rootfs,config.json}, one folder per Android user. */
+ #include <stdlib.h>
+ #include <sys/stat.h>
++#include <unistd.h>
+ 
+ #include "check.h"
+ #include "store.h"
+@@ -100,6 +101,40 @@
+ 	CHECK(!system(cmd));
+ }
+ 
++/* A tree an older failed removal left under .removing-<name> must not block
++ * the next delete (console 156ea02, ROM 1798644116: the owner could not delete
++ * alpine any more): the leftover is finished first, so the rename below gets
++ * an empty place, and a name already out of the list is cleaned too. */
++static void removes_the_container_behind_a_leftover(void)
++{
++	struct store st = { data_root };
++	struct container c = sample("postmarketos");
++	struct stat info;
++	char cmd[128], path[256], doomed[256];
++
++	make_data_root();
++	CHECK(!add_container_dirs(&st, 0, "postmarketos") && !save_container(&st, 0, &c));
++	snprintf(doomed, sizeof doomed, "%s/0/.removing-postmarketos", data_root);
++	CHECK(!mkdir(doomed, 0755));
++	/* The tree removal of a previous attempt failed midway: its content stayed. */
++	snprintf(path, sizeof path, "%s/0/.removing-postmarketos/kept", data_root);
++	CHECK(!mkdir(path, 0755));
++	snprintf(path, sizeof path, "%s/0/.removing-postmarketos/up", data_root);
++	CHECK(!symlink("/etc", path));
++
++	/* The next delete clears the leftover and the container both. */
++	CHECK(!remove_container(&st, 0, "postmarketos"));
++	CHECK(stat(doomed, &info)); /* the leftover tree is gone, the link unfollowed */
++	snprintf(path, sizeof path, "%s/0/postmarketos", data_root);
++	CHECK(stat(path, &info));
++	/* And a later delete of an already-gone name stays ok. */
++	CHECK(!remove_container(&st, 0, "postmarketos"));
++
++	snprintf(cmd, sizeof cmd, "rm -rf %s", data_root);
++	CHECK(!system(cmd));
++}
++
++
+ /* The container's uids (a user namespace) cross the user's and the container's folders to reach the
+  * rootfs: both stay 0711 whatever umask the daemon runs with (init gives services 077). */
+ static void folders_stay_crossable_under_any_umask(void)
+@@ -140,6 +175,7 @@
+ 	RUN(a_config_without_a_valid_user_is_rejected);
+ 	RUN(lists_the_containers_of_one_user_sorted);
+ 	RUN(renames_and_removes);
++	RUN(removes_the_container_behind_a_leftover);
+ 	RUN(folders_stay_crossable_under_any_umask);
+ 	RUN(a_start_puts_the_folders_right);
+ 	return CHECK_DONE();
