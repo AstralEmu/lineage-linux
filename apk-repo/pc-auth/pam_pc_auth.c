@@ -178,10 +178,13 @@ static void tty_of(pam_handle_t *pamh, char *out, size_t cap)
 int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **argv)
 {
 	(void)flags;
-	char socket_path[400] = DEFAULT_SOCKET;
+	char socket_path[108] = DEFAULT_SOCKET; /* sockaddr_un.sun_path is 108 on Linux */
 	for (int i = 0; i < argc; i++)
-		if (!strncmp(argv[i], "socket=", 7))
-			snprintf(socket_path, sizeof socket_path, "%s", argv[i] + 7);
+		if (!strncmp(argv[i], "socket=", 7)) {
+			if (strlen(argv[i] + 7) >= sizeof socket_path)
+				return PAM_AUTH_ERR; /* nothing configurable here is that long */
+			strcpy(socket_path, argv[i] + 7);
+		}
 
 	char nonce[NONCE_HEX + 1];
 	if (fresh_nonce(nonce))
@@ -222,7 +225,8 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **ar
 	char theirs[NONCE_HEX + 1];
 	int ok = bool_member(reply, "ok");
 	const char *version = member(reply, "v");
-	if (ok != 1 || !version || version[0] != '1' || version[1] < '0' || version[1] > '9'
+	/* The version is the one integer 1: it reads alone, whatever the writer's spacing. */
+	if (ok != 1 || !version || version[0] != '1' || (version[1] >= '0' && version[1] <= '9')
 		|| string_member(reply, "nonce", theirs, sizeof theirs)
 		|| strcmp(theirs, nonce))
 		return PAM_AUTH_ERR;

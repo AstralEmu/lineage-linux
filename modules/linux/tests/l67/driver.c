@@ -17,7 +17,9 @@ int pam_get_item(const pam_handle_t *pamh, int item_type, const void **item)
 
 int main(int argc, char **argv)
 {
-	if (argc > 3)
+	/* The socket the suite passes comes as argv[1]: the module's own PAM argument. */
+	if (argc != 2)
 		return 2;
-	return pam_sm_authenticate(NULL, 0, argc > 2 ? 1 : 0, (const char **)(argc > 2 ? &argv[2] : argv));
+	const char *arg = argv[1];
+	return pam_sm_authenticate(NULL, 0, 1, &arg);
 }

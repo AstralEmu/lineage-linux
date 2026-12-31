@@ -41,4 +41,4 @@ elif case == "hangup":
     sys.exit(0)
 else:
     raise AssertionError(f"unknown case {case}")
-conn.sendall(reply + "\n")
+conn.sendall((reply + "\n").encode())

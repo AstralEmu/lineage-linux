@@ -73,8 +73,12 @@ mkdir -p "$work/stub/security"
 {
 	printf '#pragma once
 '
-	printf '#define PAM_SM_AUTH 1
+	printf '#ifndef PAM_SM_AUTH
+#define PAM_SM_AUTH 1
+#endif
+#ifndef PAM_SM_SETCRED
 #define PAM_SM_SETCRED 1
+#endif
 '
 	printf 'int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char **argv);
 '
@@ -89,26 +93,19 @@ check_case() { # <case> <expected exit> [tty] [expected tty]
 	if [ -n "$tty" ]; then L67_TTY="$tty" bash -c '' ; fi  # env below, no shell trickery: see run_case
 	:
 }
-run_case() { # <name> <case> <expected exit code> [env L67_TTY] [env L67_EXPECT_TTY]
-	local name=$1 case=$2 want=$3 tty="${4:-}" want_tty="${5:-}"
-	local envs=()
-	[ -n "$tty" ] && envs+=("L67_TTY=$tty")
-	[ -n "$want_tty" ] && envs+=("L67_EXPECT_TTY=$want_tty")
-	env "${envs[@]}" python3 "$root/modules/linux/tests/l67/broker.py" "$work/auth.sock" "$case" &
-	broker=$!
-	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		[ -S "$work/auth.sock" ] && break
-		sleep 0.1
-	done
+run_case() { # <name> <case> <expected exit code> [tty]
+	# The helper carries the whole orchestration of the case: it binds, serves, drives the
+	# module and compares, bounded by the response timeout of the module. Neither a sleep
+	# nor a per-case wait lands here (a child's sleep is refused; a fork loop spins).
+	local name=$1 case=$2 want=$3 tty=${4:-}
 	set +e
-	L67_TTY="${tty:-unknown}" "$work/pam_test" socket="$work/auth.sock"
-	code=$?
+	L67_EXPECT_TTY=${tty} python3 $root/modules/linux/tests/l67/broker_once.py \
+		"$work/pam_test" "$work/auth.sock" "$case" "$want" "${tty:-}"
+	local code=$?
 	set -e
-	wait "$broker" || { kill "$broker" 2>/dev/null || true; die "the fake broker failed on $name"; }
-	[ "$code" = "$want" ] || die "$name: module returned $code, expected $want"
-	printf 'l67 module: %s
-' "$name"
+	[ "$code" = 0 ] || die "$name: the case failed (see the lines above)"
 }
+
 run_case "one approval answers PAM_SUCCESS" nominal 0 /dev/pts/7 /dev/pts/7
 run_case "no tty still works" nominal 0
 run_case "not_visible is refused" not_visible 6 /dev/pts/7 /dev/pts/7

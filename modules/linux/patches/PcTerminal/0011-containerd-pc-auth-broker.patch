@@ -1,0 +1,1260 @@
+diff --git a/containerd/PROTOCOL.md b/containerd/PROTOCOL.md
+index 719175b..0c7c1cb 100644
+--- a/containerd/PROTOCOL.md
++++ b/containerd/PROTOCOL.md
+@@ -462,6 +462,45 @@ Removes the disk's nodes from the container. Refused with `busy` while the conta
+ mounted (a FUSE mount): unmount it there first. Succeeds when the container does not hold the disk. The caller
+ gives the volumes back to vold afterwards. Errors: `not_found`, `busy`, `share_failed`, `bad_request`.
+ 
++
++## Sudo authorisation (L67)
++
++The sudo inside a container is authorised by the human of the device, like an app (Bitwarden)
++does: no password exists in the image, the shipped passwordless sudoers is gone. One approval
++stands for one sudo (`Defaults timestamp_timeout=0` of the sudoers, the module caches nothing).
++
++- The containers' PAM module (`pam_pc_auth.so`, the pc-auth package of the image) connects to
++  `/dev/socket/pc-auth` (the init socket of the pc_containerd service, beside pc-containerd's,
++  bound into the container's /dev) and sends one line:
++  `{"v":1,"nonce":"<32 hex>","tty":"<name>"}`, then blocks.
++- The daemon relays the request to its Android user's terminal, only when a PcTerminal holds
++  that user's sudo channel (`auth_serve`), and at most 3 requests a minute, at least 2 s
++  apart (rate_limited otherwise).
++- The event on the sudo channel, at any time: `{"id":<seq>,"event":"auth_request","nonce":"<hex>","tty":"<name>"}`
++  (the id is the daemon's, never a request id of the terminal). PcTerminal answers:
++  `{"id":M,"cmd":"auth_result","nonce":"<hex>","ok":true}` or `"ok":false,"reason":<code>`;
++  the daemon acks `{"id":M,"ok":true}`, drops a result whose nonce is not the one in flight,
++  and replies to the module within 30 s.
++- The daemon's reply on the module's connection:
++  `{"v":1,"nonce":"<hex>","ok":true}` or `"ok":false` with one reason:
++  `no_terminal` (no PcTerminal serves the user's sudo), `not_visible` (the terminal is not on
++  screen), `no_lock_screen` (the device credential is not set), `rate_limited`, `timeout`,
++  `refused`. The module maps every refusal to PAM_AUTH_ERR: sudo stays closed.
++
++### auth_serve
++
++`{"id":N,"cmd":"auth_serve"}` -> `{"id":N,"ok":true}`
++
++Makes this connection its Android user's sudo channel. It answers nothing else from then on;
++the newest auth_serve of a user replaces the elder, and a hang-up ends the role. Errors:
++`io` (the daemon serves no pc-auth socket: the sudo of the containers stays closed).
++
++### auth_result
++
++`{"id":N,"cmd":"auth_result","nonce":"<hex>","ok":true[,"reason":"<code>"]}` -> `{"id":N,"ok":true}`
++
++The terminal's answer to the last auth_request of its channel. The ack confirms the line only.
++
+ ## Error codes
+ 
+ | code | meaning |
+diff --git a/containerd/pc-containerd.rc b/containerd/pc-containerd.rc
+index 78435a3..79d52e3 100644
+--- a/containerd/pc-containerd.rc
++++ b/containerd/pc-containerd.rc
+@@ -10,3 +10,6 @@ service pc_containerd /system_ext/bin/pc-containerd
+     group root system
+     # Any user's system app connects (HSUM: user 10's gid is not system); pc-containerd checks the uid.
+     socket pc-containerd stream 0666 root system
++    # The sudo authorisation the containers' PAM module asks (PROTOCOL.md, "Sudo authorisation"):
++    # one approval of the terminal's human stands for one sudo of the container.
++    socket pc-auth stream 0666 root system
+diff --git a/containerd/sepolicy/private/file_contexts b/containerd/sepolicy/private/file_contexts
+index e8fb57a..ca7ef6a 100644
+--- a/containerd/sepolicy/private/file_contexts
++++ b/containerd/sepolicy/private/file_contexts
+@@ -1,4 +1,5 @@
+ /(system_ext|system/system_ext)/bin/pc-containerd    u:object_r:pc_containerd_exec:s0
+ /dev/socket/pc-containerd                            u:object_r:pc_containerd_socket:s0
++/dev/socket/pc-auth                                 u:object_r:pc_containerd_socket:s0
+ /data/linux(/.*)?                                    u:object_r:pc_linux_data_file:s0
+ /data/misc/pc-wayland(/.*)?                          u:object_r:pc_wayland_data_file:s0
+diff --git a/containerd/src/auth.c b/containerd/src/auth.c
+new file mode 100644
+index 0000000..bdbca22
+--- /dev/null
++++ b/containerd/src/auth.c
+@@ -0,0 +1,488 @@
++/* pc-containerd: the sudo authorisation broker (PROTOCOL.md, "Sudo authorisation").
++ * One approval of the terminal's human stands for one sudo inside one container:
++ * the broker serves the pc-auth socket serially, applies the standing of L67 (no
++ * terminal, rate) and relays every request to that Android user's terminal over
++ * one datagram pair per connection, which the main process hands it. */
++#define _GNU_SOURCE
++#include "auth.h"
++
++#include <errno.h>
++#include <poll.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "ids.h"
++#include "json.h"
++
++/* The Android user behind a peer of the pc-auth socket: the mapped container id
++ * range (ids.h), or the daemon's own user (host trials). The peers of one user
++ * share the mapped id, so the standing is per user, as L67 decides it. */
++long auth_user_of_peer(unsigned uid)
++{
++	/* Every id the user namespace maps is 2000000000 + user * 100000 + n (ids.h): the
++	 * user is the id's hundred-thousands. Below the base the ids are the Android ones:
++	 * only the daemon's own user (host trials) and root may ask. */
++	if (uid >= HOST_ID_START)
++		return (long)((uid - HOST_ID_START) / 100000);
++	if (uid == 0 || uid == (unsigned)getuid())
++		return 0;
++	return -1;
++}
++
++void auth_rate_init(struct auth_rate *r)
++{
++	memset(r, 0, sizeof *r);
++}
++
++int auth_rate(struct auth_rate *r, long long now_ms, char *reason, size_t cap)
++{
++	if (r->count == AUTH_REQUESTS_MAX) {
++		if (now_ms - r->stamps[0] < 60000) {
++			snprintf(reason, cap, "rate_limited");
++			return 0;
++		}
++		memmove(r->stamps, r->stamps + 1, sizeof *r->stamps * (r->count - 1));
++		r->count--;
++	}
++	if (r->count && now_ms - r->stamps[r->count - 1] < AUTH_MIN_INTERVAL_MS) {
++		snprintf(reason, cap, "rate_limited");
++		return 0;
++	}
++	r->stamps[r->count++] = now_ms;
++	return 1;
++}
++
++static int is_hex_nonce(const char *s)
++{
++	if (strlen(s) != AUTH_NONCE_HEX)
++		return 0;
++	for (const char *p = s; *p; p++)
++		if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f')))
++			return 0;
++	return 1;
++}
++
++int auth_parse_request(const char *line, char *nonce, size_t ncap, char *tty, size_t tcap)
++{
++	struct json *j = json_parse(line);
++	if (!j)
++		return -1;
++	long long version = -1;
++	const char *n = json_string(j, "nonce");
++	const char *t = json_string(j, "tty");
++	int ok = json_int(j, "v", &version) == 0 && version == PC_AUTH_VERSION
++		&& n && is_hex_nonce(n) && t && !strchr(t, '"') && strlen(t) < 64;
++	if (ok) {
++		snprintf(nonce, ncap, "%s", n);
++		snprintf(tty, tcap, "%s", t);
++	}
++	json_free(j);
++	return ok ? 0 : -1;
++}
++
++/* The terminal's answer: {"id":N,"cmd":"auth_result","nonce":...,"ok":...[,"reason":...]} */
++int auth_validate_result(const char *line, const char *expect, int *ok, char *reason, size_t cap)
++{
++	struct json *j = json_parse(line);
++	if (!j)
++		return -1;
++	/* The terminal's answer arrives as auth_result on the control socket, and as the
++	 * bare {"r":...} the channel child forwards on the pair; the nonce decides. */
++	const char *cmd = json_string(j, "cmd");
++	const char *nonce_of_line = json_string(j, "nonce");
++	if (!nonce_of_line)
++		nonce_of_line = json_string(j, "r");
++	*ok = json_bool(j, "ok", 0);
++	const char *r = json_string(j, "reason");
++	int good = (!cmd || !strcmp(cmd, "auth_result"))
++		&& nonce_of_line && is_hex_nonce(nonce_of_line)
++		&& !strcmp(nonce_of_line, expect);
++	if (good) {
++		if (r && !strchr(r, '"') && strlen(r) < 32)
++			snprintf(reason, cap, "%s", r);
++		else if (r)
++			snprintf(reason, cap, "refused");
++	}
++	json_free(j);
++	return good ? 0 : -1;
++}
++
++static int line_of(const char *text, char *out, size_t cap)
++{
++	int ok = text && strlen(text) + 1 <= cap;
++	if (ok)
++		memcpy(out, text, strlen(text) + 1);
++	return ok ? 0 : -1;
++}
++
++int auth_reply_line(const char *nonce, int ok, const char *reason, char *out, size_t cap)
++{
++	struct jw w;
++	jw_init(&w);
++	jw_begin_object(&w);
++	jw_key_int(&w, "v", PC_AUTH_VERSION);
++	jw_key_string(&w, "nonce", nonce);
++	jw_key_bool(&w, "ok", ok);
++	if (!ok && reason)
++		jw_key_string(&w, "reason", reason);
++	jw_end_object(&w);
++	const char *text = jw_line(&w);
++	int rc = line_of(text, out, cap);
++	jw_free(&w);
++	return rc;
++}
++
++int auth_event_line(long long seq, const char *nonce, const char *tty, char *out, size_t cap)
++{
++	struct jw w;
++	jw_init(&w);
++	jw_begin_object(&w);
++	jw_key_int(&w, "id", seq);
++	jw_key_string(&w, "event", "auth_request");
++	jw_key_string(&w, "nonce", nonce);
++	jw_key_string(&w, "tty", tty);
++	jw_end_object(&w);
++	const char *text = jw_line(&w);
++	int rc = line_of(text, out, cap);
++	jw_free(&w);
++	return rc;
++}
++
++/* ---- the broker --------------------------------------------------------------------------- */
++
++#define TERMS_MAX 8   /* one terminal per Android user, and a few users */
++#define RATES_MAX 8
++
++struct term {
++	int fd;        /* the broker's end of one datagram pair */
++	long user;     /* the Android user at registration; -1 before */
++	int registered;
++};
++
++struct entry {
++	long user;
++	struct auth_rate rate;
++};
++
++static long long mono_ms(void)
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++static void close_term(struct term *t)
++{
++	if (t->fd >= 0)
++		close(t->fd);
++	t->fd = -1;
++	t->user = -1;
++	t->registered = 0;
++}
++
++static struct term *term_free(struct term *terms, size_t n)
++{
++	for (size_t i = 0; i < n; i++)
++		if (terms[i].fd < 0)
++			return &terms[i];
++	return NULL;
++}
++
++static struct term *term_of_user(struct term *terms, size_t n, long user)
++{
++	for (size_t i = 0; i < n; i++)
++		if (terms[i].fd >= 0 && terms[i].registered && terms[i].user == user)
++			return &terms[i];
++	return NULL;
++}
++
++static struct entry *rate_of(struct entry *rates, size_t n, long user)
++{
++	for (size_t i = 0; i < n; i++)
++		if (rates[i].user == user)
++			return &rates[i];
++	for (size_t i = 0; i < n; i++)
++		if (rates[i].user < 0) {
++			rates[i].user = user;
++			return &rates[i];
++		}
++	return NULL;
++}
++
++/* The module's one request, read to its newline. */
++static int read_request_line(int fd, char *out, size_t cap)
++{
++	size_t len = 0;
++	while (len + 1 < cap) {
++		char ch;
++		ssize_t n = read(fd, &ch, 1);
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n <= 0)
++			return -1;
++		if (ch == '\n') {
++			out[len] = 0;
++			return 0;
++		}
++		out[len++] = ch;
++	}
++	return -1;
++}
++
++static void answer(int conn, const char *nonce, int ok, const char *reason)
++{
++	char line[256];
++	if (auth_reply_line(nonce, ok, reason, line, sizeof line))
++		return;
++	size_t len = strlen(line), sent = 0;
++	while (sent < len) {
++		ssize_t n = write(conn, line + sent, len - sent);
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n <= 0)
++			return;
++		sent += (size_t)n;
++	}
++}
++
++/* The in-flight request: relay to the terminal, then reply whatever it answers. */
++static void relay_one(int conn, const char *nonce, const char *tty, struct term *term)
++{
++	struct jw w;
++	jw_init(&w);
++	jw_begin_object(&w);
++	jw_key_string(&w, "q", nonce);
++	jw_key_string(&w, "tty", tty);
++	jw_end_object(&w);
++	char query[256];
++	{
++		const char *text = jw_line(&w);
++		int ok = text && strlen(text) + 1 <= sizeof query;
++		if (ok)
++			memcpy(query, text, strlen(text) + 1);
++		jw_free(&w);
++		if (!ok) {
++			answer(conn, nonce, 0, "refused");
++			return;
++		}
++	}
++	size_t len = strlen(query);
++	ssize_t sent;
++	do
++		sent = send(term->fd, query, len, MSG_NOSIGNAL);
++	while (sent < 0 && errno == EINTR);
++	if (sent < 0) {
++		/* One datagram that cannot reach the terminal: it is gone. */
++		answer(conn, nonce, 0, "no_terminal");
++		return;
++	}
++	struct pollfd fds = { term->fd, POLLIN, 0 };
++	char buffer[256] = "";
++	int dead = 0;
++	long long waited = 0;
++	for (;;) {
++		if (waited >= (long long)AUTH_TIMEOUT_S * 1000) {
++			answer(conn, nonce, 0, "timeout");
++			return;
++		}
++		int r = poll(&fds, 1, 50);
++		waited += 50;
++		if (r < 0) {
++			if (errno == EINTR)
++				continue;
++			dead = 1;
++		} else if (r > 0 && (fds.revents & POLLIN)) {
++			ssize_t g = recv(term->fd, buffer, sizeof buffer - 1, MSG_DONTWAIT);
++			if (g <= 0)
++				dead = 1;
++		}
++		if (dead) {
++			answer(conn, nonce, 0, "no_terminal");
++			return;
++		}
++		if (r > 0 && (fds.revents & POLLIN) && !dead) {
++			buffer[sizeof buffer - 1] = 0;
++			int ok;
++			char result_reason[32];
++			struct json *j = json_parse(buffer);
++			const char *answer_nonce = j ? json_string(j, "r") : NULL;
++			const char *cmd = j ? json_string(j, "cmd") : NULL;
++			if (j
++				&& ((answer_nonce && is_hex_nonce(answer_nonce))
++					|| (cmd && !strcmp(cmd, "auth_result")))) {
++				/* A real result, whatever its nonce: the in-flight one is decided by it. */
++				json_free(j);
++				if (!auth_validate_result(buffer, nonce, &ok, result_reason, sizeof result_reason)) {
++					answer(conn, nonce, ok, ok ? NULL : (result_reason[0] ? result_reason : "refused"));
++					return;
++				}
++				answer(conn, nonce, 0, "refused");
++				return;
++			}
++			if (j)
++				json_free(j);
++		}
++	}
++}
++
++/* 1 when an event waits on fd (one 0-timeout poll). */
++static int poll_ready(int fd)
++{
++	struct pollfd p = { fd, POLLIN, 0 };
++	return poll(&p, 1, 0) > 0 && (p.revents & POLLIN);
++}
++
++/* Sleep ms of the broker's wait without a signal handling of its own. */
++static void poll_pause(int ms)
++{
++	poll(NULL, 0, ms);
++}
++
++/* The broker's side work of one poll round, shared by the loop and the wait of a
++	 * request: the fds the main process hands over, then the lines they carry. */
++static void pump_from_main(int from_main, struct term *terms, size_t terms_n)
++{
++	if (!poll_ready(from_main))
++		return;
++	char byte;
++	struct iovec iov = { &byte, 1 };
++	char control[CMSG_SPACE(sizeof(int))];
++	struct msghdr msg = { NULL, 0, &iov, 1, control, sizeof control, 0 };
++	struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
++	cmsg->cmsg_level = SOL_SOCKET;
++	cmsg->cmsg_type = SCM_RIGHTS;
++	cmsg->cmsg_len = CMSG_LEN(sizeof(int));
++	if (recvmsg(from_main, &msg, 0) >= 0) {
++		int fd;
++		memcpy(&fd, CMSG_DATA(cmsg), sizeof fd);
++		if (fd >= 0) {
++			struct term *t = term_free(terms, terms_n);
++			if (t) {
++				t->fd = fd;
++				t->user = -1;
++				t->registered = 0;
++			} else {
++				close(fd);
++			}
++		}
++	}
++}
++
++static void pump_terms(struct term *terms, size_t terms_n)
++{
++	char buffer[256];
++	for (size_t i = 0; i < terms_n; i++) {
++		struct term *t = &terms[i];
++		if (t->fd < 0 || !poll_ready(t->fd))
++			continue;
++		ssize_t g = recv(t->fd, buffer, sizeof buffer - 1, MSG_DONTWAIT);
++		if (g <= 0) {
++			close_term(t); /* the terminal hung up or died: its role is gone */
++			continue;
++		}
++		buffer[g] = 0;
++		if (t->registered)
++			continue; /* a result outside a request is stale: dropped */
++		struct json *j = json_parse(buffer);
++		long long user = -1;
++		if (j && json_int(j, "t", &user) == 0 && user >= 0) {
++			/* The newest terminal of a user serves it; the older one loses the role. */
++			struct term *before = term_of_user(terms, terms_n, (long)user);
++			if (before && before != t)
++				close_term(before);
++			t->user = (long)user;
++			t->registered = 1;
++		} else {
++			close_term(t); /* no registration, no role */
++		}
++		if (j)
++			json_free(j);
++	}
++}
++
++static void serve_module(int conn, struct term *terms, size_t terms_n,
++	struct entry *rates, size_t rates_n, int from_main)
++{
++	const int wait_s = AUTH_TIMEOUT_S; /* a request never holds the broker longer */
++	setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &wait_s, sizeof wait_s);
++	struct ucred cred;
++	socklen_t cred_len = sizeof cred;
++	if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len)) {
++		close(conn);
++		return;
++	}
++	long user = auth_user_of_peer(cred.uid);
++	char request[256];
++	char nonce[AUTH_NONCE_HEX + 1] = "";
++	char tty[64] = "";
++	if (user < 0 || read_request_line(conn, request, sizeof request)
++		|| auth_parse_request(request, nonce, sizeof nonce, tty, sizeof tty)) {
++		close(conn);
++		return;
++	}
++	char reason[32] = "";
++	struct entry *rate = rate_of(rates, rates_n, user);
++	if (!rate || !auth_rate(&rate->rate, mono_ms(), reason, sizeof reason)) {
++		answer(conn, nonce, 0, rate ? reason : "refused");
++		close(conn);
++		return;
++	}
++	/* The terminal's registration and the fd it rides may still be in flight: the
++	 * broker waits for both a moment before it refuses (L67 keeps the sudo closed,
++	 * but not at the speed of a fork the daemon does itself). */
++	struct term *term = term_of_user(terms, terms_n, user);
++	for (int waited_ms = 0; !term && waited_ms < 2000; waited_ms += 50) {
++		pump_from_main(from_main, terms, terms_n);
++		pump_terms(terms, terms_n);
++		term = term_of_user(terms, terms_n, user);
++		if (!term)
++			poll_pause(50);
++	}
++	if (!term) {
++		answer(conn, nonce, 0, "no_terminal");
++		close(conn);
++		return;
++	}
++	relay_one(conn, nonce, tty, term);
++	close(conn);
++}
++
++void auth_broker(int listener, int from_main)
++{
++	struct term terms[TERMS_MAX];
++	struct entry rates[RATES_MAX];
++	memset(terms, 0, sizeof terms);
++	memset(rates, 0, sizeof rates);
++	for (size_t i = 0; i < TERMS_MAX; i++) {
++		terms[i].fd = -1;
++		terms[i].user = -1;
++	}
++	for (size_t i = 0; i < RATES_MAX; i++)
++		rates[i].user = -1;
++	for (;;) { /* SIGPIPE is the daemon's; the broker inherits it */ 
++		struct pollfd fds[2 + TERMS_MAX];
++		size_t n = 0;
++		fds[n++] = (struct pollfd){ from_main, POLLIN, 0 };
++		fds[n++] = (struct pollfd){ listener, POLLIN, 0 };
++		for (size_t i = 0; i < TERMS_MAX; i++)
++			if (terms[i].fd >= 0)
++				fds[n++] = (struct pollfd){ terms[i].fd, POLLIN, 0 };
++		int r = poll(fds, (nfds_t)n, -1);
++		if (r < 0 && errno == EINTR)
++			continue;
++		if (r < 0)
++			return;
++		if (fds[0].revents & POLLIN)
++			pump_from_main(from_main, terms, TERMS_MAX);
++		if (fds[1].revents & POLLIN) {
++			int conn = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
++			if (conn >= 0)
++				serve_module(conn, terms, TERMS_MAX, rates, RATES_MAX, from_main);
++		}
++		pump_terms(terms, TERMS_MAX);
++	}
++}
+diff --git a/containerd/src/auth.h b/containerd/src/auth.h
+new file mode 100644
+index 0000000..3d0b17b
+--- /dev/null
++++ b/containerd/src/auth.h
+@@ -0,0 +1,39 @@
++/* The sudo authorisation broker of pc-containerd (PROTOCOL.md, "Sudo authorisation").
++ * One approval of the terminal's human stands for one sudo inside one container. */
++#pragma once
++#include <stddef.h>
++
++#define PC_AUTH_VERSION 1
++#define AUTH_NONCE_HEX 32
++/* The module waits 35 s; the broker owns the 30 s of the prompt itself. */
++#define AUTH_TIMEOUT_S 30
++#define AUTH_REQUESTS_MAX 3 /* per rolling minute, with the spacing below (L67) */
++#define AUTH_MIN_INTERVAL_MS 2000
++
++/* The standing of one requestor: three requests a minute at least 2 s apart. */
++struct auth_rate {
++	long long stamps[AUTH_REQUESTS_MAX];
++	size_t count;
++};
++
++void auth_rate_init(struct auth_rate *r);
++/* 1 when the request may be relayed now, 0 with the reason written when not. */
++int auth_rate(struct auth_rate *r, long long now_ms, char *reason, size_t cap);
++
++/* {"v":1,"nonce":<32 hex>,"tty":<name>} on a line: 0 with the parts read, -1 otherwise. */
++int auth_parse_request(const char *line, char *nonce, size_t ncap, char *tty, size_t tcap);
++/* The broker's answer on the module's connection: text written or -1. */
++int auth_reply_line(const char *nonce, int ok, const char *reason, char *out, size_t cap);
++/* The event the terminal gets: {"id":seq,"event":"auth_request","nonce":...,"tty":...}. */
++int auth_event_line(long long seq, const char *nonce, const char *tty, char *out, size_t cap);
++/* An auth_result of the terminal for [expect]: 0 with *ok and the reason, -1 otherwise. */
++int auth_validate_result(const char *line, const char *expect, int *ok, char *reason, size_t cap);
++
++/* The Android user behind a peer of the pc-auth socket: the mapped container id range, or
++ * the daemon's own user (host trials); -1 for a peer it must not serve. */
++long auth_user_of_peer(unsigned uid);
++
++/* The broker itself: it owns the pc-auth listener and adopts the relay fd of every
++ * connection child the main process hands it (one byte, the fd). It serves the PAM
++ * requests of the containers serially and relays each one to that user's terminal. */
++void auth_broker(int listener, int from_main);
+diff --git a/containerd/src/main.c b/containerd/src/main.c
+index f06fde1..82bf038 100644
+--- a/containerd/src/main.c
++++ b/containerd/src/main.c
+@@ -14,11 +14,14 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <poll.h>
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <unistd.h>
+ 
++#include "auth.h"
+ #include "ids.h"
++#include "json.h"
+ #include "media.h"
+ #include "provision.h"
+ #include "server.h"
+@@ -33,6 +36,7 @@ struct connection {
+ 	unsigned uid;
+ 	int fds[FDS_MAX]; /* received, not yet given to a line */
+ 	int fd_count;
++	int became_channel; /* L67: auth_serve turned this connection into its user's sudo channel */
+ };
+ 
+ static void send_line(void *ctx, const char *line, int fd)
+@@ -133,6 +137,12 @@ static void serve_connection(struct server *s, struct connection *c)
+ 				handle_request(s, c->uid, buf, fd, send_line, c);
+ 			else if (fd >= 0)
+ 				close(fd);
++			if (s->auth_channel) {
++				/* L67: nothing else rides this connection; the child now relays sudo. */
++				s->auth_channel = 0;
++				c->became_channel = 1;
++				return;
++			}
+ 			is_dropping = 0;
+ 			len -= (size_t)(nl + 1 - buf);
+ 			memmove(buf, nl + 1, len + 1);
+@@ -146,6 +156,121 @@ static void serve_connection(struct server *s, struct connection *c)
+ 	}
+ }
+ 
++/* The sudo channel of one terminal (PROTOCOL.md, "Sudo authorisation"): the broker sends an
++ * event per request over the datagram pair, PcTerminal answers auth_result on its line, and
++ * the child forwards it. A hang-up returns and the broker unregisters the terminal from the
++ * closed end of the pair. */
++static void auth_relay_loop(int ctl, int relay, unsigned uid)
++{
++	unsigned user = uid / 100000;
++	char reg[64];
++	int reg_len = snprintf(reg, sizeof reg, "{\"t\":%u}\n", user);
++	if (reg_len > 0 && (size_t)reg_len < sizeof reg) {
++		ssize_t sent;
++		do
++			sent = send(relay, reg, (size_t)reg_len, MSG_NOSIGNAL);
++		while (sent < 0 && errno == EINTR);
++	}
++	long long seq = 1;
++	char pending[AUTH_NONCE_HEX + 1] = "";
++	struct pollfd fds[2] = { { ctl, POLLIN, 0 }, { relay, POLLIN, 0 } };
++	for (;;) {
++		fds[0].revents = fds[1].revents = 0;
++		int r = poll(fds, 2, -1);
++		if (r < 0) {
++			if (errno == EINTR)
++				continue;
++			return;
++		}
++		if (fds[1].revents & POLLIN) {
++			char buffer[256];
++			ssize_t g = recv(relay, buffer, sizeof buffer - 1, MSG_DONTWAIT);
++			if (g <= 0)
++				return; /* the broker is gone */
++			buffer[g] = 0;
++			struct json *j = json_parse(buffer);
++			const char *nonce = j ? json_string(j, "q") : NULL;
++			const char *tty = j ? json_string(j, "tty") : NULL;
++			char event[256];
++			if (j && nonce && tty
++				&& !auth_event_line(seq++, nonce, tty, event, sizeof event)) {
++				struct connection c = { .fd = ctl };
++				send_line(&c, event, -1);
++				snprintf(pending, sizeof pending, "%s", nonce);
++			}
++			if (j)
++				json_free(j);
++		}
++		if (fds[0].revents & POLLIN) {
++			char buf[256];
++			size_t len = 0;
++			for (;;) {
++				char ch;
++				ssize_t n = read(ctl, &ch, 1);
++				if (n <= 0)
++					return; /* the terminal hung up: the broker learns it from the pair */
++				if (ch == '\n')
++					break;
++				if (len + 1 < sizeof buf)
++					buf[len++] = ch;
++			}
++			buf[len] = 0;
++			struct json *j = json_parse(buf);
++			long long id = 0;
++			const char *cmd = j ? json_string(j, "cmd") : NULL;
++			const char *nonce = j ? json_string(j, "nonce") : NULL;
++			int ok = j ? json_bool(j, "ok", 0) : 0;
++			const char *reason = j ? json_string(j, "reason") : NULL;
++			if (!j || json_int(j, "id", &id) || !cmd || strcmp(cmd, "auth_result")) {
++				if (j)
++					json_free(j);
++				continue;
++			}
++			if (nonce && pending[0] /* the broker decides by the nonce, the channel only carries */) {
++				char result[256];
++				{
++					struct jw w;
++					jw_init(&w);
++					jw_begin_object(&w);
++					jw_key_string(&w, "r", nonce);
++					jw_key_bool(&w, "ok", ok);
++					if (!ok && reason)
++						jw_key_string(&w, "reason", reason);
++					jw_end_object(&w);
++					const char *text = jw_line(&w);
++					int carry = text && strlen(text) + 1 <= sizeof result;
++					if (carry)
++						memcpy(result, text, strlen(text) + 1);
++					jw_free(&w);
++					if (carry) {
++						size_t out = strlen(result);
++						ssize_t sent;
++						do
++							sent = send(relay, result, out, MSG_NOSIGNAL);
++						while (sent < 0 && errno == EINTR);
++					}
++				}
++				pending[0] = 0;
++			}
++			if (j)
++				json_free(j);
++			/* The ack only says the line arrived: PcTerminal sees its own sudo outcome. */
++			struct jw w;
++			jw_init(&w);
++			jw_begin_object(&w);
++			jw_key_int(&w, "id", id);
++			jw_key_bool(&w, "ok", 1);
++			jw_end_object(&w);
++			const char *line = jw_line(&w);
++			struct connection c = { .fd = ctl };
++			send_line(&c, line, -1);
++			jw_free(&w);
++		}
++		if (fds[0].revents & POLLHUP)
++			return;
++	}
++}
++
+ /* ---- accepting ------------------------------------------------------------------------- */
+ 
+ /* Root and the system app of any user (and, on a host trial, the daemon's own user). */
+@@ -159,19 +284,40 @@ static int read_trusted_peer(int fd, unsigned *uid)
+ 	return is_trusted_uid(cred.uid) || cred.uid == getuid() ? 0 : -1;
+ }
+ 
+-static void serve_child(struct server *s, int listener, int fd, unsigned uid)
++static void serve_child(struct server *s, int fd, unsigned uid, int relay)
+ {
+ 	struct connection c = { .fd = fd, .uid = uid };
+ 	signal(SIGCHLD, SIG_DFL);
+-	close(listener);
+ 	s->cancel_fd = fd;
+ 	s->has_cancel_fd = 1;
++	s->auth_relay = relay;
++	s->auth_channel = 0;
+ 	server_on_connect(s, uid);
+ 	serve_connection(s, &c);
++	if (c.became_channel)
++		auth_relay_loop(fd, relay, uid);
+ 	_exit(0);
+ }
+ 
+-static int serve(int listener, struct server *s)
++/* One datagram fd to the broker, in one message of its own: it adopts the end. */
++static void hand_to_broker(int to_broker, int fd)
++{
++	char byte = 'F';
++	struct iovec iov = { &byte, 1 };
++	char control[CMSG_SPACE(sizeof(int))];
++	struct msghdr msg = { NULL, 0, &iov, 1, control, sizeof control, 0 };
++	struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
++	cm->cmsg_level = SOL_SOCKET;
++	cm->cmsg_type = SCM_RIGHTS;
++	cm->cmsg_len = CMSG_LEN(sizeof(int));
++	memcpy(CMSG_DATA(cm), &fd, sizeof fd);
++	ssize_t sent;
++	do
++		sent = sendmsg(to_broker, &msg, MSG_NOSIGNAL);
++	while (sent < 0 && errno == EINTR);
++}
++
++static int serve(int listener, struct server *s, int broker_pair)
+ {
+ 	signal(SIGCHLD, SIG_IGN); /* connection processes reap themselves */
+ 	for (;;) {
+@@ -181,20 +327,41 @@ static int serve(int listener, struct server *s)
+ 			continue;
+ 		if (fd < 0)
+ 			return 1;
+-		if (!read_trusted_peer(fd, &uid) && fork() == 0)
+-			serve_child(s, listener, fd, uid);
++		/* L67: the child that becomes a terminal talks to the broker over its own pair. */
++		int pair[2] = { -1, -1 };
++		if (broker_pair >= 0) {
++			if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair))
++				pair[0] = pair[1] = -1;
++		}
++		if (!read_trusted_peer(fd, &uid) && fork() == 0) {
++			signal(SIGCHLD, SIG_DFL);
++			close(listener);
++			if (pair[0] >= 0)
++				close(pair[0]);
++			serve_child(s, fd, uid, pair[1] >= 0 ? pair[1] : -1);
++		}
+ 		close(fd);
++		if (pair[1] >= 0)
++			close(pair[1]);
++		if (pair[0] >= 0)
++			hand_to_broker(broker_pair, pair[0]);
+ 	}
+ }
+ 
+-/* init creates and binds /dev/socket/pc-containerd (pc-containerd.rc); listening is the service's job.
+- * init publishes it with every non-alphanumeric character of the name as "_". */
+-static int open_init_socket(void)
++/* init creates and binds /dev/socket/<name> (the .rc line of the service); listening is the
++ * service's job. init publishes it with every non-alphanumeric character of the name as "_". */
++static int open_init_named(const char *name)
+ {
+-	const char *env = getenv("ANDROID_SOCKET_pc_containerd");
+-	int fd = env ? atoi(env) : -1;
++	char env[64];
++	snprintf(env, sizeof env, "ANDROID_SOCKET_%s", name);
++	const char *value = getenv(env);
++	int fd = value ? atoi(value) : -1;
+ 	return fd >= 0 && !listen(fd, 8) ? fd : -1;
+ }
++static int open_init_socket(void)
++{
++	return open_init_named("pc-containerd");
++}
+ 
+ static int open_path_socket(const char *path)
+ {
+@@ -276,5 +443,26 @@ int main(int argc, char **argv)
+ 	}
+ 	if ((env->external_root || env->sys) && !is_rootless && fork() == 0)
+ 		watch_media(&s);
+-	return serve(listener, &s);
++	/* L67: the sudo authorisation. The broker owns the pc-auth socket and the pair that
++	 * reaches the terminals; without it the sudo of the containers stays closed (fail
++	 * closed): the PAM module reaches no socket and sudo exits. */
++	const char *auth_socket_path = find_option(argc, argv, "--auth-socket");
++	int auth_listener = auth_socket_path ? open_path_socket(auth_socket_path)
++		: open_init_named("pc-auth");
++	int broker_pair = -1;
++	int bp[2];
++	if (auth_listener >= 0 && socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, bp) == 0
++		&& fork() == 0) {
++		close(listener);
++		close(bp[0]);
++		auth_broker(auth_listener, bp[1]);
++		_exit(0);
++	}
++	if (auth_listener < 0)
++		fprintf(stderr, "pc-containerd: no pc-auth socket: the sudo of the containers stays closed\n");
++	else {
++		close(bp[1]);
++		broker_pair = bp[0];
++	}
++	return serve(listener, &s, broker_pair);
+ }
+diff --git a/containerd/src/mounts.c b/containerd/src/mounts.c
+index 481a695..6604b07 100644
+--- a/containerd/src/mounts.c
++++ b/containerd/src/mounts.c
+@@ -80,6 +80,16 @@ static void add_dev(struct plan *p, const struct plan_input *in)
+ 			s->is_file = HOST_DEVICES[i].is_file;
+ 		}
+ 	}
++	/* The sudo authorisation (PROTOCOL.md, "Sudo authorisation"): the socket the daemon's
++	 * broker serves, seen inside the container at the same path. A host root without it
++	 * skips it: the module then reaches no socket, and the sudo of the container stays
++	 * closed (fail closed). */
++	snprintf(source, sizeof source, "%s/socket/pc-auth", in->dev);
++	struct mount_step *auth = add(p, MOUNT_BIND, source, "/dev/socket/pc-auth");
++	if (auth) {
++		auth->is_optional = 1;
++		auth->is_file = 1;
++	}
+ }
+ 
+ void build_own_home_path(const char *media_root, unsigned user_id, const char *name, char *out, size_t cap)
+diff --git a/containerd/src/mounts.h b/containerd/src/mounts.h
+index 09e6fd9..f6d5e75 100644
+--- a/containerd/src/mounts.h
++++ b/containerd/src/mounts.h
+@@ -5,7 +5,7 @@
+ #pragma once
+ #include <stddef.h>
+ 
+-#define MOUNT_STEPS_MAX 32 /* build_mount_plan makes 29 at most */
++#define MOUNT_STEPS_MAX 32 /* build_mount_plan makes 30 at most (L67 adds the pc-auth socket) */
+ 
+ enum mount_kind {
+ 	MOUNT_PROC,    /* a proc of the container's pid namespace */
+diff --git a/containerd/src/server.c b/containerd/src/server.c
+index edfba62..1803642 100644
+--- a/containerd/src/server.c
++++ b/containerd/src/server.c
+@@ -1790,6 +1790,19 @@ static const char *handle_features(struct request *q)
+ 	return NULL;
+ }
+ 
++/* auth_serve (PROTOCOL.md, "Sudo authorisation"): this connection becomes its user's sudo
++ * channel; after this handler the child of the connection switches to the relay loop. */
++static const char *handle_auth_serve(struct request *q)
++{
++	if (q->s->auth_relay < 0)
++		return "io";
++	struct jw w;
++	begin_reply(q, &w);
++	send_reply(q, &w, -1);
++	q->s->auth_channel = 1;
++	return NULL;
++}
++
+ /* ---- dispatch --------------------------------------------------------------------------- */
+ 
+ static const struct {
+@@ -1797,7 +1810,7 @@ static const struct {
+ 	const char *(*handle)(struct request *);
+ } HANDLERS[] = {
+ 	{ "version", handle_version }, { "list", handle_list },	    { "create", handle_create }, { "start", handle_start },
+-	{ "provision", handle_provision }, { "stop", handle_stop },       { "delete", handle_delete }, { "rename", handle_rename }, { "exec", handle_exec },
++	{ "auth_serve", handle_auth_serve }, { "provision", handle_provision }, { "stop", handle_stop },       { "delete", handle_delete }, { "rename", handle_rename }, { "exec", handle_exec },
+ 	{ "resize", handle_resize },   { "apps", handle_apps },	    { "icon", handle_icon },	 { "stats", handle_stats },
+ 	{ "android_shell", handle_android_shell }, { "settings", handle_settings }, { "features", handle_features }, { "network", handle_network },
+ 	{ "export", handle_export }, { "import", handle_import }, { "kill", handle_kill },
+diff --git a/containerd/src/server.h b/containerd/src/server.h
+index 53cebb8..a73e737 100644
+--- a/containerd/src/server.h
++++ b/containerd/src/server.h
+@@ -11,6 +11,10 @@ struct server {
+ 	 * sends anything more or hangs up (PROTOCOL.md, "Cancelling"). */
+ 	int cancel_fd;
+ 	int has_cancel_fd;
++	/* The sudo channel of L67: the relay fd of this connection (the datagram pair the broker
++	 * owns the other end of), and whether auth_serve turned the connection into that relay. */
++	int auth_relay;
++	int auth_channel;
+ };
+ 
+ /* A reply or event line (ending in '\n') and the fd to attach to it, or -1. The callee owns the fd. */
+diff --git a/containerd/tests/test_auth.c b/containerd/tests/test_auth.c
+new file mode 100644
+index 0000000..e171586
+--- /dev/null
++++ b/containerd/tests/test_auth.c
+@@ -0,0 +1,118 @@
++/* The standing of the sudo authorisation (PROTOCOL.md, "Sudo authorisation"): the rate of
++ * L67, the request line of the module, the answer line of the terminal and the user of a
++ * peer, all on the host, without sockets. */
++#include "check.h"
++#include "auth.h"
++#include "json.h"
++
++#include <string.h>
++#include <unistd.h>
++
++static void the_rate_stands_three_a_minute_two_seconds_apart(void)
++{
++	struct auth_rate r;
++	auth_rate_init(&r);
++	char reason[32] = "";
++	CHECK(auth_rate(&r, 1000, reason, sizeof reason));
++	CHECK(auth_rate(&r, 2000, reason, sizeof reason) == 0); /* below the 2 s spacing */
++	CHECK(auth_rate(&r, 3500, reason, sizeof reason));
++	CHECK(auth_rate(&r, 4700, reason, sizeof reason) == 0);
++	CHECK(auth_rate(&r, 6100, reason, sizeof reason));
++	CHECK(auth_rate(&r, 9700, reason, sizeof reason) == 0); /* three inside the minute */
++	CHECK(!strcmp(reason, "rate_limited"));
++	CHECK(auth_rate(&r, 70000, reason, sizeof reason)); /* the minute rolled */
++}
++
++static void a_v1_request_with_a_fresh_nonce_parses(void)
++{
++	char nonce[AUTH_NONCE_HEX + 1], tty[64];
++	const char *line =
++		"{\"v\":1,\"nonce\":\"0011223344556677889900aabbccddee\",\"tty\":\"pts/12\"}";
++	CHECK(auth_parse_request(line, nonce, sizeof nonce, tty, sizeof tty) == 0);
++	CHECK(!strcmp(nonce, "0011223344556677889900aabbccddee"));
++	CHECK(!strcmp(tty, "pts/12"));
++}
++
++static void a_request_the_daemon_must_refuse_parses_not(void)
++{
++	char nonce[AUTH_NONCE_HEX + 1], tty[64];
++	const char *bad[] = {
++		"{\"v\":2,\"nonce\":\"0011223344556677889900aabbccddee\",\"tty\":\"pts\"}",
++		"{\"v\":1,\"nonce\":\"0011223344556677889900aabbccddee\"}",
++		"{\"v\":1,\"nonce\":\"0011\",\"tty\":\"pts\"}",
++		"{\"v\":1,\"nonce\":\"0011223344556677889900AABBCDDEE\",\"tty\":\"pts\"}",
++		"{\"v\":1,\"nonce\":\"0011223344556677889900AABBCDDEE\",\"tty\":\"pts\"}",
++	};
++	for (size_t i = 0; i < sizeof bad / sizeof *bad; i++)
++		CHECK(auth_parse_request(bad[i], nonce, sizeof nonce, tty, sizeof tty) == -1);
++}
++
++static void the_result_of_the_terminal_reads_back(void)
++{
++	int ok;
++	char reason[32];
++	const char *mine =
++		"{\"id\":4,\"cmd\":\"auth_result\",\"nonce\":\"0011223344556677889900aabbccddee\",\"ok\":true}";
++	CHECK(auth_validate_result(mine, "0011223344556677889900aabbccddee", &ok, reason, sizeof reason) == 0);
++	CHECK(ok == 1);
++	const char *refused =
++		"{\"id\":4,\"cmd\":\"auth_result\",\"nonce\":\"0011223344556677889900aabbccddee\",\"ok\":false,\"reason\":\"no_lock_screen\"}";
++	CHECK(auth_validate_result(refused, "0011223344556677889900aabbccddee", &ok, reason, sizeof reason) == 0);
++	CHECK(ok == 0 && !strcmp(reason, "no_lock_screen"));
++	const char *other =
++		"{\"id\":4,\"cmd\":\"auth_result\",\"nonce\":\"0011223344556677889900aabbccddff\",\"ok\":true}";
++	CHECK(auth_validate_result(other, "0011223344556677889900aabbccddee", &ok, reason, sizeof reason) == -1);
++	CHECK(auth_validate_result("{\"cmd\":\"auth_result\"}", "0011223344556677889900aabbccddee",
++		&ok, reason, sizeof reason) == -1);
++}
++
++static void one_reply_and_one_event_line_are_well_formed(void)
++{
++	char line[256];
++	CHECK(auth_reply_line("0011223344556677889900aabbccddee", 1, NULL, line, sizeof line) == 0);
++	struct json *j = json_parse(line);
++	CHECK(j != NULL);
++	CHECK(json_bool(j, "ok", 0) == 1);
++	long long version = 0;
++	CHECK(json_int(j, "v", &version) == 0 && version == PC_AUTH_VERSION);
++	json_free(j);
++	CHECK(auth_reply_line("0011223344556677889900aabbccddee", 0, "not_visible", line, sizeof line) == 0);
++	struct json *r = json_parse(line);
++	CHECK(r != NULL);
++	const char *got = json_string(r, "reason");
++	CHECK(got != NULL && !strcmp(got, "not_visible"));
++	json_free(r);
++	CHECK(auth_event_line(3, "0011223344556677889900aabbccddee", "pts/1", line, sizeof line) == 0);
++	struct json *e = json_parse(line);
++	CHECK(e != NULL);
++	long long id = -1;
++	CHECK(json_int(e, "id", &id) == 0 && id == 3);
++	const char *ev = json_string(e, "event");
++	CHECK(ev != NULL && !strcmp(ev, "auth_request"));
++	json_free(e);
++	/* every line of the broker ends with its newline: the readers split on it */
++	CHECK(line[strlen(line) - 1] == '\n');
++}
++
++static void a_peer_maps_to_its_user(void)
++{
++	CHECK(auth_user_of_peer(0) == 0);
++	CHECK(auth_user_of_peer((unsigned)getuid()) == 0);
++	const unsigned base = 2000000000u;
++	CHECK(auth_user_of_peer(base + 1000) == 0);
++	CHECK(auth_user_of_peer(base + 110001) == 1);
++	CHECK(auth_user_of_peer(base + 110000 + 1000) == 1);
++	CHECK(auth_user_of_peer(1001000) == -1);
++	CHECK(auth_user_of_peer(base + 65536 + 5) == 0); /* a mapped id, whatever its user */
++}
++
++int main(void)
++{
++	RUN(the_rate_stands_three_a_minute_two_seconds_apart);
++	RUN(a_v1_request_with_a_fresh_nonce_parses);
++	RUN(a_request_the_daemon_must_refuse_parses_not);
++	RUN(the_result_of_the_terminal_reads_back);
++	RUN(one_reply_and_one_event_line_are_well_formed);
++	RUN(a_peer_maps_to_its_user);
++	return CHECK_DONE();
++}
+diff --git a/containerd/tests/test_auth.py b/containerd/tests/test_auth.py
+new file mode 100644
+index 0000000..68e8990
+--- /dev/null
++++ b/containerd/tests/test_auth.py
+@@ -0,0 +1,140 @@
++"""The sudo authorisation against the real broker (PROTOCOL.md, "Sudo authorisation").
++
++Spawns pc-containerd with a control socket and a pc-auth socket, serves the sudo channel of
++one terminal over the control socket, and drives the module side of the pc-auth socket:
++the relay, the standing of L67 (no terminal, rate) and the reasons that come back.
++"""
++import json
++import os
++import socket
++import subprocess
++import tempfile
++import time
++import unittest
++from pathlib import Path
++
++HERE = Path(__file__).resolve().parent
++EXE = HERE.parent / "build/pc-containerd"
++
++
++def connect(path):
++    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++    sock.settimeout(5)
++    sock.connect(path)
++    return sock
++
++
++def send_json(sock, obj):
++    sock.sendall(json.dumps(obj).encode() + b"\n")
++
++
++def read_json(sock):
++    data = b""
++    while not data.endswith(b"\n"):
++        chunk = sock.recv(4096)
++        if not chunk:
++            raise AssertionError("hung up without a reply")
++        data += chunk
++    return json.loads(data)
++
++
++class AuthTest(unittest.TestCase):
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory()
++        root = Path(self.tmp.name)
++        for d in ("linux", "media/0", "wayland", "cgroup"):
++            (root / d).mkdir(parents=True)
++        self.ctl_path = str(root / "sock")
++        self.auth_path = str(root / "auth")
++        self.proc = subprocess.Popen(
++            [str(EXE), "--socket", self.ctl_path, "--auth-socket", self.auth_path,
++             "--root", str(root), "--rootless"])
++        for _ in range(100):
++            if os.path.exists(self.ctl_path) and os.path.exists(self.auth_path):
++                break
++            time.sleep(0.02)
++
++    def tearDown(self):
++        self.proc.kill()
++        self.proc.wait()
++        self.tmp.cleanup()
++
++    def channel(self):
++        ctl = connect(self.ctl_path)
++        send_json(ctl, {"id": 1, "cmd": "auth_serve"})
++        self.assertEqual({"id": 1, "ok": True}, read_json(ctl))
++        return ctl
++
++    def request(self, nonce):
++        sock = connect(self.auth_path)
++        sock.sendall(json.dumps(
++            {"v": 1, "nonce": nonce, "tty": "pts/3"}).encode() + b"\n")
++        return sock
++
++    def event_on(self, ctl):
++        ctl.settimeout(5)
++        data = b""
++        while not data.endswith(b"\n"):
++            data += ctl.recv(4096)
++        return json.loads(data)
++
++    def test_the_broker_relays_one_approval_to_the_terminal(self):
++        ctl = self.channel()
++        nonce = "0011223344556677889900aabbccddee"
++        sock = self.request(nonce)
++        event = self.event_on(ctl)
++        self.assertEqual("auth_request", event["event"])
++        self.assertEqual(nonce, event["nonce"])
++        self.assertEqual("pts/3", event["tty"])
++        self.assertIsInstance(event["id"], int)
++        send_json(ctl, {"id": 2, "cmd": "auth_result", "nonce": nonce, "ok": True})
++        ack = read_json(ctl)
++        self.assertEqual(True, ack["ok"])
++        reply = read_json(sock)
++        self.assertEqual({"v": 1, "nonce": nonce, "ok": True}, reply)
++
++    def test_requests_of_a_user_without_terminal_are_refused(self):
++        nonce = "0011223344556677889900aabbccddee"
++        sock = self.request(nonce)
++        reply = read_json(sock)
++        self.assertEqual({"v": 1, "nonce": nonce, "ok": False, "reason": "no_terminal"}, reply)
++
++    def test_the_terminal_hides_itself_before_answering(self):
++        ctl = self.channel()
++        nonce = "0011223344556677889900aabbccddee"
++        sock = self.request(nonce)
++        self.event_on(ctl)
++        send_json(ctl, {"id": 2, "cmd": "auth_result", "nonce": nonce,
++                        "ok": False, "reason": "not_visible"})
++        read_json(ctl)
++        reply = read_json(sock)
++        self.assertEqual({"v": 1, "nonce": nonce, "ok": False, "reason": "not_visible"}, reply)
++
++    def test_requests_come_two_seconds_apart(self):
++        ctl = self.channel()
++        nonce = "0011223344556677889900aabbccddee"
++        sock = self.request(nonce)
++        self.event_on(ctl)
++        send_json(ctl, {"id": 2, "cmd": "auth_result", "nonce": nonce, "ok": True})
++        read_json(ctl)
++        read_json(sock)
++        sock2 = self.request(nonce)
++        reply = read_json(sock2)
++        self.assertEqual(False, reply["ok"])
++        self.assertEqual("rate_limited", reply["reason"])
++
++    def test_a_result_of_another_nonce_is_refused(self):
++        ctl = self.channel()
++        nonce = "0011223344556677889900aabbccddee"
++        sock = self.request(nonce)
++        self.event_on(ctl)
++        send_json(ctl, {"id": 2, "cmd": "auth_result", "nonce": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
++                        "ok": True})
++        read_json(ctl)
++        reply = read_json(sock)
++        self.assertEqual(False, reply["ok"])
++        self.assertEqual("refused", reply["reason"])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/containerd/tests/test_mounts.c b/containerd/tests/test_mounts.c
+index 284b38f..5c542ba 100644
+--- a/containerd/tests/test_mounts.c
++++ b/containerd/tests/test_mounts.c
+@@ -42,6 +42,10 @@ static void builds_the_plan_for_one_user(void)
+ 	      !strcmp(steps[kgsl].source, "/dev/kgsl-3d0"));
+ 	int null = find_step("/dev/null");
+ 	CHECK(null >= 0 && steps[null].kind == MOUNT_BIND && steps[null].is_file && !steps[null].is_optional);
++	/* the sudo authorisation socket the PAM module of the container reaches (PROTOCOL.md) */
++	int auth_sock = find_step("/dev/socket/pc-auth");
++	CHECK(auth_sock > null && steps[auth_sock].kind == MOUNT_BIND && steps[auth_sock].is_file &&
++	      steps[auth_sock].is_optional && !strcmp(steps[auth_sock].source, steps[auth_sock].target));
+ 	int dev = find_step("/dev"), pts = find_step("/dev/pts");
+ 	CHECK(dev >= 0 && dev < null && dev < pts && steps[dev].kind == MOUNT_TMPFS);
+ 	CHECK(pts >= 0 && steps[pts].kind == MOUNT_DEVPTS && strstr(steps[pts].options, "newinstance"));
