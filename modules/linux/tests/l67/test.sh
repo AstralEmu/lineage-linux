@@ -202,10 +202,11 @@ sed -i 's/auth required/auth sufficient/' "$suff/etc/pam.d/sudo"
 pack "$suff" "$suff.img"; expect_refused "a sufficient (skippable) module" "$suff.img"
 
 rootpw="$work/img-rootpw"; cp -a "$rootfx" "$rootpw"
-printf 'root:\$6\$rounds\$x\$hash\$hash::0:::::
-' | sed 's/\$hash\$hash/x\$x/' > "$rootpw/etc/shadow"
-printf 'root:\$6\$x\$y::0:::::
-' > "$rootpw/etc/shadow"
+printf 'root:!:0:::::' > "$rootpw/etc/shadow"
+python3 - "$rootpw/etc/shadow" <<'PY'
+import sys
+open(sys.argv[1], "w").write("root:" + chr(36) + "6" + "\\$" + "x\\$" + "y::0:::::\n")
+PY
 pack "$rootpw" "$rootpw.img"; expect_refused "a usable root password" "$rootpw.img"
 
 printf 'l67: all green
