@@ -170,6 +170,7 @@ def e(w):
     _, missing = w.need("README.md", "aliases disabled", "walks every holder")
     return missing
 
+
 @check("F", "the ShortcutSync class envelope survives the patch set")
 def f(w):
     text = w.read(SHORTCUT_SYNC)
@@ -179,8 +180,10 @@ def f(w):
     failures = []
     for close, nxt in itertools.pairwise(lines):
         if close == "    }" and nxt == "    }":
-            failures.append("two '    }' lines in a row close the class early "
-                            "(no standalone kotlinc in this environment: the ROM build stays the compile)")
+            failures.append(
+                "two '    }' lines in a row close the class early "
+                "(no standalone kotlinc in this environment: the ROM build stays the compile)"
+            )
             break
     last = lines[-1] if lines else ""
     if last != "}":
