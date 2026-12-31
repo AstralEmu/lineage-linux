@@ -1,0 +1,33 @@
+# Maintainer: Astraloid apk repository <apk-repo@astraloid.invalid>
+pkgname=pc-auth
+pkgver=1.0.0
+pkgrel=0
+pkgdesc="PAM module that asks the device credential (PcTerminal) for every sudo of a container"
+url="https://github.com/AstralEmu/lineage-linux"
+arch="aarch64"
+license="Apache-2.0"
+depends="linux-pam"
+makedepends="linux-pam-dev"
+source="pam_pc_auth.c"
+builddir="$srcdir"
+
+build() {
+	cd "$builddir"
+	# The module is dlopened: its PAM symbols come from the loading application,
+	# no libpam link of its own.
+	$CC $CFLAGS -Wall -Wextra -Werror -fPIC -shared -o pam_pc_auth.so \
+		"$srcdir/pam_pc_auth.c" $LDFLAGS
+}
+
+check() {
+	# The suite of the repository (modules/linux/tests/l67) drives the behaviour;
+	# the package check keeps the flags the module must hold.
+	cd "$builddir"
+	$CC $CFLAGS -Wall -Wextra -Werror -fPIC -shared -o /dev/null \
+		"$srcdir/pam_pc_auth.c" $LDFLAGS
+}
+
+package() {
+	cd "$builddir"
+	install -Dm644 pam_pc_auth.so "$pkgdir"/usr/lib/security/pam_pc_auth.so
+}

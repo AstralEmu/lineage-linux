@@ -58,9 +58,28 @@ grep -Fq "/run/pc-wayland" "$work/root/usr/lib/tmpfiles.d/30-pc-containerd.conf"
 grep -Fq "/run/pc-x11" "$work/root/usr/lib/tmpfiles.d/30-pc-containerd.conf" \
 	|| die "tmpfiles.d does not create /run/pc-x11 (the mount point of the X11 bundle)"
 ok container-dirs
-grep -Fq "%sudo ALL=(ALL) NOPASSWD: ALL" "$work/root/etc/sudoers.d/50-pc-no-passwd" 2>/dev/null \
-	|| die "the passwordless sudo of the container user is not configured"
-ok sudo
+sudoers=$work/root/etc/sudoers.d/50-pc-auth
+[ -f "$sudoers" ] || die "the sudoers of the container user is missing (etc/sudoers.d/50-pc-auth)"
+grep -Fq '%sudo ALL=(ALL) ALL' "$sudoers" \
+	|| die "the group rule of sudoers is not the authenticated one (L67)"
+grep -Fq "Defaults timestamp_timeout=0" "$sudoers" \
+	|| die "sudo caches the authorisation: one approval must stand for one command (timestamp_timeout=0)"
+if grep -rqI 'NOPASSWD\|!authenticate' "$work/root/etc/sudoers" "$work/root/etc/sudoers.d" 2>/dev/null; then
+	die "a passwordless rule remains in the sudoers of the image"
+fi
+pamconf=$work/root/etc/pam.d/sudo
+[ -f "$pamconf" ] || die "the PAM stack of sudo is missing (etc/pam.d/sudo)"
+grep -Eq '^auth[[:space:]]+required[[:space:]]+pam_pc_auth\.so[[:space:]]*$' "$pamconf" \
+	|| die "the PAM stack of sudo does not require pam_pc_auth.so"
+[ -f "$work/root/usr/lib/security/pam_pc_auth.so" ] \
+	|| die "the pc-auth PAM module is missing from the image (usr/lib/security/pam_pc_auth.so)"
+rootpw=$(awk -F: '$1 == "root" { print $2 }' "$work/root/etc/shadow" 2>/dev/null)
+[ -n "$rootpw" ] || die "root's shadow entry is missing"
+case $rootpw in
+	'!'*|'*'*) ;;
+	*) die "root's shadow carries a usable password; the container keeps it locked" ;;
+esac
+ok sudo-auth
 grep -Eq 'ID_LIKE="?alpine' "$work/root/etc/os-release" || die "the os-release is not Alpine based"
 [ -f "$work/root/etc/machine-id" ] || die "etc/machine-id is missing (systemd firstboot needs it)"
 ok os-release

@@ -83,6 +83,13 @@ make_fixture() { # <root>
 	: > "$1/etc/apk/keys/build.postmarketos.org.rsa.pub"
 	: > "$1/etc/apk/keys/alpine-devel@lists.alpinelinux.org-66ba20fe.rsa.pub"
 	printf "d /run/pc-wayland 0777 root root -\nd /run/pc-x11 0777 root root -\n" > "$1/usr/lib/tmpfiles.d/30-pc-containerd.conf"
+	# L67: the sudo of the container asks the device credential, one approval per command;
+	# the passwordless file stays in the fixture only for its own red case below.
+	printf '%s\n' '%sudo ALL=(ALL) ALL' 'Defaults timestamp_timeout=0' > "$1/etc/sudoers.d/50-pc-auth"
+	printf '%s\n' 'auth required pam_pc_auth.so' 'account required pam_permit.so' \
+		'password required pam_deny.so' 'session required pam_permit.so' > "$1/etc/pam.d/sudo"
+	: > "$1/usr/lib/security/pam_pc_auth.so"
+	printf 'root:!::0:::::\n' > "$1/etc/shadow"
 	printf '%s\n' '%sudo ALL=(ALL) NOPASSWD: ALL' > "$1/etc/sudoers.d/50-pc-no-passwd"
 	printf "ID=nura\nID_LIKE=alpine\n" > "$1/etc/os-release"
 	: > "$1/etc/machine-id"
@@ -147,6 +154,24 @@ cp -a "$rootfx" "$work/fx-no-filter"
 rm "$work/fx-no-filter/usr/libexec/apk-first-filter"
 pack_fixture "$work/fx-no-filter" "$nofilter"
 expect_failure "no apk-first filter" bash image/verify-image.sh "$nofilter"
+
+nopass=$work/fx-nopass/images/postmarketos/26.12/arm64/default/x
+cp -a "$rootfx" "$work/fx-nopass"
+printf '%s\n' '%sudo ALL=(ALL) NOPASSWD: ALL' > "$work/fx-nopass/etc/sudoers.d/50-pc-auth"
+pack_fixture "$work/fx-nopass" "$nopass"
+expect_failure "passwordless sudoers" bash image/verify-image.sh "$nopass"
+
+suff=$work/fx-suff/images/postmarketos/26.12/arm64/default/x
+cp -a "$rootfx" "$work/fx-suff"
+sed -i 's/auth required/auth sufficient/' "$work/fx-suff/etc/pam.d/sudo"
+pack_fixture "$suff" "$suff.img"
+expect_failure "skippable PAM module" bash image/verify-image.sh "$suff.img"
+
+nomod=$work/fx-nomod/images/postmarketos/26.12/arm64/default/x
+cp -a "$rootfx" "$work/fx-nomod"
+rm "$work/fx-nomod/usr/lib/security/pam_pc_auth.so"
+pack_fixture "$nomod" "$nomod.img"
+expect_failure "missing PAM module" bash image/verify-image.sh "$nomod.img"
 
 badsum=$work/fx-badsum/images/postmarketos/26.12/arm64/default/x
 pack_fixture "$rootfx" "$badsum"

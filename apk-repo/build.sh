@@ -38,7 +38,8 @@ rm -rf "$work" "$out/repodest" "$out/site"
 recipes="$work/apk"
 mkdir -p "$recipes" "$out/repodest" "$out/site" "$srcdest"
 cp "$repo/apk-repo/apkrepo.py" "$work/"
-for pkg in fex-emu steam-runtime-arm64 steam turnip-kgsl; do
+# pc-auth rides the list: the image asks it for the PAM module of sudo (L67).
+for pkg in fex-emu steam-runtime-arm64 steam turnip-kgsl pc-auth; do
 	mkdir -p "$recipes/$pkg"
 	cp -a "$repo/apk-repo/$pkg/." "$recipes/$pkg/"
 done
@@ -66,7 +67,7 @@ run_builder "python3 $work/apkrepo.py resolve $recipes $srcdest"
 # abuild must not run with -q: quiet mode swallows the "Build complete" message
 # and the repository-index messages, so a failure after "Create &lt;pkg&gt;.apk"
 # cannot be diagnosed from the job log.
-for pkg in fex-emu steam-runtime-arm64 steam turnip-kgsl; do
+for pkg in fex-emu steam-runtime-arm64 steam turnip-kgsl pc-auth; do
 	echo "==> building $pkg"
 	run_builder "cd $recipes/$pkg && SRCDEST=$srcdest REPODEST=$out/repodest PACKAGER_PRIVKEY=/home/builder/.keys/linux-android.rsa PACKAGER_PUBKEY=/home/builder/.keys/linux-android.rsa.pub abuild -d"
 done
@@ -84,7 +85,7 @@ for package in "$apk_dir"/*.apk; do
 	count=$((count + 1))
 	apk verify "$package" >/dev/null || { echo "error: $package is not validly signed" >&2; exit 1; }
 done
-[ "$count" -eq 4 ] || { echo "error: expected 4 packages, found $count" >&2; exit 1; }
+[ "$count" -eq 5 ] || { echo "error: expected 5 packages, found $count" >&2; exit 1; }
 apk verify "$apk_dir/APKINDEX.tar.gz" >/dev/null || { echo "error: APKINDEX.tar.gz is not validly signed" >&2; exit 1; }
 
 mkdir -p "$out/site/apk/aarch64"
