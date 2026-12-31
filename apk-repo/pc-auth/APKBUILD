@@ -9,6 +9,7 @@ license="Apache-2.0"
 depends="linux-pam"
 makedepends="linux-pam-dev"
 source="pam_pc_auth.c"
+sha512sums="a1ec176bf44e840a871d6c0195863d62a3de958db20536ca51f1924d4182b200193c8b2da6e0b083a6a2888d1b075f9371a9ef1652898163eae1768219d913cd  pam_pc_auth.c"
 builddir="$srcdir"
 
 build() {
