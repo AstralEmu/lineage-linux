@@ -25,8 +25,10 @@ first run, the supply refuses loud instead of placing an unchecked archive.
 - `vendor/extra/pc-image/image/image.mk`: the product copy lines of that exact resolved
   serial (generated, never by hand).
 - The image lands at `/system_ext/pc-image`, where the daemon's provisioning (`pc-containerd`
-  0008) picks it at first boot: one container per user named after the image's distro,
-  extracted after the archive's sums verify, nothing left behind on any refusal.
+  0012) picks it at first boot: one container per user named after the image's distro,
+  extracted after the archive's sums verify, nothing left behind on any refusal. Every attempt
+  appends one outcome line to `/data/linux/provision.log`: the init service loses the daemon's
+  stderr, so the reason a first boot provisions nothing stays readable on the device.
 
 One step in a caller's workflow:
 

@@ -1,0 +1,82 @@
+diff --git a/core/java/com/android/internal/policy/DesktopModeCompatPolicy.java b/core/java/com/android/internal/policy/DesktopModeCompatPolicy.java
+--- a/core/java/com/android/internal/policy/DesktopModeCompatPolicy.java
++++ b/core/java/com/android/internal/policy/DesktopModeCompatPolicy.java
+@@ -63,6 +63,17 @@
+ 
+     public Supplier<String> mDefaultHomePackageSupplier;
+ 
++    /**
++     * The activity property naming the apps that draw their own window decoration (title
++     * bar): PcWayland windows, whose clients carry GTK4 and libadwaita header bars. The app
++     * declares it in its manifest; desktop windowing gives such tasks no caption of its own.
++     */
++    public static final String PROPERTY_SELF_DECORATED =
++            "org.lineageos.desktop.PROPERTY_SELF_DECORATED";
++
++    /** Cached answers of {@link #isAppSelfDecorated}, keyed by flattened component. */
++    private final Map<String, Boolean> mSelfDecoratedCache = new HashMap<>();
++
+     public DesktopModeCompatPolicy(@NonNull Context context) {
+         mContext = context;
+         mSystemUiPackage = context.getResources().getString(R.string.config_systemUi);
+@@ -83,6 +94,32 @@
+     public void setDefaultHomePackageSupplier(
+             @NonNull Supplier<String> defaultHomePackageSupplier) {
+         mDefaultHomePackageSupplier = defaultHomePackageSupplier;
++    }
++
++    /**
++     * Whether the task's app draws its own window decoration: its root activity declares
++     * the {@link #PROPERTY_SELF_DECORATED} activity property. Desktop windowing then gives
++     * the task no caption of its own: the client's title bar moves, resizes, maximizes and
++     * minimizes the window. An unreadable property reads as not self-decorated: the default
++     * keeps the system caption.
++     */
++    public boolean isAppSelfDecorated(@NonNull TaskInfo taskInfo) {
++        final ComponentName component = taskInfo.realActivity != null
++                ? taskInfo.realActivity
++                : taskInfo.baseActivity;
++        if (component == null) {
++            return false;
++        }
++        final String key = component.flattenToString();
++        final Boolean cached = mSelfDecoratedCache.get(key);
++        if (cached != null) {
++            return cached;
++        }
++        final PackageManager.Property property = getPackageManager().getProperty(
++                PROPERTY_SELF_DECORATED, component);
++        final boolean selfDecorated = property != null && property.getBoolean();
++        mSelfDecoratedCache.put(key, selfDecorated);
++        return selfDecorated;
+     }
+ 
+     @NonNull
+diff --git a/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DefaultWindowDecoration.kt b/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DefaultWindowDecoration.kt
+--- a/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DefaultWindowDecoration.kt
++++ b/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DefaultWindowDecoration.kt
+@@ -489,6 +489,9 @@
+             when {
+                 !shouldCreateCaption -> CaptionController.CaptionType.NO_CAPTION
+                 isPinnedLayer -> CaptionController.CaptionType.APP_PINNED
++                taskInfo.isFreeform &&
++                    desktopModeCompatPolicy.isAppSelfDecorated(taskInfo) ->
++                    CaptionController.CaptionType.NO_CAPTION
+                 taskInfo.isFreeform -> CaptionController.CaptionType.APP_HEADER
+                 isFullscreenDesktop(taskInfo) -> CaptionController.CaptionType.FULLSCREEN_HEADER
+                 else -> CaptionController.CaptionType.APP_HANDLE
+diff --git a/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecorViewModel.java b/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecorViewModel.java
+--- a/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecorViewModel.java
++++ b/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecorViewModel.java
+@@ -1811,6 +1811,11 @@
+                 && DesktopExperienceFlags.ENABLE_ADD_WINDOW_DECORATION_TO_ALL_TASKS.isTrue()) {
+             return true;
+         }
++        if (mDesktopModeCompatPolicy.isAppSelfDecorated(taskInfo)) {
++            // The app draws its own title bar (PcWayland windows) and drives move, resize,
++            // maximize and minimize itself: the legacy Android caption or handle is dropped.
++            return false;
++        }
+         return mCaptionVisibilityHelper.shouldCreateCaption(taskInfo,
+                 /* isKeyguardVisAndOccluded */ false);
+     }

@@ -37,14 +37,16 @@ packages_graphics() { # L55: the Vulkan stack of the containers. turnip-kgsl rid
 	# enabled: apk refuses a package that none of the enabled repositories serves
 	printf "vulkan-loader,vulkan-tools"
 }
-packages_appstore() { # L38: the app store slice; discover and its native apk backend come from Alpine v3.25 community
-	# (the pairing of the pmOS v26.12 channel, channels.cfg branch_aports=3.25-stable).
+packages_appstore() { # L60: the app store slice; discover and its native apk backend come from Alpine v3.25 community
+	# (the pairing of the pmOS v26.12 channel, channels.cfg branch_aports=3.25-stable). Flatpak
+	# and its Discover backend fall back to Flathub for what the apk sources do not serve; the
+	# apk-first filter (image/apk-first-filter.sh) keeps the apk source ahead where both serve.
 	# No PackageKit: no packagekit* is served by pmOS v26.12 or Alpine v3.25 (grepped 2026-12-22);
-	# discover-backend-apk reads apk directly. The image deliberately ships no Flatpak and no Steam:
-	# the app store of the image is discover over apk and the project apk repository below.
-	printf "discover,discover-backend-apk"
+	# discover-backend-apk reads apk directly. Steam stays out of the image.
+	printf "discover,discover-backend-apk,flatpak,flatpak-lang,discover-backend-flatpak"
 }
 packages=$(packages_postmarketos),$(packages_appstore),$(packages_graphics)
+flatpak_remote_url=https://dl.flathub.org/repo/flathub.flatpakrepo # the Flathub fallback (L60); empty skips the remote and the filter
 apk_repo=https://astralemu.github.io/lineage-linux/apk/aarch64/
 apk_repo_key=
 apk_repo_key_name=
@@ -57,6 +59,7 @@ while (( $# > 0 )); do
 		--out) out_dir=$2; shift 2 ;;
 		--channel) channel_arg=$2; shift 2 ;;
 		--packages) packages=$2; shift 2 ;;
+		--flatpak-remote-url) flatpak_remote_url=$2; shift 2 ;;
 		--apk-repo) apk_repo=$2; shift 2 ;;
 		--apk-repo-key) apk_repo_key=$2; shift 2 ;;
 		--apk-repo-key-name) apk_repo_key_name=$2; shift 2 ;;
@@ -201,6 +204,33 @@ printf "d /run/pc-wayland 0777 root root -\nd /run/pc-x11 0777 root root -\n" \
 printf '%s\n' '%sudo ALL=(ALL) NOPASSWD: ALL' > "$share/sudoers-pc"
 cp "$cache/pmos.pub" "$share/pmos.pub"
 [ "$apk_repo_policy" = enabled ] && cp "$cache/apk-repo.pub" "$share/apk-repo.pub"
+if [ -n "$flatpak_remote_url" ]; then
+	printf '%s\n' \
+		'[Unit]' \
+		'Description=apk-first: the applications the apk sources serve leave the Flathub catalog' \
+		'ConditionPathIsExecutable=/usr/libexec/apk-first-filter' \
+		'After=network-online.target' \
+		'Wants=network-online.target' \
+		'' \
+		'[Service]' \
+		'Type=oneshot' \
+		'ExecStart=/usr/libexec/apk-first-filter' \
+		'[Install]' \
+		'WantedBy=multi-user.target' > "$share/apk-first-filter.service"
+	printf '%s\n' \
+		'[Unit]' \
+		'Description=apk-first: the filter again when flatpak refreshes appstream metadata' \
+		'' \
+		'[Path]' \
+		'PathChanged=/var/lib/flatpak/appstream' \
+		'PathChanged=/var/lib/flatpak/appstream/flathub' \
+		'PathChanged=/var/lib/flatpak/appstream/flathub/%ARCH%' \
+		'Unit=apk-first-filter.service' \
+		'' \
+		'[Install]' \
+		'WantedBy=multi-user.target' > "$share/apk-first-filter.path"
+	cp "$here/apk-first-filter.sh" "$share/apk-first-filter"
+fi
 date -u "+%Y-%m-%d %H:%M:%S" > "$share/hostdate"
 
 # ---- steps ---------------------------------------------------------------------------------
@@ -210,7 +240,8 @@ http_pid=$!
 trap 'kill "$http_pid" 2>/dev/null || true' EXIT
 export VM_SHARE=$share
 python3 "$here/gen_steps.py" --out "$share/steps.json" \
-	--packages "$packages" --http-base "http://10.0.2.2:$port"
+	--packages "$packages" --http-base "http://10.0.2.2:$port" \
+	--flatpak-remote-url "$flatpak_remote_url"
 log=$cache/vm-build.log
 python3 "$here/vmdrive.py" "$nb/boot/vmlinuz-lts" "$nb/boot/initramfs-lts" \
 	"$log" "$share/steps.json" "http://10.0.2.2:$port/netboot/boot/modloop-lts" "$boot_timeout"
