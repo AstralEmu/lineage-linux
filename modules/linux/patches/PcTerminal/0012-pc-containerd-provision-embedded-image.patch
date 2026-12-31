@@ -1,8 +1,90 @@
+diff --git a/containerd/src/backup.c b/containerd/src/backup.c
+index 96f4c1b..1a27c62 100644
+--- a/containerd/src/backup.c
++++ b/containerd/src/backup.c
+@@ -3,7 +3,9 @@
+ 
+ #include <errno.h>
+ #include <fcntl.h>
++#include <signal.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+ #include <zstd.h>
+@@ -104,13 +106,47 @@ static void run_zstd_child(int in_fd, int out_fd)
+ 	}
+ }
+ 
++/* The disposition of one decode span. main.c arms SIGCHLD SIG_IGN to bury its detached children
++ * (the provisioning child of the first boot), and SIG_IGN reaps a terminated child behind
++ * waitpid's back: the decoder child spawned here is only waited on once its stream is drained.
++ * Inside the span the children of this process are reaped by wait_zstd_reader only, and the wait
++ * re-arms the disposition it found. One decoder child at a time: the server is a single-threaded
++ * poll loop. A child that ends exactly inside a span is buried at the daemon's exit. */
++static int span_reaps_children;
++
++static void span_begins(void)
++{
++	struct sigaction was;
++	memset(&was, 0, sizeof was);
++	span_reaps_children = !sigaction(SIGCHLD, NULL, &was) && was.sa_handler == SIG_IGN;
++	if (span_reaps_children) {
++		struct sigaction plain;
++		memset(&plain, 0, sizeof plain);
++		plain.sa_handler = SIG_DFL;
++		sigaction(SIGCHLD, &plain, NULL);
++	}
++}
++
++static void span_ends(void)
++{
++	if (!span_reaps_children)
++		return;
++	span_reaps_children = 0;
++	struct sigaction ignored;
++	memset(&ignored, 0, sizeof ignored);
++	ignored.sa_handler = SIG_IGN;
++	sigaction(SIGCHLD, &ignored, NULL);
++}
++
+ int open_zstd_reader(int in_fd, int *pid)
+ {
+ 	int pipes[2];
+ 	if (pipe2(pipes, O_CLOEXEC))
+ 		return -1;
++	span_begins();
+ 	pid_t child = fork();
+ 	if (child < 0) {
++		span_ends();
+ 		close(pipes[0]);
+ 		close(pipes[1]);
+ 		return -1;
+@@ -128,7 +164,10 @@ int wait_zstd_reader(int pid)
+ {
+ 	int status = 0;
+ 	while (waitpid(pid, &status, 0) < 0)
+-		if (errno != EINTR)
++		if (errno != EINTR) {
++			span_ends();
+ 			return -1;
++		}
++	span_ends();
+ 	return WIFEXITED(status) && !WEXITSTATUS(status) ? 0 : -1;
+ }
 diff --git a/containerd/src/main.c b/containerd/src/main.c
-index 811c893..d74c0f2 100644
+index 811c893..f06fde1 100644
 --- a/containerd/src/main.c
 +++ b/containerd/src/main.c
-@@ -19,6 +19,7 @@
+@@ -9,6 +9,7 @@
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
++#include <limits.h>
+ #include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -19,6 +20,7 @@
  
  #include "ids.h"
  #include "media.h"
@@ -10,7 +92,7 @@ index 811c893..d74c0f2 100644
  #include "server.h"
  
  #define LINE_MAX_BYTES 65536
-@@ -250,7 +251,20 @@ int main(int argc, char **argv)
+@@ -250,7 +252,28 @@ int main(int argc, char **argv)
  		return 1;
  	}
  	signal(SIGPIPE, SIG_IGN);
@@ -26,18 +108,26 @@ index 811c893..d74c0f2 100644
 +		provision_dir = PROVISION_DIR_DEFAULT;
 +	if (provision_dir && fork() == 0) {
 +		struct store provision_store = { .data_root = env->data_root };
++		/* One line per attempt in the data root: the stderr of the init service is lost on the
++		 * device, and the reason a first boot provisions nothing must stay readable. */
++		char log_path[PATH_MAX];
++		const char *provision_log = env->data_root &&
++					    snprintf(log_path, sizeof log_path, "%s/provision.log", env->data_root) <
++						    (int)sizeof log_path
++				    ? log_path
++				    : NULL;
 +		int made = 0;
-+		_exit(provision_boot(ops, provision_dir, &provision_store, 0, &made));
++		_exit(provision_boot(ops, provision_dir, &provision_store, 0, &made, provision_log));
 +	}
  	if ((env->external_root || env->sys) && !is_rootless && fork() == 0)
  		watch_media(&s);
  	return serve(listener, &s);
 diff --git a/containerd/src/provision.c b/containerd/src/provision.c
 new file mode 100644
-index 0000000..651ae40
+index 0000000..8c2bcc4
 --- /dev/null
 +++ b/containerd/src/provision.c
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,366 @@
 +#define _GNU_SOURCE
 +#include "provision.h"
 +
@@ -80,6 +170,31 @@ index 0000000..651ae40
 +	vfprintf(stderr, fmt, ap);
 +	fputc('\n', stderr);
 +	va_end(ap);
++}
++
++/* One outcome line per attempt, appended to the provision log: the init service loses the stderr
++ * of its services, so the reason a first boot provisions nothing (or failed) stays readable next
++ * to the containers. Best effort: a lost line is a lost entry, never a failed provision. */
++static void log_outcome(const char *path, const char *fmt, ...)
++{
++	if (!path)
++		return;
++	char body[192], line[256];
++	va_list ap;
++	va_start(ap, fmt);
++	int n = vsnprintf(body, sizeof body, fmt, ap);
++	va_end(ap);
++	if (n < 0 || (size_t)n >= sizeof body)
++		return; /* a truncated outcome is not a faithful outcome; say() carried it to stderr */
++	int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
++	if (fd < 0)
++		return;
++	int len = snprintf(line, sizeof line, "%ld %s\n", (long)time(NULL), body);
++	if (len > 0 && len < (int)sizeof line) {
++		ssize_t written = write(fd, line, (size_t)len);
++		(void)written; /* best effort by contract */
++	}
++	close(fd);
 +}
 +
 +int provision_image_arch(char *out, size_t cap)
@@ -266,7 +381,8 @@ index 0000000..651ae40
 +	return 0;
 +}
 +
-+int provision_boot(const struct sys_ops *ops, const char *dir, struct store *st, unsigned user, int *provisioned)
++int provision_boot(const struct sys_ops *ops, const char *dir, struct store *st, unsigned user, int *provisioned,
++		   const char *log_path)
 +{
 +	*provisioned = 0;
 +	char index_path[PATH_MAX];
@@ -275,20 +391,24 @@ index 0000000..651ae40
 +	if (read_text_file(index_path, text, sizeof text)) {
 +		if (errno != ENOENT)
 +			say("%s: %s", index_path, strerror(errno));
++		log_outcome(log_path, "user=%u absent reason=no-embedded-index", user);
 +		return 0; /* no embedded image: a host trial or a ROM without the module */
 +	}
 +	char arch[ARCH_MAX];
 +	if (provision_image_arch(arch, sizeof arch)) {
 +		say("no distro image architecture runs on this machine");
++		log_outcome(log_path, "user=%u absent reason=no-image-architecture", user);
 +		return 0;
 +	}
 +	struct image image;
 +	if (!pick_image(text, arch, &image)) {
 +		say("%s carries no %s image", index_path, arch);
++		log_outcome(log_path, "user=%u absent reason=index-has-no-single-default-image-of-arch-%s", user, arch);
 +		return 0;
 +	}
 +	if (!is_valid_name(image.distro)) {
 +		say("%s: distro %s is not a container name", index_path, image.distro);
++		log_outcome(log_path, "user=%u failed reason=distro-is-not-a-container-name", user);
 +		return -1;
 +	}
 +	/* parse_index_line already dropped the trailing '/' of the index line */
@@ -296,26 +416,31 @@ index 0000000..651ae40
 +	size_t dir_len = strlen(dir), path_len = strlen(image.path);
 +	if (dir_len + path_len + 1 > sizeof image_dir) {
 +		say("%s%s: the embedded image path does not fit", dir, image.path);
++		log_outcome(log_path, "user=%u failed reason=the-image-path-does-not-fit", user);
 +		return -1;
 +	}
 +	memcpy(image_dir, dir, dir_len);
 +	memcpy(image_dir + dir_len, image.path, path_len + 1);
 +	if (join_image_path(archive, sizeof archive, image_dir, IMAGE_TAG)) {
 +		say("%s: the %s path does not fit", image_dir, IMAGE_TAG);
++		log_outcome(log_path, "user=%u failed reason=the-image-path-does-not-fit", user);
 +		return -1;
 +	}
 +	if (join_image_path(sums, sizeof sums, image_dir, SUMS_NAME)) {
 +		say("%s: the %s path does not fit", image_dir, SUMS_NAME);
++		log_outcome(log_path, "user=%u failed reason=the-image-path-does-not-fit", user);
 +		return -1;
 +	}
 +	char hex[65], got[65];
 +	if (read_image_sum(sums, hex) || sha256_file(archive, got)) {
 +		int read_error = errno;
 +		say("%s: %s or its %s could not be used (%s)", index_path, IMAGE_TAG, SUMS_NAME, strerror(read_error));
++		log_outcome(log_path, "user=%u failed reason=archive-or-sums-unusable", user);
 +		return -1;
 +	}
 +	if (strcmp(hex, got)) {
 +		say("the embedded %s does not match its checksum in %s", IMAGE_TAG, sums);
++		log_outcome(log_path, "user=%u failed reason=checksum-mismatch", user);
 +		return -1;
 +	}
 +	struct container c = { .created = (long long)time(NULL), .id_base = find_host_id_base(user),
@@ -323,6 +448,7 @@ index 0000000..651ae40
 +	size_t distro_len = strlen(image.distro);
 +	if (distro_len >= sizeof c.name) {
 +		say("%s: the distro %s does not fit the container name", index_path, image.distro);
++		log_outcome(log_path, "user=%u failed reason=distro-does-not-fit-the-container-name", user);
 +		return -1;
 +	}
 +	memcpy(c.name, image.distro, distro_len + 1);
@@ -332,14 +458,17 @@ index 0000000..651ae40
 +	struct container existing;
 +	if (!find_container(st, user, c.name, &existing)) {
 +		say("%s is already provisioned", c.name);
++		log_outcome(log_path, "user=%u exists distro=%s", user, c.name);
 +		return 0;
 +	}
 +	if (add_container_dirs(st, user, c.name)) {
 +		if (errno == EEXIST) {
 +			say("%s already exists", c.name);
++		log_outcome(log_path, "user=%u exists distro=%s", user, c.name);
 +			return 0;
 +		}
 +		say("%s: %s", c.name, strerror(errno));
++		log_outcome(log_path, "user=%u failed reason=the-container-directories-are-refused", user);
 +		return -1;
 +	}
 +	build_container_path(st, user, c.name, "rootfs", rootfs, sizeof rootfs);
@@ -356,20 +485,22 @@ index 0000000..651ae40
 +	}
 +	if (error) {
 +		say("%s: %s, nothing is left behind", c.name, error);
++		log_outcome(log_path, "user=%u failed distro=%s reason=%s", user, c.name, error);
 +		remove_container(st, user, c.name);
 +		return -1;
 +	}
 +	*provisioned = 1;
 +	say("%s %s is in as container %s", image.distro, image.release, c.name);
++	log_outcome(log_path, "user=%u ok distro=%s release=%s serial=%s", user, c.name, image.release, image.serial);
 +	return 0;
 +}
 \ No newline at end of file
 diff --git a/containerd/src/provision.h b/containerd/src/provision.h
 new file mode 100644
-index 0000000..4307bca
+index 0000000..40093e5
 --- /dev/null
 +++ b/containerd/src/provision.h
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,23 @@
 +/* The container image the ROM ships (contract, "container-image"): extracted once, at first boot (L37). */
 +#pragma once
 +#include <stddef.h>
@@ -388,8 +519,11 @@ index 0000000..4307bca
 + * Returns 0 when a container was made (*provisioned 1) or there was nothing to do (already there, an
 + * index without this machine's arch, or no embedded image at all: a host trial, a ROM without the
 + * module); -1 when the image was refused or the extraction failed: then nothing is left behind.
-+ * A boot never waits on it and never fails over it: main.c runs it in its own child. */
-+int provision_boot(const struct sys_ops *ops, const char *dir, struct store *st, unsigned user, int *provisioned);
++ * A boot never waits on it and never fails over it: main.c runs it in its own child. Every attempt
++ * appends one outcome line to log_path: on the device the init service loses the stderr, so the
++ * reason a first boot provisions nothing stays readable; NULL keeps the log off (host trials). */
++int provision_boot(const struct sys_ops *ops, const char *dir, struct store *st, unsigned user, int *provisioned,
++		   const char *log_path);
 diff --git a/containerd/src/sha256.c b/containerd/src/sha256.c
 new file mode 100644
 index 0000000..d54bd68
@@ -541,15 +675,16 @@ index 0000000..a628c6a
 +int sha256_file(const char *path, char out[65]);
 diff --git a/containerd/tests/test_provision.c b/containerd/tests/test_provision.c
 new file mode 100644
-index 0000000..908174b
+index 0000000..767a486
 --- /dev/null
 +++ b/containerd/tests/test_provision.c
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,415 @@
 +#define _GNU_SOURCE
 +#include "check.h"
 +
 +#include <fcntl.h>
 +#include <limits.h>
++#include <signal.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
@@ -676,7 +811,7 @@ index 0000000..908174b
 +	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made, NULL));
 +	CHECK(made);
 +	struct container c;
 +	CHECK(!find_container(&st, 0, "postmarketos", &c));
@@ -694,6 +829,27 @@ index 0000000..908174b
 +	fake_cleanup();
 +}
 +
++static void provisions_with_sigchld_ignored(void)
++{
++	/* main.c hands the provisioning to its own child with SIGCHLD SIG_IGN armed: the decoder
++	 * child of the extract span is then reaped behind wait_zstd_reader's back and the whole
++	 * extraction is dropped as a bad archive. Provisioning must hold regardless of the
++	 * disposition the child inherited, and the span must re-arm the disposition it found. */
++	signal(SIGCHLD, SIG_IGN);
++	char dir[128];
++	fresh(dir, sizeof dir, "ign");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made, NULL));
++	CHECK(made);
++	struct sigaction after;
++	memset(&after, 0, sizeof after);
++	CHECK(!sigaction(SIGCHLD, NULL, &after));
++	CHECK(after.sa_handler == SIG_IGN); /* the span holds the default only while it waits */
++	fake_cleanup();
++}
++
 +static void marks_the_base_packages(void)
 +{
 +	char dir[128];
@@ -701,7 +857,7 @@ index 0000000..908174b
 +	build_fixture(dir, "alpine", "3.23", "20261220_05:00", 0, 0, 0);
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made, NULL));
 +	CHECK(made);
 +	struct container c;
 +	CHECK(!find_container(&st, 0, "alpine", &c));
@@ -720,13 +876,41 @@ index 0000000..908174b
 +	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made, NULL));
 +	CHECK(made);
 +	made = -1;
-+	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made, NULL));
 +	CHECK(!made); /* already there: nothing made, no error */
 +	struct container list[8];
 +	CHECK(list_containers(&st, 0, list, 8) == 1);
++	fake_cleanup();
++}
++
++static void logs_the_outcomes_of_each_attempt(void)
++{
++	/* The device loses the stderr of the init service: the outcome of every attempt lands in the
++	 * shared log next to the containers, one line per attempt. */
++	char dir[128], empty[128], good[128];
++	fresh(dir, sizeof dir, "log");
++	fresh(empty, sizeof empty, "none");
++	fresh(good, sizeof good, "yes");
++	char log[PATH_MAX + 8];
++	CHECK(snprintf(log, sizeof log, "%s/provision.log", dir) < (int)sizeof log);
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 1, 0, 0); /* refuses on the sums */
++	build_fixture(good, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, empty, &st, 0, &made, log)); /* nothing embedded there */
++	CHECK(!made);
++	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made, log) == -1); /* checksum mismatch */
++	CHECK(!made);
++	CHECK(!provision_boot(&fake_ops, good, &st, 0, &made, log)); /* the image is in */
++	CHECK(made);
++	char text[1024];
++	CHECK(!read_text_file(log, text, sizeof text));
++	CHECK(strstr(text, "absent reason=no-embedded-index"));
++	CHECK(strstr(text, "failed reason=checksum-mismatch"));
++	CHECK(strstr(text, "ok distro=postmarketos"));
 +	fake_cleanup();
 +}
 +
@@ -737,7 +921,7 @@ index 0000000..908174b
 +	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 1, 0, 0);
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made) == -1);
++	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made, NULL) == -1);
 +	CHECK(!made);
 +	struct container c;
 +	CHECK(find_container(&st, 0, "postmarketos", &c)); /* nothing is left behind */
@@ -751,7 +935,7 @@ index 0000000..908174b
 +	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 1, 0);
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made) == -1);
++	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made, NULL) == -1);
 +	CHECK(!made);
 +	struct container c;
 +	CHECK(find_container(&st, 0, "postmarketos", &c));
@@ -765,7 +949,7 @@ index 0000000..908174b
 +	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 1);
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made) == -1);
++	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made, NULL) == -1);
 +	CHECK(!made);
 +	struct container c;
 +	CHECK(find_container(&st, 0, "postmarketos", &c)); /* the half-written rootfs is gone */
@@ -785,7 +969,7 @@ index 0000000..908174b
 +	put_text(path, line); /* the only line is of another arch: nothing to provision */
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made, NULL));
 +	CHECK(!made);
 +	struct container c;
 +	CHECK(find_container(&st, 0, "postmarketos", &c));
@@ -806,7 +990,7 @@ index 0000000..908174b
 +	put_text(path, line);
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made, NULL));
 +	CHECK(made); /* the valid line is the image */
 +	struct container c;
 +	CHECK(!find_container(&st, 0, "postmarketos", &c));
@@ -827,7 +1011,7 @@ index 0000000..908174b
 +	put_text(index_path, line);
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made, NULL));
 +	CHECK(!made);
 +	struct container c;
 +	CHECK(find_container(&st, 0, "postmarketos", &c));
@@ -848,7 +1032,7 @@ index 0000000..908174b
 +	put_text(path, index);
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made, NULL));
 +	CHECK(!made);
 +	struct container c;
 +	CHECK(find_container(&st, 0, "postmarketos", &c));
@@ -865,7 +1049,7 @@ index 0000000..908174b
 +	CHECK(!unlink(sums));
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made) == -1);
++	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made, NULL) == -1);
 +	CHECK(!made);
 +	struct container c;
 +	CHECK(find_container(&st, 0, "postmarketos", &c));
@@ -882,7 +1066,7 @@ index 0000000..908174b
 +	put_text(sums, "abc123  rootfs.tar.zst\n");
 +	struct store st = { .data_root = fake_env.data_root };
 +	int made = 0;
-+	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made) == -1);
++	CHECK(provision_boot(&fake_ops, dir, &st, 0, &made, NULL) == -1);
 +	CHECK(!made);
 +	struct container c;
 +	CHECK(find_container(&st, 0, "postmarketos", &c));
@@ -895,6 +1079,8 @@ index 0000000..908174b
 +	snprintf(other_arch, sizeof other_arch, "%s", strcmp(machine_arch, "arm64") ? "arm64" : "amd64");
 +	RUN(sha_vectors);
 +	RUN(provisions_the_embedded_image);
++	RUN(provisions_with_sigchld_ignored);
++	RUN(logs_the_outcomes_of_each_attempt);
 +	RUN(marks_the_base_packages);
 +	RUN(is_idempotent);
 +	RUN(refuses_a_corrupted_archive);
