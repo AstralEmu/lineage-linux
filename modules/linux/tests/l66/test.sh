@@ -61,6 +61,15 @@
 # three carveouts, S6 carries the event-node probe, and a guard refuses every
 # neverallow edit of a platform patch beyond the six documented exemptions of
 # 0001 (tests/l66/neverallow_guard.py, its reds below).
+#
+# The fourth console pass of ROM 8ff98df (2026-12-31 23:28, Enforcing): the
+# setns handles of the open shell (open_namespaces at PcTerminal pin
+# containerd/src/sysops_linux.c:518-633: /proc/<pid>/ns/<ns> opened O_RDONLY
+# before every setns) reach their read check on the nsfs type the second
+# pass labelled: audit 41-49, six inodes (4026534383..4392), nine { read }
+# records on nsfs:file and no open record (S51). read is the recorded denial;
+# open rides the same open(2), which 0001 already granted on these very files
+# while they fell to unlabeled.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l66-test.XXXXXX")
@@ -185,6 +194,8 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         || { printf "FAIL S47 the namespace files cannot be probed\n"; failed=1; }
     grep -qxF "genfscon nsfs / u:object_r:nsfs:s0" "$1/private/genfs_contexts" \
         || { printf "FAIL S48 nsfs carries no genfs label\n"; failed=1; }
+    grep -qxF "allow pc_containerd nsfs:file { open read };" "$te" \
+        || { printf "FAIL S51 the open shell cannot open the namespace files it joins (setns handles)\n"; failed=1; }
     grep -qxF "neverallow { domain -dexopt_chroot_setup -init } proc:{ file dir } mounton;" "$1/private/domain.te" \
         || { printf "FAIL S49 the proc mounton neverallow is not the platform line (a carveout edited it)\n"; failed=1; }
     grep -qxF "neverallow { domain -dexopt_chroot_setup -init -zygote } proc_type:{ file dir } mounton;" "$1/private/domain.te" \
@@ -283,14 +294,15 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
     printf "%s\n" "ok S46 type nsfs, fs_type"
     printf "%s\n" "ok S47 allow pc_containerd nsfs:file getattr"
     printf "%s\n" "ok S48 genfscon nsfs / -> nsfs"
+    printf "%s\n" "ok S51 allow pc_containerd nsfs:file { open read }"
     printf "%s\n" "ok S49 the proc mounton neverallow is the platform line (no carveout)"
     printf "%s\n" "ok S50 the proc_type mounton neverallow is the platform line (no carveout)"
-    printf "%s\n" "49 checks, 0 failed"
+    printf "%s\n" "50 checks, 0 failed"
 }
 
 prepare_platform "$work/platform"
 out=$(checks "$work/platform") || { printf "%s\n" "$out" >&2; die "a check fails on the patched platform policy"; }
-grep -Eq "^49 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
+grep -Eq "^50 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
 printf "%s\n" "$out"
 
 # The composed policy still compiles, neverallows on: build.sh of tests/l18
@@ -378,6 +390,7 @@ red no-tmpfs-winsz S45 "/^allowxperm pc_containerd tmpfs:file ioctl 0x5413;$/d"
 red no-nsfs-type S46 "/^type nsfs, fs_type;$/d"
 red no-nsfs-getattr S47 "/^allow pc_containerd nsfs:file getattr;$/d"
 redf no-nsfs-label S48 private/genfs_contexts "/^genfscon nsfs \/ u:object_r:nsfs:s0$/d"
+red no-nsfs-read S51 "/^allow pc_containerd nsfs:file { open read };$/d"
 redf mounton-carveout-back S49 private/domain.te "/^neverallow { domain -dexopt_chroot_setup -init } proc:{ file dir } mounton;$/s/-init }/-init -pc_containerd }/"
 redf zygote-carveout-back S50 private/domain.te "/^neverallow { domain -dexopt_chroot_setup -init -zygote } proc_type:{ file dir } mounton;$/s/-init -zygote }/-init -zygote -pc_containerd }/"
 red no-chr-unlink S24 "/^allow pc_containerd pc_linux_data_file:chr_file unlink;$/d"

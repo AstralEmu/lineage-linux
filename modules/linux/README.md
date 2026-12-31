@@ -119,7 +119,15 @@ Which entries publish is the rule of the publisher
   already cover and the gamepad probe asks the event node instead of
   capabilities/key, and the neverallow guard (neverallow_guard.py) keeps every
   other platform neverallow line the pin's own, the six documented exemptions
-  of 0001 apart.
+  of 0001 apart. The fourth console pass of ROM 8ff98df (2026-12-31 23:28,
+  Enforcing) grants the setns handles of the open shell: open_namespaces
+  (PcTerminal pin containerd/src/sysops_linux.c:518-633) opens
+  /proc/<pid>/ns/<ns> O_RDONLY before every setns, the inodes now carry the
+  nsfs type the genfscon of the second pass created, and the
+  nine { read } records (audit 41-49, six inodes, no open record) answer with
+  { open read } on the type: read is the recorded denial, open rides the same
+  open(2) 0001 already granted on the same files while they fell to unlabeled
+  (S51 in tests/l66, 50 checks now).
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).
