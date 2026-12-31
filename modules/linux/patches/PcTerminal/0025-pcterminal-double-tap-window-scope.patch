@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# L59: the double tap window of 0024 is read in the TerminalView composable but its ask
+# runs in TerminalCanvas, where the value is not in scope (kotlinc: unresolved reference
+# doubleTapMs at TerminalView.kt:182, caught before any ROM build by
+# modules/linux/tests/l59-compile-all/test.sh). TerminalCanvas receives the window as a
+# parameter; the ask itself, and the anchors the L68 suite reads, are unchanged.
+diff --git a/src/org/lineageos/pcterminal/ui/TerminalView.kt b/src/org/lineageos/pcterminal/ui/TerminalView.kt
+--- a/src/org/lineageos/pcterminal/ui/TerminalView.kt
++++ b/src/org/lineageos/pcterminal/ui/TerminalView.kt
+@@ -121,7 +121,7 @@
+     val isReaderOn = rememberIsAccessibilityEnabled()
+     TerminalAnnouncements(tab, version, isReaderOn)
+     Box(modifier.fillMaxSize()) {
+-        TerminalCanvas(tab, state, version, isReaderOn, paint, metrics, palette, focus, keys, keyboard, mouse, onSize)
++        TerminalCanvas(tab, state, version, isReaderOn, paint, metrics, palette, focus, keys, keyboard, mouse, doubleTapMs, onSize)
+         TerminalScrollbar(state, version, Modifier.align(Alignment.CenterEnd))
+         TerminalMenu(state, onClose = { focus.requestFocus() })
+     }
+@@ -140,6 +140,7 @@
+     keys: KeyHandler,
+     keyboard: SoftKeyboard,
+     mouse: MouseHandler,
++    doubleTapMs: Long,
+     onSize: (Int, Int) -> Unit,
+ ) {
+     Canvas(
