@@ -92,6 +92,8 @@ jobs:
         run: L55_CACHE="$RUNNER_TEMP/l55-pins" bash modules/linux/tests/l55/test.sh
       - name: the touch gestures of Termius (L58)
         run: L58_CACHE="$RUNNER_TEMP/l58-pins" bash modules/linux/tests/l58/test.sh
+      - name: the double tap of a finger (L68)
+        run: L68_CACHE="$RUNNER_TEMP/l68-pins" bash modules/linux/tests/l68/test.sh
       # The platform policy needs a newer checkpolicy than the runner's distro release ships, so the
       # test runs in the moving ubuntu:rolling image.
       - name: the enforcing SELinux policy and the targeted exemptions (L18)
