@@ -84,6 +84,35 @@ materialize() {
             || die "patch $(basename "$patch") no longer applies to the pin of $project"
     done
 }
+# app_r <appdir> <outdir>: the R classes of the app, regenerated from the PATCHED res with
+# the tree aapt2 exactly the way the ROM build regenerates them. The classpath.rsp carries
+# only the pristine R.jar, so an id a patch adds is invisible to this gate without this.
+# Sets R_CLASSES on success; returns 1 when the tree has no aapt2, platform jar or javac (the
+# gate then keeps the pristine classpath and a genuinely missing id still fails the kotlin
+# compile), and dies when the res itself no longer compiles (the ROM build fails the same).
+app_r() {
+    local app=$1 outdir=$2
+    local aapt=$tree/out/host/linux-x86/bin/aapt2
+    [ -x "$aapt" ] || return 1
+    local plat=$tree/prebuilts/sdk/current/public/android.jar
+    [ -f "$plat" ] || return 1
+    [ -n "$JAVAC" ] || return 1
+    rm -rf "$outdir"; mkdir -p "$outdir/gen" "$outdir/cls"
+    if ! "$aapt" compile --dir "$app/res" -o "$outdir/res.zip" 2>>"$outdir/aapt.log"; then
+        die "the res of $app no longer compiles in aapt2 (the ROM build fails the same way): $(tail -2 "$outdir/aapt.log" | tr '\n' ' ')"
+    fi
+    if ! "$aapt" link "$outdir/res.zip" -I "$plat" --manifest "$app/AndroidManifest.xml" \
+            --java "$outdir/gen" -o "$outdir/base.apk" 2>>"$outdir/aapt.log"; then
+        die "aapt2 link refused the res of $app (the ROM build fails the same way): $(tail -2 "$outdir/aapt.log" | tr '\n' ' ')"
+    fi
+    local rjava
+    rjava=$(find "$outdir/gen" -name R.java | head -1)
+    [ -n "$rjava" ] || die "aapt2 wrote no R.java for $app"
+    if ! "$JAVAC" -d "$outdir/cls" "$rjava" 2>>"$outdir/aapt.log"; then
+        die "the generated R.java of $app does not compile: $(tail -2 "$outdir/aapt.log" | tr '\n' ' ')"
+    fi
+    R_CLASSES=$outdir/cls
+}
 # The aconfig flags jar of a package, from the tree out (java stage of the aconfig module).
 flags_jar_for() {
 python3 -I - "$tree" "$1" <<'PYF'
@@ -182,6 +211,13 @@ if materialize "$cache_root" PcTerminal; then
     fi
     if [ "$tcore_ok" -eq 1 ]; then
         if tapp_cp=$(classpath_of "$tree" packages/apps/PcTerminal/PcTerminal/android_common/kotlinc/classpath.rsp); then
+            # The patched res may add ids the pristine R.jar of the classpath does not
+            # carry: regenerate the R the way the ROM build does, and let it shadow it.
+            if app_r "$work/PcTerminal" "$work/classes/R-PcTerminal"; then
+                tapp_cp="$R_CLASSES:$tapp_cp"
+            else
+                record skip "PcTerminal-R" "no aapt2, platform jar or javac in the tree: the gate keeps the pristine R.jar"
+            fi
             kotlin_gate PcTerminal "$tapp_cp" "" "classpath.rsp of the app; core+app sources" "$work/PcTerminal/core/src" "$work/PcTerminal/src" || true
         else
             record skip PcTerminal "no classpath.rsp in the tree out"
