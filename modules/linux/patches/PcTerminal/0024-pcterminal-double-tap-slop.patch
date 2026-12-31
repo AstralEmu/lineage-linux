@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: Apache-2.0
+# The double tap of a finger on PcTerminal's terminal view (L68): the pair the screen itself
+# resolves, not the pair one character cell resolves. The owner hammering on 156ea02 (ROM 6c774a8):
+# two taps at (600,600) then (640,610) sent nothing, one character cell apart, because the gestures
+# (0018) reused the mouse's ClickCounter, which pairs two presses on one cell press to press. Now
+# TouchGestures counts taps the double tap detector does: the next press pairs when it comes within
+# the double tap time from the previous lift (up to down) and within the double tap slop
+# (ViewConfiguration) from the previous press; the mouse keeps its one-cell double click, word and
+# line selection unchanged. And the keyboard ask of a finger waits for that window: its press takes
+# the pending ask back and its lift asks once the window has passed, so the taps of one double tap
+# never find the keyboard the first tap opened, whose keys typed 'ty' under the owner's finger.
+diff --git a/src/org/lineageos/pcterminal/ui/Mouse.kt b/src/org/lineageos/pcterminal/ui/Mouse.kt
+--- a/src/org/lineageos/pcterminal/ui/Mouse.kt
++++ b/src/org/lineageos/pcterminal/ui/Mouse.kt
+@@ -65,9 +65,10 @@
+ class MouseHandler(
+     private val state: TerminalViewState,
+     private val metrics: CellMetrics,
+-    doubleClickMs: Long,
++    private val doubleClickMs: Long,
+     private val longPressMs: Long,
+     private val touchSlop: Float,
++    private val doubleTapSlopPx: Float,
+ ) {
+     private val session = state.session
+     private val clicks = ClickCounter(doubleClickMs)
+@@ -229,13 +230,17 @@
+         private var tapCount = 0
+         private var tappedForProgram = false
+ 
++        /** The double tap of a finger is counted by the screen's own slop and window, where the
++         * mouse's double click keeps the counter of one character cell. */
++        private val taps = TapCounter(doubleClickMs, doubleTapSlopPx)
++
+         override fun onPress(button: MouseButton, change: PointerInputChange, event: PointerEvent) {
+             if (button != MouseButton.LEFT) return
+             if (from == null) prior = state.selection
+             pressedAtMs = change.uptimeMillis
+             from = change.position
+             isTap = true
+-            tapCount = clicks.count(pressedAtMs, findCell(change.position))
++            tapCount = taps.count(pressedAtMs, change.position)
+             tappedForProgram = isForProgram(event)
+             val unit = CLICK_UNITS[tapCount - 1]
+             val point = findPoint(change.position, unit)
+@@ -243,7 +248,8 @@
+         }
+ 
+         override fun onRelease(button: MouseButton, change: PointerInputChange, event: PointerEvent) {
+-            if (button != MouseButton.LEFT || from == null) return
++            if (button != MouseButton.LEFT) return
++            val started = from ?: return
+             from = null
+             val holdMs = change.uptimeMillis - pressedAtMs
+             if (isTap && holdMs >= longPressMs) {
+@@ -257,6 +263,10 @@
+                 state.finishSelection()
+                 return
+             }
++            // A tap that lifts here opens its pairing window: the next press pairs with it when it
++            // comes within the double tap time from this lift and within the double tap slop from
++            // this press. A hold, a drag and the wheel leave nothing to pair with.
++            taps.lifted(change.uptimeMillis, started)
+             if (tapCount >= 2) {
+                 // A double tap (a third quick tap repeats it) is Termius's Tab: no band the taps
+                 // started stays, and the key scrolls to the bottom like every typing key does.
+@@ -306,3 +316,29 @@
+         return count
+     }
+ }
++
++/** Counts the taps of a finger the double tap detector does: this press pairs with the previous
++ * tap when it comes within the double tap time from its lift (up to down) and within the double tap
++ * slop from its press: 1, 2, 3, then 1 again. A lift arms the window; a hold, a drag and the wheel
++ * leave nothing to pair with. */
++private class TapCounter(private val timeoutMs: Long, private val slopPx: Float) {
++    private var count = 0
++    private var prior: Offset? = null
++    private var liftedAtMs = 0L
++
++    fun count(pressedAtMs: Long, at: Offset): Int {
++        val last = prior
++        val isRepeat = last != null && pressedAtMs - liftedAtMs <= timeoutMs &&
++            (last - at).getDistance() <= slopPx
++        count = if (isRepeat) count % CLICK_UNITS.size + 1 else 1
++        prior = at
++        liftedAtMs = 0L
++        return count
++    }
++
++    /** The lift of a tap opens the pairing window from this press point. */
++    fun lifted(atMs: Long, at: Offset) {
++        prior = at
++        liftedAtMs = atMs
++    }
++}
+diff --git a/src/org/lineageos/pcterminal/ui/TerminalView.kt b/src/org/lineageos/pcterminal/ui/TerminalView.kt
+--- a/src/org/lineageos/pcterminal/ui/TerminalView.kt
++++ b/src/org/lineageos/pcterminal/ui/TerminalView.kt
+@@ -12,6 +12,7 @@
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.runtime.rememberUpdatedState
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+@@ -45,8 +46,6 @@
+ private const val DIM_ALPHA = 0x99
+ private const val CURSOR_ALPHA = 0xB0
+ private const val SELECTION_ALPHA = 0x66
+-private val TOUCH_POINTERS = setOf(PointerType.Touch, PointerType.Stylus)
+-
+ /** The size of one character cell and where its text sits. */
+ class CellMetrics(paint: Paint) {
+     val width = paint.measureText("M")
+@@ -105,14 +104,19 @@
+     val clipboard = remember(context) { TerminalClipboard(context) }
+     val state = remember(tab) { TerminalViewState(tab.session, clipboard) }
+     val viewConfig = LocalViewConfiguration.current
+-    val mouse = remember(state, metrics, viewConfig) {
+-        MouseHandler(state, metrics, viewConfig.doubleTapTimeoutMillis, viewConfig.longPressTimeoutMillis, viewConfig.touchSlop)
++    val doubleTapMs = viewConfig.doubleTapTimeoutMillis
++    val doubleTapSlopPx = android.view.ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat()
++    val mouse = remember(state, metrics, viewConfig, doubleTapSlopPx) {
++        MouseHandler(
++            state, metrics, doubleTapMs, viewConfig.longPressTimeoutMillis, viewConfig.touchSlop, doubleTapSlopPx,
++        )
+     }
+     val currentOnShortcut by rememberUpdatedState(onShortcut)
+     val keys = remember(state) {
+         KeyHandler { shortcut -> VIEW_SHORTCUTS[shortcut]?.invoke(state) ?: currentOnShortcut(shortcut) }
+     }
+-    val keyboard = remember(tab) { SoftKeyboard() }
++    val scope = rememberCoroutineScope()
++    val keyboard = remember(tab, scope) { SoftKeyboard(scope) }
+     LaunchedEffect(tab) { focus.requestFocus() }
+     val isReaderOn = rememberIsAccessibilityEnabled()
+     TerminalAnnouncements(tab, version, isReaderOn)
+@@ -162,8 +166,21 @@
+                     while (true) {
+                         val event = awaitPointerEvent()
+                         if (event.type == PointerEventType.Press) focus.requestFocus()
+-                        // A finger or a pen brings the on-screen keyboard back; a mouse click does not.
+-                        if (event.type == PointerEventType.Press && event.changes.any { it.type in TOUCH_POINTERS }) keyboard.show()
++                        // A finger or a pen brings the on-screen keyboard back; a mouse click does
++                        // not. A finger's ask waits for the double tap window: its press takes the
++                        // pending ask back and its lift asks once the window has passed, so the taps
++                        // of one double tap never find the keyboard the first tap opened and a lone
++                        // tap still brings it after the window has passed. A pen keeps the immediate
++                        // ask a touch always had.
++                        if (event.type == PointerEventType.Press && event.changes.any { it.type == PointerType.Stylus }) {
++                            keyboard.show()
++                        }
++                        if (event.type == PointerEventType.Press && event.changes.any { it.type == PointerType.Touch }) {
++                            keyboard.hold()
++                        }
++                        if (event.type == PointerEventType.Release && event.changes.any { it.type == PointerType.Touch }) {
++                            keyboard.showLater(doubleTapMs)
++                        }
+                         mouse.onPointerEvent(event)
+                     }
+                 }
+diff --git a/src/org/lineageos/pcterminal/ui/SoftKeyboard.kt b/src/org/lineageos/pcterminal/ui/SoftKeyboard.kt
+--- a/src/org/lineageos/pcterminal/ui/SoftKeyboard.kt
++++ b/src/org/lineageos/pcterminal/ui/SoftKeyboard.kt
+@@ -11,19 +11,41 @@
+ import androidx.compose.ui.node.ModifierNodeElement
+ import androidx.compose.ui.platform.PlatformTextInputModifierNode
+ import androidx.compose.ui.platform.establishTextInputSession
++import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Job
+ import kotlinx.coroutines.channels.Channel
++import kotlinx.coroutines.delay
+ import kotlinx.coroutines.launch
+ import org.lineageos.pcterminal.core.TerminalSession
+ import org.lineageos.pcterminal.core.terminal.KeyModifiers
+ import org.lineageos.pcterminal.core.terminal.TerminalKey
+ 
+-/** Asks for the on-screen keyboard again, after the person closed it: every touch of the terminal does. */
+-class SoftKeyboard {
++/** Asks for the on-screen keyboard again, after the person closed it: every touch of the terminal
++ * does. An ask can wait: a further press of a finger takes the pending ask back, so the taps of one
++ * double tap never find the keyboard the first tap opened. */
++class SoftKeyboard(private val scope: CoroutineScope) {
+     internal val requests = Channel<Unit>(Channel.CONFLATED)
++    private var pending: Job? = null
+ 
+     fun show() {
++        pending?.cancel()
++        pending = null
+         requests.trySend(Unit)
++    }
++
++    /** Takes the pending ask back: the next lift of a finger asks again. */
++    fun hold() {
++        pending?.cancel()
++        pending = null
++    }
++
++    /** Asks once [delayMs] has passed, the double tap window: a newer ask takes the older one back. */
++    fun showLater(delayMs: Long) {
++        pending?.cancel()
++        pending = scope.launch {
++            delay(delayMs)
++            requests.trySend(Unit)
++        }
+     }
+ }
+ 

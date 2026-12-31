@@ -20,6 +20,10 @@ unchanged.
   owns it now). `0021-containerd-delete-survives-its-leftover.patch` finishes the
   `.removing-<name>` tree an interrupted removal left behind before the next delete, and a delete of a
   name that is already out of the list still cleans (the console refused "delete alpine" for ever, L66);
+  `0024-pcterminal-double-tap-slop.patch` counts a finger double tap by the double tap slop of the
+  screen and the window from its previous lift, where the Termius gestures first reused the mouse's
+  one cell counter (L68), and the keyboard ask of a finger waits for that window, so the taps of one
+  double tap never land on the keyboard the first tap opened;
 - `patches/frameworks`: every Linux app PcWayland publishes is a launcher entry
   of its own, label and icon included, for any launcher (L48): the entries come
   from the dynamic shortcuts the publisher sends in the
