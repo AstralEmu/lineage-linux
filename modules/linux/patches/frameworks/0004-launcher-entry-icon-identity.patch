@@ -1,0 +1,67 @@
+# L59: the icon a launcher entry shows follows the shortcut's stored bitmap.
+# The entry class carries the bitmap identity (the stored bitmap file name); the
+# shared entry id parses it off, so a re-published, late or deleted bitmap renames
+# the entry and no launcher icon cache can freeze the first generic fallback.
+diff --git a/services/core/java/com/android/server/pm/LauncherAppsService.java b/services/core/java/com/android/server/pm/LauncherAppsService.java
+index 9af4508..20ca9f7 100644
+--- a/services/core/java/com/android/server/pm/LauncherAppsService.java
++++ b/services/core/java/com/android/server/pm/LauncherAppsService.java
+@@ -707,13 +707,42 @@ public class LauncherAppsService extends SystemService {
+         /** The shortcut id of a synthesized Linux app entry, null for anything else;
+          * the plain starts of the entries ask the same rule (PcWaylandLaunchers, L48). */
+         static String linuxAppShortcutId(ActivityInfo info) {
+-            return isLinuxAppActivity(info)
+-                    ? info.name.substring(LINUX_APPS_LAUNCH_ACTIVITY.length() + 1) : null;
+-        }
+-
+-        /** The class name the shortcut [id] is synthesized under. */
+-        private static String linuxAppClassName(String shortcutId) {
+-            return LINUX_APPS_LAUNCH_ACTIVITY + LINUX_APPS_ID_MARKER + shortcutId;
++            if (!isLinuxAppActivity(info)) {
++                return null;
++            }
++            // Behind the first marker: the shortcut id. A second marker (the icon
++            // identity of the entry, 0004) ends it: the id an entry carries never
++            // changes when its icon re-stores, so starts and icons reach the same
++            // shortcut.
++            final String rest = info.name.substring(LINUX_APPS_LAUNCH_ACTIVITY.length() + 1);
++            final int second = rest.indexOf(LINUX_APPS_ID_MARKER);
++            return second < 0 ? rest : rest.substring(0, second);
++        }
++
++        /** The class name the shortcut [id] is synthesized under; the icon identity
++         * [iconStamp] rides the name too (the stored bitmap file of the shortcut),
++         * so a changed, deleted or late-stored bitmap renames the entry and any
++         * launcher icon cache, which keys the entry by the component, re-decodes
++         * it instead of keeping the first fallback it drew (L59). */
++        private static String linuxAppClassName(String shortcutId, String iconStamp) {
++            return LINUX_APPS_LAUNCH_ACTIVITY + LINUX_APPS_ID_MARKER + shortcutId
++                    + (iconStamp == null ? "" : LINUX_APPS_ID_MARKER + iconStamp);
++        }
++
++        /** The identity of the icon an entry shows: the stored bitmap file of the
++         * shortcut (its file name alone), or null while the shortcut has none. The
++         * launcher icon caches key an entry by its component and never re-decode an
++         * unchanged one, so the identity rides the component: the bitmap the
++         * shortcut service re-stores under a new file name (a re-published icon, or
++         * one that arrives after the first listing, the save being asynchronous)
++         * names a component no cache has seen, and the publisher's icon always
++         * reaches the list. L59. */
++        private static String linuxAppIconStamp(ShortcutInfo shortcut) {
++            final String path = shortcut.getBitmapPath();
++            if (path == null || path.isEmpty()) {
++                return null;
++            }
++            return path.substring(path.lastIndexOf('/') + 1);
+         }
+ 
+         /** True when the activity is a holder the manifest declares for the shortcuts. */
+@@ -838,7 +867,7 @@ public class LauncherAppsService extends SystemService {
+                 }
+                 final ActivityInfo info = new ActivityInfo();
+                 info.packageName = LINUX_APPS_PACKAGE;
+-                info.name = linuxAppClassName(shortcut.getId());
++                info.name = linuxAppClassName(shortcut.getId(), linuxAppIconStamp(shortcut));
+                 info.exported = true;
+                 info.enabled = true;
+                 info.nonLocalizedLabel = shortcut.getShortLabel().toString();
