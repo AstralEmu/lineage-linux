@@ -8,9 +8,8 @@ the LinuxApps1..40 aliases) with one entry per dynamic shortcut of the
 LINUX_APP category (the .desktop entries), carrying the shortcut's label and
 icon, and launch such an entry through the publisher shortcut, as the shortcut
 itself would launch. The icon rides the LauncherActivityInfoInternal parcel
-(core side) and LauncherActivityInfo reads it from there; before the first
-publication the manifest entries stand, so no launcher ever shows an empty
-package. A launcher that starts an entry plainly (an explicit activity intent
+(core side) and LauncherActivityInfo reads it from there. The holders are
+never listed, published apps or not (owner: no generic entry, ever). A launcher that starts an entry plainly (an explicit activity intent
 on the synthesized class, LauncherApps not involved) is taken over by
 ActivityTaskManagerService and the same publisher shortcut starts, under the
 publisher identity, the launcher staying the caller the shortcut service
@@ -44,6 +43,11 @@ MARKS = (
         "if (!isPcWaylandHolder(previous.get(j).getActivityInfo())) {",
     ),
     (
+        "no generic entry is ever listed: every way out of the splice is without the holders",
+        "services/core/java/com/android/server/pm/LauncherAppsService.java",
+        "return new ParceledListSlice<>(entries); // never a holder",
+    ),
+    (
         "the entries take the publisher category",
         "services/core/java/com/android/server/pm/LauncherAppsService.java",
         "LINUX_APPS_CATEGORY =",
@@ -74,9 +78,9 @@ MARKS = (
         "startShortcutIntentsAsPublisher(callingActivityToken, shortcutIntents,",
     ),
     (
-        "the manifest entries stand without shortcuts",
+        "the holders leave the list before any shortcut is asked",
         "services/core/java/com/android/server/pm/LauncherAppsService.java",
-        "if (!hasEntry) {",
+        "// The holders are never entries, published apps or not: no generic Linux entry.",
     ),
     (
         "the icon travels the internal parcel",

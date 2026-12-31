@@ -144,7 +144,7 @@ index 7f023d9..3bbec6f 100644
  import android.multiuser.Flags;
  import android.net.Uri;
  import android.os.Binder;
-@@ -663,6 +666,200 @@ public class LauncherAppsService extends SystemService {
+@@ -663,6 +666,191 @@ public class LauncherAppsService extends SystemService {
              return (flags & PackageManager.RESTRICTION_HIDE_FROM_SUGGESTIONS) != 0;
          }
  
@@ -261,10 +261,8 @@ index 7f023d9..3bbec6f 100644
 +
 +        /**
 +         * Every Linux app PcWayland publishes (a dynamic shortcut of the LINUX_APP
-+         * category) becomes a launcher entry of its own, with the app's label and icon;
-+         * the holder activities the manifest declares are not entries. Nothing runs
-+         * without the publisher's shortcuts: before the first publication the manifest
-+         * entries stay, as is.
++         * category) becomes a launcher entry of its own, with the app's label and icon.
++         * The holder activities the manifest declares are never entries.
 +         */
 +        private ParceledListSlice<LauncherActivityInfoInternal> withPcWaylandLaunchers(
 +                String callingPackage, @Nullable String packageName, UserHandle user,
@@ -277,6 +275,14 @@ index 7f023d9..3bbec6f 100644
 +                return null;
 +            }
 +            final int userId = user.getIdentifier();
++            // The holders are never entries, published apps or not: no generic Linux entry.
++            final List<LauncherActivityInfoInternal> entries = new ArrayList<>();
++            final List<LauncherActivityInfoInternal> previous = launcherActivities.getList();
++            for (int j = 0; j < previous.size(); j++) {
++                if (!isPcWaylandHolder(previous.get(j).getActivityInfo())) {
++                    entries.add(previous.get(j));
++                }
++            }
 +            final List<ShortcutInfo> shortcuts;
 +            final long token = injectClearCallingIdentity();
 +            try {
@@ -286,9 +292,9 @@ index 7f023d9..3bbec6f 100644
 +                        LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC, userId,
 +                        injectBinderCallingPid(), injectBinderCallingUid());
 +            } catch (RuntimeException exception) {
-+                // A locked user or a stopping shortcut service: the manifest stands.
++                // A locked user or a stopping shortcut service: no Linux app to list yet.
 +                Slog.d(TAG, "The Linux apps of " + user + " cannot list: " + exception);
-+                return launcherActivities;
++                return new ParceledListSlice<>(entries);
 +            } finally {
 +                injectRestoreCallingIdentity(token);
 +            }
@@ -298,28 +304,16 @@ index 7f023d9..3bbec6f 100644
 +                            | PackageManager.MATCH_DIRECT_BOOT_UNAWARE,
 +                    injectBinderCallingUid(), userId);
 +            if (appInfo == null) {
-+                return launcherActivities;
++                return new ParceledListSlice<>(entries);
 +            }
 +            final IncrementalStatesInfo incremental =
 +                    mPackageManagerInternal.getIncrementalStatesInfo(LINUX_APPS_PACKAGE,
 +                            injectBinderCallingUid(), userId);
-+            final List<LauncherActivityInfoInternal> entries = new ArrayList<>();
-+            boolean hasEntry = false;
 +            for (int i = 0; i < shortcuts.size(); i++) {
 +                final ShortcutInfo shortcut = shortcuts.get(i);
 +                if (shortcut.getShortLabel() == null || shortcut.getCategories() == null
 +                        || !shortcut.getCategories().contains(LINUX_APPS_CATEGORY)) {
 +                    continue;
-+                }
-+                if (!hasEntry) {
-+                    hasEntry = true;
-+                    final List<LauncherActivityInfoInternal> previous =
-+                            launcherActivities.getList();
-+                    for (int j = 0; j < previous.size(); j++) {
-+                        if (!isPcWaylandHolder(previous.get(j).getActivityInfo())) {
-+                            entries.add(previous.get(j));
-+                        }
-+                    }
 +                }
 +                final ActivityInfo info = new ActivityInfo();
 +                info.packageName = LINUX_APPS_PACKAGE;
@@ -336,16 +330,13 @@ index 7f023d9..3bbec6f 100644
 +                        user, supportsMultiInstance(mIPM, component, userId),
 +                        linuxAppIcon(shortcut, user, callingPackage)));
 +            }
-+            if (!hasEntry) {
-+                return launcherActivities;
-+            }
-+            return new ParceledListSlice<>(entries);
++            return new ParceledListSlice<>(entries); // never a holder
 +        }
 +
          @Override
          public ParceledListSlice<LauncherActivityInfoInternal> getLauncherActivities(
                  String callingPackage, @Nullable String packageName, UserHandle user)
-@@ -678,6 +875,9 @@ public class LauncherAppsService extends SystemService {
+@@ -678,6 +866,9 @@ public class LauncherAppsService extends SystemService {
                  launcherActivities =
                          getActivitiesForArchivedApp(packageName, user, launcherActivities);
              }
@@ -355,7 +346,7 @@ index 7f023d9..3bbec6f 100644
              if (Settings.Global.getInt(
                              mContext.getContentResolver(),
                              Settings.Global.SHOW_HIDDEN_LAUNCHER_ICON_APPS_ENABLED,
-@@ -733,7 +933,9 @@ public class LauncherAppsService extends SystemService {
+@@ -733,7 +924,9 @@ public class LauncherAppsService extends SystemService {
                                  callingUid);
                  for (ApplicationInfo applicationInfo : installedPackages) {
                      if (!visiblePackages.contains(applicationInfo.packageName)) {
@@ -366,7 +357,7 @@ index 7f023d9..3bbec6f 100644
                              continue;
                          }
                          LauncherActivityInfoInternal info =
-@@ -1684,6 +1886,24 @@ public class LauncherAppsService extends SystemService {
+@@ -1684,6 +1877,24 @@ public class LauncherAppsService extends SystemService {
                  throw new ActivityNotFoundException("Activity could not be found");
              }
  
@@ -391,7 +382,7 @@ index 7f023d9..3bbec6f 100644
              final Intent launchIntent = getMainActivityLaunchIntent(component, user,
                      false /* includeArchivedApps */);
              if (launchIntent == null) {
-@@ -1932,6 +2152,18 @@ public class LauncherAppsService extends SystemService {
+@@ -1932,6 +2143,18 @@ public class LauncherAppsService extends SystemService {
                  return;
              }
  

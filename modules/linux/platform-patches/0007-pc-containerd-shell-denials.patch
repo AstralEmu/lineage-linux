@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of system/sepolicy, applied by tools/platform_patches.py
+# at integration and undone before every repo sync (the machinery of 0001
+# and 0002).
+#
+# The open shell of the terminal and the own home of the containers, under
+# the enforcing policy: the grants the ROM d961ef3 asked for and 0001..0006
+# lack. No other domain is named, no permissive statement, no grant the
+# synced policy does not narrow to the exact values. The one withdrawal line
+# in coredomain.te keeps the sysfs neverallow over every other coredomain.
+--- a/private/coredomain.te
++++ b/private/coredomain.te
+@@ -156,6 +156,7 @@
+     -apexd
+     -init
+     -ueventd
++        -pc_containerd # the gamepad read of the input devices capabilities/key
+     is_flag_enabled(RELEASE_AVF_ENABLE_DEVICE_ASSIGNMENT, `-vfio_handler')
+     -vold
+   } sysfs:file no_rw_file_perms;
+diff --git a/private/pc_containerd.te b/private/pc_containerd.te
+--- a/private/pc_containerd.te
++++ b/private/pc_containerd.te
+@@ -197,3 +197,55 @@
+ allow pc_containerd pc_wayland_data_file:fifo_file create;
+ # { ioctl } (TCGETS probe of the shadow tools) on the domain's /proc files.
+ allow pc_containerd self:file ioctl;
++# The open shell and the own home of ROM d961ef3 (console 156ea02, 2026-12-30,
++# Enforcing; dmesg audit serials 47 to 52 and 70 to 74), every rule quoting
++# the denial it answers.
++# The pty's own ioctls: the platform allowlist for the devpts masters is the
++# unpriv_tty_ioctls set of private/domain.te (the common tty ioctls: TCGETS,
++# TIOCSWINSZ, TIOCSCTTY and their kind), a plain allow of ioctl (0001)
++# carries no value, and the pty management ioctls are not in the set.
++# open_host_pty and open_pty (sysops_linux.c:1095 and :541) issue TIOCSPTLCK
++# (0x40045431, the low half 0x5431 the kernel logs: serials 70, 72, 74,
++# { ioctl } on /dev/pts/ptmx), TIOCSWINSZ (already in the platform set) and
++# TIOCGPTPEER (0x80005441, asm-generic/ioctls.h; no ioctl_defines name,
++# never reached: the first ioctl fails short). Both values here.
++allowxperm pc_containerd devpts:chr_file ioctl { 0x40045431 0x80005441 };
++# switch_root() falls back to MS_MOVE plus chroot when pivot_root cannot
++# (sysops_linux.c:323): { sys_chroot } capability 18 at the container start
++# (serial 51) and class cap_userns at open shell inside the container's
++# user namespace (serials 71 and 73).
++allow pc_containerd self:capability sys_chroot;
++allow pc_containerd self:cap_userns sys_chroot;
++# prepare_own_home (server.c) builds the container's home on the person's
++# storage when the container owns its home,
++# /data/media/<user>/linux/<name>/home: mkdirat of the three folders and
++# their fchmodat and chownat. Serials 47, 48, 49: { write } on the folder
++# named 0 (media_rw_data_file, dir, the first of { add_name, create,
++# setattr } the three levels ask).
++allow pc_containerd media_rw_data_file:dir { write add_name create setattr };
++# clone_volume (sysops_media.c) opens the tree of a removable volume below
++# the external root: the walk asks the { search } of the mount folder
++# (serial 50) that the open, read and lock of 0006 miss.
++allow pc_containerd mnt_media_rw_file:dir search;
++# The gamepad probe (hostdev.c) reads the capabilities/key file of the input
++# devices through read_text_file (util.c: open, read). Serial 52:
++# { read } on the sysfs file named key.
++allow pc_containerd sysfs:file { open read };
++# The container's own tmpfs (/run, /dev/shm; console 156ea02, ROM a102494, 2026-12-30): { read rename } file,
++# { rmdir } dir, { unlink } lnk_file, { create } fifo_file, and { lock } on /run/pc-base-packages.lock, whose
++# refusal made the base package script exit 0 before installing anything.
++allow pc_containerd tmpfs:dir create_dir_perms;
++allow pc_containerd tmpfs:{ file lnk_file sock_file fifo_file } create_file_perms;
++# Pipes and sockets in the container tree (/tmp): { create } fifo_file.
++allow pc_containerd pc_linux_data_file:{ sock_file fifo_file } create_file_perms;
++# The home is the person's storage (/data/media/<user> idmapped on /home): { create } .ash_history and
++# { getattr } on the files already there: the shell works on them as a file manager does.
++allow pc_containerd media_rw_data_file:dir create_dir_perms;
++allow pc_containerd media_rw_data_file:file { create_file_perms map };
++# Files written by the apps through MediaProvider carry their MLS categories (s0:c121,...): without the
++# attribute private/mls refuses their read. TE still limits the domain to the types granted here. The
++# containers' programs run in this domain, so this is a widening to state in the report.
++typeattribute pc_containerd mlstrustedsubject;
++# The containers install and reach the network like an app does (console 156ea02, ROM a102494: apk update failed,
++# { create } udp_socket). Their programs run in this domain.
++net_domain(pc_containerd)

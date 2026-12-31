@@ -1,0 +1,49 @@
+diff --git a/README.md b/README.md
+index c5a1608..cee1e64 100644
+--- a/README.md
++++ b/README.md
+@@ -297,6 +297,12 @@ icon, a pinned Linux app lights up only for its own windows, and Close and Manag
+ app's windows only. The list comes from pc-containerd (`list`, then `apps` and
+ `icon` for each container) and is published only when it changed.
+ 
++The icons keep the drawing the app shipped: the transform argument lists are
++read by the number grammar the browsers read, a sign starts the next number,
++and two signed numbers need no separator between them, so a breeze-style
++translate(-384.57-499.8) keeps its real drawing
++(0011-pcwayland-svg-transform-numbers.patch, L59).
++
+ The same name twice in one container (Chromium from Debian and Chromium from Flathub) shows both: the Flatpak
+ entry gets "(Flatpak)" after its name (`ShortcutPlan.labelOf`), the container's name is added only when the name comes
+ from more than one container ("Chromium (Flatpak) (arch)"). Each entry has its own id and its own icon file
+diff --git a/core/src/org/lineageos/pcwayland/core/SvgGeometry.kt b/core/src/org/lineageos/pcwayland/core/SvgGeometry.kt
+index 3b70e49..9f7deb3 100644
+--- a/core/src/org/lineageos/pcwayland/core/SvgGeometry.kt
++++ b/core/src/org/lineageos/pcwayland/core/SvgGeometry.kt
+@@ -270,7 +270,9 @@ object SvgPath {
+ /** transform="..." lists. */
+ object SvgTransform {
+     private val ITEM = Regex("(matrix|translate|scale|rotate|skewX|skewY)\\s*\\(([^)]*)\\)")
+-    private val SEPARATOR = Regex("[\\s,]+")
++    // The browsers read a sign as the start of the next number: two signed
++    // numbers need no separator between them ("matrix(1.125 0 0 1-51.07 0)").
++    private val NUMBER = Regex("[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?")
+ 
+     private val BUILDERS: Map<String, (List<Double>) -> Matrix?> = mapOf(
+         "matrix" to { v -> if (v.size == 6) Matrix(v[0], v[1], v[2], v[3], v[4], v[5]) else null },
+@@ -284,11 +286,15 @@ object SvgTransform {
+     fun parse(text: String?): Matrix {
+         if (text.isNullOrBlank()) return Matrix.IDENTITY
+         return ITEM.findAll(text).fold(Matrix.IDENTITY) { acc, match ->
+-            val values = match.groupValues[2].trim().split(SEPARATOR).mapNotNull { it.toDoubleOrNull() }
++            val values = numbersOf(match.groupValues[2])
+             acc * (BUILDERS.getValue(match.groupValues[1])(values) ?: Matrix.IDENTITY)
+         }
+     }
+ 
++    /** The numbers of one argument list, read as the browsers read them. */
++    private fun numbersOf(text: String): List<Double> =
++        NUMBER.findAll(text).map { it.value.toDouble() }.toList()
++
+     private fun rotateAbout(degrees: Double, cx: Double, cy: Double) =
+         Matrix.translate(cx, cy) * Matrix.rotate(degrees) * Matrix.translate(-cx, -cy)
+ }

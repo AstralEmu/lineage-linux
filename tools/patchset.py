@@ -284,15 +284,22 @@ def take_off_record(dest, files):
     try:
         if git("apply", "-R", "--check", str(combined), cwd=str(dest))[0] != 0:
             return 0
-        code, _, err = git("apply", "-R", str(combined), cwd=str(dest))
-        if code != 0:
-            raise CheckError(
-                f"{files[0].name}: the recorded set failed to reverse in {dest}: "
-                f"{err.strip()}"
-            )
-        return len(files)
     finally:
         combined.unlink()
+    # One at a time, last first: in one combined reverse git apply does not undo
+    # a file that a patch creates and a later one edits, it leaves it behind.
+    taken = []
+    for patch in reversed(files):
+        code, _, err = git("apply", "-R", str(patch), cwd=str(dest))
+        if code != 0:
+            for undone in reversed(taken):
+                git("apply", str(undone), cwd=str(dest))
+            raise CheckError(
+                f"{patch.name}: the recorded set failed to reverse in {dest}: "
+                f"{err.strip()}"
+            )
+        taken.append(patch)
+    return len(files)
 
 
 def apply_set(dest, files, name=None):

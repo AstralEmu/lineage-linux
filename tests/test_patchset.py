@@ -810,6 +810,49 @@ class PatchsetTest(unittest.TestCase):
         self.assertIn("changes remain after the restore", str(caught.exception))
         self.assertTrue((record / "0001-other.patch").exists())
 
+    def creating_chain(self):
+        """A repository given two patches: the first creates a file, the second edits it."""
+        repo = self.tmp / "chainrepo"
+        repo.mkdir()
+        self.git(repo, "init", "-q")
+        first = self.tmp / "0001-create.patch"
+        first.write_text(
+            "diff --git a/new.c b/new.c\nnew file mode 100644\n--- /dev/null\n"
+            "+++ b/new.c\n@@ -0,0 +1 @@\n+one\n",
+            encoding="utf-8",
+        )
+        second = self.tmp / "0002-edit.patch"
+        second.write_text(
+            "diff --git a/new.c b/new.c\n--- a/new.c\n+++ b/new.c\n"
+            "@@ -1 +1 @@\n-one\n+two\n",
+            encoding="utf-8",
+        )
+        patchset.apply_set(repo, [first, second], "Demo")
+        return repo, [first, second]
+
+    def test_a_recorded_file_created_then_edited_is_fully_removed(self):
+        repo, files = self.creating_chain()
+        self.assertEqual(patchset.restore_set(repo, files, "Demo"), (2, 0))
+        self.assertFalse((repo / "new.c").exists())
+
+    def test_a_recorded_set_failing_midway_is_put_back(self):
+        repo, files = self.creating_chain()
+        real = patchset.git
+
+        def fail_first(*args, cwd=None):
+            if args[:2] == ("apply", "-R") and args[-1] == str(recorded[0]):
+                return (1, "", "boom")
+            return real(*args, cwd=cwd)
+
+        recorded = patchset.recorded(repo, "Demo")
+        with (
+            mock.patch.object(patchset, "git", side_effect=fail_first),
+            self.assertRaises(patchset.CheckError) as caught,
+        ):
+            patchset.restore_set(repo, files, "Demo")
+        self.assertIn("the recorded set failed to reverse", str(caught.exception))
+        self.assertEqual((repo / "new.c").read_text(encoding="utf-8"), "two\n")
+
     def test_a_new_apply_replaces_the_whole_record(self):
         self.run_tool("apply", "--cache", self.cache())
         record = self.record_dir(self.tmp / "cache" / "Demo")
