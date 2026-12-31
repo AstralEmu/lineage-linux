@@ -2,16 +2,19 @@
 # Build-time patch of PcTerminal (pc-containerd), applied by tools/patchset.py
 # at integration and undone before every repo sync (the machinery of 0001).
 #
+# Regenerated for the flow revision of 0012 (the provision and base-packages
+# tests it reworked): the intent of the patch is unchanged, the anchors moved.
+#
 # The nested containers of L64 are a mandatory feature: the red tests bind
 # provisioning to the container user's subordinate uid and gid ranges and the
 # postmarketos profile to the podman and bubblewrap install (console 156ea02,
 # ROM 1798667605: rootless podman answered "cannot find UID/GID for user
 # user: no subuid ranges").
+
 diff --git a/containerd/tests/test_basepkgs.c b/containerd/tests/test_basepkgs.c
 --- a/containerd/tests/test_basepkgs.c
 +++ b/containerd/tests/test_basepkgs.c
-@@ -29,6 +29,16 @@
- 	CHECK(strstr(out, "apk add") != NULL);
+@@ -30,6 +30,16 @@
  	CHECK(strstr(out, "pipewire-pulse") != NULL);
  }
  
@@ -27,23 +30,27 @@ diff --git a/containerd/tests/test_basepkgs.c b/containerd/tests/test_basepkgs.c
 +}
  static void unknown_distro_has_no_profile(void)
  {
-@@ -41,3 +41,4 @@
+ 	CHECK(find_base_profile("not-a-distro") == NULL);
+@@ -39,6 +49,7 @@
+ int main(void)
+ {
  	RUN(postmarketos_profile);
 +	RUN(postmarketos_core_provisions_podman);
  	RUN(alpine_profile_unchanged);
  	RUN(unknown_distro_has_no_profile);
+ 	return CHECK_DONE();
 diff --git a/containerd/tests/test_provision.c b/containerd/tests/test_provision.c
 --- a/containerd/tests/test_provision.c
 +++ b/containerd/tests/test_provision.c
-@@ -123,6 +123,30 @@
- 	CHECK_STR(hex, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+@@ -148,6 +148,31 @@
+ 	fake_cleanup();
  }
  
 +/* Rootless podman (L64's nested containers) maps its own user namespace out of the
 + * subordinate ids of the user that runs it: both /etc/subuid and /etc/subgid carry
 + * the container user's line when the container lands (console pass of ROM
 + * 1798667605: podman answered "cannot find UID/GID for user user: no subuid
-+ * ranges" and every nested container failed). */
++ * ranges"). */
 +static void provisions_podman_subuids(void)
 +{
 +	char dir[128];
@@ -63,12 +70,16 @@ diff --git a/containerd/tests/test_provision.c b/containerd/tests/test_provision
 +	CHECK_STR(text, "user:100000:65536\n");
 +	fake_cleanup();
 +}
- /* The daemon forks the provisioning with SIGCHLD ignored: the kernel then reaps the decoder itself. */
- static void provisions_while_the_daemon_ignores_its_children(void)
++
+ static void provisions_with_sigchld_ignored(void)
  {
-@@ -380,3 +380,4 @@
- 	RUN(provisions_while_the_daemon_ignores_its_children);
+ 	/* main.c hands the provisioning to its own child with SIGCHLD SIG_IGN armed: the decoder
+@@ -399,6 +424,7 @@
+ 	RUN(sha_vectors);
+ 	RUN(provisions_the_embedded_image);
+ 	RUN(provisions_with_sigchld_ignored);
 +	RUN(provisions_podman_subuids);
+ 	RUN(logs_the_outcomes_of_each_attempt);
  	RUN(marks_the_base_packages);
  	RUN(is_idempotent);
 diff --git a/containerd/src/session.h b/containerd/src/session.h
@@ -85,14 +96,10 @@ diff --git a/containerd/src/session.h b/containerd/src/session.h
 diff --git a/containerd/src/session.c b/containerd/src/session.c
 --- a/containerd/src/session.c
 +++ b/containerd/src/session.c
-@@ -536,9 +536,49 @@
- 	if (fd < 0)
- 		return;
- 	fchmod(fd, 0644);
- 	t->ops->chown_at(NULL, fd, "", t->id_base, t->id_base);
+@@ -540,6 +540,46 @@
  	close(fd);
  }
-+
+ 
 +/* Written when the container is created, below the base-packages marker: the nested
 + * podman of L64 runs rootless and maps its own user namespace out of the container
 + * user's subordinate ids (console 156ea02, ROM 1798667605: without /etc/subuid and
@@ -132,19 +139,21 @@ diff --git a/containerd/src/session.c b/containerd/src/session.c
 +		close(fd);
 +	}
 +}
- 
++
  /* ---- Android's settings -------------------------------------------------------------------- */
  
+ #define ZONE_TEMP ".localtime.pc-containerd"
 diff --git a/containerd/src/provision.c b/containerd/src/provision.c
 --- a/containerd/src/provision.c
 +++ b/containerd/src/provision.c
-@@ -314,5 +314,6 @@
+@@ -350,6 +350,7 @@
  		struct session_target t = { .ops = ops, .root_fd = root, .id_base = c.id_base, .distro = c.distro };
  		if (root >= 0) {
  			mark_base_packages(&t);
 +			write_podman_subuids(&t, c.user);
  			close(root);
  		}
+ 	}
 diff --git a/containerd/src/basepkgs.c b/containerd/src/basepkgs.c
 --- a/containerd/src/basepkgs.c
 +++ b/containerd/src/basepkgs.c
