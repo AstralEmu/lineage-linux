@@ -124,9 +124,10 @@ Which entries publish is the rule of the publisher
   (PcTerminal pin containerd/src/sysops_linux.c:518-633) opens
   /proc/<pid>/ns/<ns> O_RDONLY before every setns, the inodes now carry the
   nsfs type the genfscon of the second pass created, and the
-  nine { read } records (audit 41-49, six inodes, no open record) answer with
-  { open read } on the type: read is the recorded denial, open rides the same
-  open(2) 0001 already granted on the same files while they fell to unlabeled
+  nine { read } records (audit 41-49, six inodes) answer with { open read }
+  on the type: an open(O_RDONLY) needs the pair, the kernel checks read before
+  open so the denied read is the record that appears, and 0001 already granted
+  the same files { open read } while they fell to unlabeled
   (S51 in tests/l66, 50 checks now).
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the

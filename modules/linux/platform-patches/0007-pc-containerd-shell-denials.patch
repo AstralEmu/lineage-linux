@@ -176,9 +176,9 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 +# containerd/src/sysops_linux.c:518-633: /proc/<pid>/ns/<ns> opened O_RDONLY
 +# before every setns): "{ read } dev=nsfs ino=4026534383..4392 on nsfs:file"
 +# (ROM 8ff98df, console 156ea02, 2026-12-31 23:28, audit 41-49, nine records,
-+# six inodes, and no open record). read is the recorded denial; open rides the
-+# same open(2), which 0001 already granted on these very files while they fell
-+# to unlabeled.
++# six inodes). An open(O_RDONLY) needs { open read }; the kernel checks read
++# before open, so the denied read is the record that appears; 0001 already
++# granted these very files { open read } while they fell to unlabeled.
 +allow pc_containerd nsfs:file { open read };
 +# podman builds the command symlinks of the alpine rootfs at container
 +# start ("symlink /bin/busybox /bin/arch: permission denied", { create } on

@@ -67,9 +67,10 @@
 # containerd/src/sysops_linux.c:518-633: /proc/<pid>/ns/<ns> opened O_RDONLY
 # before every setns) reach their read check on the nsfs type the second
 # pass labelled: audit 41-49, six inodes (4026534383..4392), nine { read }
-# records on nsfs:file and no open record (S51). read is the recorded denial;
-# open rides the same open(2), which 0001 already granted on these very files
-# while they fell to unlabeled.
+# records on nsfs:file (S51). An open(O_RDONLY) needs { open read }; the
+# kernel checks read before open, so the denied read is the record that
+# appears; 0001 already granted these very files { open read } while they
+# fell to unlabeled.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l66-test.XXXXXX")
