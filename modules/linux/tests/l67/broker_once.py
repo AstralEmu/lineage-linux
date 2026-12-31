@@ -4,6 +4,7 @@ module driven through it, the return compared to the expectation. Exits 0 on a m
 1 on a mismatch. Nothing here can outlive the module's reply timeout of 35 seconds.
 
 usage: broker_once.py <pam_test binary> <socket path> <case> <expected> [tty]"""
+
 import json
 import os
 import socket
@@ -24,6 +25,7 @@ server.bind(path)
 server.listen(1)
 holder = {}
 
+
 def broker():
     conn, _ = server.accept()
     line = b""
@@ -39,7 +41,13 @@ def broker():
     elif case in ("not_visible", "no_lock_screen", "rate_limited", "timeout"):
         reply = json.dumps({"v": 1, "nonce": nonce, "ok": False, "reason": case})
     elif case == "mismatch":
-        reply = json.dumps({"v": 1, "nonce": "".join("e" if c == "f" else "f" for c in nonce), "ok": True})
+        reply = json.dumps(
+            {
+                "v": 1,
+                "nonce": "".join("e" if c == "f" else "f" for c in nonce),
+                "ok": True,
+            }
+        )
     elif case == "broken":
         reply = "not json"
     elif case == "hangup":
@@ -50,6 +58,7 @@ def broker():
     conn.close()
     server.close()
 
+
 worker = threading.Thread(target=broker)
 worker.daemon = True
 worker.start()
@@ -57,7 +66,14 @@ env = dict(os.environ)
 env.pop("L67_TTY", None)
 if tty:
     env["L67_TTY"] = tty
-module = subprocess.run([binary, "socket=" + path], check=False, env=env, capture_output=True, text=True, timeout=120)
+module = subprocess.run(
+    [binary, "socket=" + path],
+    check=False,
+    env=env,
+    capture_output=True,
+    text=True,
+    timeout=120,
+)
 worker.join(timeout=60)
 print(f"l67 module case {case}: module={module.returncode}")
 sys.exit(0 if module.returncode == want else 1)

@@ -89,7 +89,7 @@ cc -O1 -g -Wall -Wextra -Werror -std=gnu11 -I"$work/stub" -o "$work/pam_test" \
 	"$root/modules/linux/tests/l67/driver.c" "$root/apk-repo/pc-auth/pam_pc_auth.c" \
 	|| die "pam_pc_auth.c does not compile with -Wall -Wextra -Werror"
 check_case() { # <case> <expected exit> [tty] [expected tty]
-	local name=$1 want=$2 tty="${3:-}" want_tty="${4:-}"
+	local name=$1 want=$2 tty="${3:-}" tty5="${4:-}"
 	if [ -n "$tty" ]; then L67_TTY="$tty" bash -c '' ; fi  # env below, no shell trickery: see run_case
 	:
 }
@@ -99,7 +99,7 @@ run_case() { # <case> <expected exit code> [tty]
 	# nor a per-case wait lands here (a child's sleep is refused; a fork loop spins).
 	set +e
 	L67_EXPECT_TTY="${tty}" python3 "$root/modules/linux/tests/l67/broker_once.py" \
-		"$work/pam_test" "$work/auth.sock" "$case" "$want" "${tty:-}"
+		"$work/pam_test" "$work/auth.sock" "$name" "$want" "${tty:-}"
 	local code=$?
 	set -e
 	[ "$code" = 0 ] || die "$name: the case failed (see the lines above)"

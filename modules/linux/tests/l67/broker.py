@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The fake pc-auth broker of the l67 suite: verifies the request one line at a time
 (v, a fresh 32-hex nonce, a tty), then replies the line the case asks for and hangs up."""
+
 import json
 import os
 import socket
