@@ -104,7 +104,7 @@ jobs:
         run: >-
           docker run --rm -v "$PWD:/src:ro" docker.io/library/ubuntu:rolling bash -c
           'apt-get update -qq && apt-get install -y -qq --no-install-recommends
-          checkpolicy git ca-certificates python3 m4 >/dev/null &&
+          checkpolicy gcc git ca-certificates python3 m4 >/dev/null &&
           bash /src/modules/linux/tests/l66/test.sh'
       - name: the host tools of the input suite (wayland headers, C compiler)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libwayland-bin libxkbcommon-dev
