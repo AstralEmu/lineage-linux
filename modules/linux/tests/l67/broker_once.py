@@ -23,7 +23,7 @@ except FileNotFoundError:
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 server.bind(path)
 server.listen(1)
-holder = {}
+holder: dict = {}
 
 
 def broker():

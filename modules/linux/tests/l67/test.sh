@@ -89,7 +89,6 @@ cc -O1 -g -Wall -Wextra -Werror -std=gnu11 -I"$work/stub" -o "$work/pam_test" \
 	"$root/modules/linux/tests/l67/driver.c" "$root/apk-repo/pc-auth/pam_pc_auth.c" \
 	|| die "pam_pc_auth.c does not compile with -Wall -Wextra -Werror"
 check_case() { # <case> <expected exit> [tty] [expected tty]
-	local name=$1 want=$2 tty="${3:-}" tty5="${4:-}"
 	if [ -n "$tty" ]; then L67_TTY="$tty" bash -c '' ; fi  # env below, no shell trickery: see run_case
 	:
 }
