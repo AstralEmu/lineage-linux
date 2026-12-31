@@ -43,6 +43,12 @@
 # the proc_stat read (S36 to S39). The selinuxfs write and the nsfs getattr
 # of the same pass have no type named in their record and stay ungranted;
 # bwrap's umount old-root and loopback failures log no avc (not policy).
+#
+# The second console pass of ROM 6c774a8 (2026-12-31): the /proc/uptime read
+# of podman info, the fresh /proc mount and the nsfs probe of bwrap, the
+# busybox symlinks of podman's alpine rootfs, the /dev/snd walk of the
+# daemon's own device list (HOST_DEVICES of src/mounts.c:43) and the
+# TIOCGWINSZ probe of the pulse pid file (S40 to S48).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/l66-test.XXXXXX")
@@ -120,6 +126,24 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
         || { printf "FAIL S38 the overlay whiteouts (0:0 char nodes) cannot be created\n"; failed=1; }
     grep -qxF "allow pc_containerd pc_linux_data_file:dir reparent;" "$te" \
         || { printf "FAIL S39 the tree mounts cannot be reparented (move_mount)\n"; failed=1; }
+    grep -qxF "allow pc_containerd proc_uptime:file { open read };" "$te" \
+        || { printf "FAIL S40 the container shell cannot read /proc/uptime (podman info fails on it)\n"; failed=1; }
+    grep -qxF "allow pc_containerd proc:dir mounton;" "$te" \
+        || { printf "FAIL S41 bwrap cannot mount proc over /newroot/proc\n"; failed=1; }
+    grep -qxF "allow pc_containerd proc:filesystem mount;" "$te" \
+        || { printf "FAIL S42 the proc instance of bwrap carries no superblock mount\n"; failed=1; }
+    grep -qxF "allow pc_containerd media_rw_data_file:lnk_file create;" "$te" \
+        || { printf "FAIL S43 podman cannot build the busybox command symlinks of the alpine rootfs\n"; failed=1; }
+    grep -qxF "allow pc_containerd audio_device:dir read;" "$te" \
+        || { printf "FAIL S44 the device watcher cannot list /dev/snd\n"; failed=1; }
+    grep -qxF "allowxperm pc_containerd tmpfs:file ioctl 0x5413;" "$te" \
+        || { printf "FAIL S45 the pulse pid file probe carries no TIOCGWINSZ\n"; failed=1; }
+    grep -qxF "type nsfs, fs_type;" "$te" \
+        || { printf "FAIL S46 the nsfs filesystem type stays unlabeled\n"; failed=1; }
+    grep -qxF "allow pc_containerd nsfs:file getattr;" "$te" \
+        || { printf "FAIL S47 the namespace files cannot be probed\n"; failed=1; }
+    grep -qxF "genfscon nsfs / u:object_r:nsfs:s0" "$1/private/genfs_contexts" \
+        || { printf "FAIL S48 nsfs carries no genfs label\n"; failed=1; }
     grep -qxF "allow pc_containerd media_rw_data_file:dir create_dir_perms;" "$te" \
         || { printf "FAIL S11 the folders of the home cannot be removed or renamed\n"; failed=1; }
     grep -qxF "allow pc_containerd media_rw_data_file:file { create_file_perms map };" "$te" \
@@ -205,12 +229,21 @@ checks() { # <target>: the anchors of the open-shell and own-home grants
     printf "%s\n" "ok S37 allow pc_containerd media_rw_data_file:dir mounton"
     printf "%s\n" "ok S38 allow pc_containerd { media_rw_data_file pc_linux_data_file }:chr_file create"
     printf "%s\n" "ok S39 allow pc_containerd pc_linux_data_file:dir reparent"
-    printf "%s\n" "38 checks, 0 failed"
+    printf "%s\n" "ok S40 allow pc_containerd proc_uptime:file { open read }"
+    printf "%s\n" "ok S41 allow pc_containerd proc:dir mounton"
+    printf "%s\n" "ok S42 allow pc_containerd proc:filesystem mount"
+    printf "%s\n" "ok S43 allow pc_containerd media_rw_data_file:lnk_file create"
+    printf "%s\n" "ok S44 allow pc_containerd audio_device:dir read"
+    printf "%s\n" "ok S45 allowxperm pc_containerd tmpfs:file ioctl 0x5413"
+    printf "%s\n" "ok S46 type nsfs, fs_type"
+    printf "%s\n" "ok S47 allow pc_containerd nsfs:file getattr"
+    printf "%s\n" "ok S48 genfscon nsfs / -> nsfs"
+    printf "%s\n" "47 checks, 0 failed"
 }
 
 prepare_platform "$work/platform"
 out=$(checks "$work/platform") || { printf "%s\n" "$out" >&2; die "a check fails on the patched platform policy"; }
-grep -Eq "^38 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
+grep -Eq "^47 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
 printf "%s\n" "$out"
 
 # The composed policy still compiles, neverallows on: build.sh of tests/l18
@@ -286,6 +319,15 @@ red no-proc-stat S36 "/^allow pc_containerd proc_stat:file { open read };$/d"
 red no-mounton S37 "/^allow pc_containerd media_rw_data_file:dir mounton;$/d"
 red no-whiteout S38 "/^allow pc_containerd { media_rw_data_file pc_linux_data_file }:chr_file create;$/d"
 red no-reparent S39 "/^allow pc_containerd pc_linux_data_file:dir reparent;$/d"
+red no-uptime S40 "/^allow pc_containerd proc_uptime:file { open read };$/d"
+red no-proc-mounton S41 "/^allow pc_containerd proc:dir mounton;$/d"
+red no-proc-fsmount S42 "/^allow pc_containerd proc:filesystem mount;$/d"
+red no-rootfs-symlink S43 "/^allow pc_containerd media_rw_data_file:lnk_file create;$/d"
+red no-snd-walk S44 "/^allow pc_containerd audio_device:dir read;$/d"
+red no-tmpfs-winsz S45 "/^allowxperm pc_containerd tmpfs:file ioctl 0x5413;$/d"
+red no-nsfs-type S46 "/^type nsfs, fs_type;$/d"
+red no-nsfs-getattr S47 "/^allow pc_containerd nsfs:file getattr;$/d"
+redf no-nsfs-label S48 private/genfs_contexts "/^genfscon nsfs \/ u:object_r:nsfs:s0$/d"
 red no-chr-unlink S24 "/^allow pc_containerd pc_linux_data_file:chr_file unlink;$/d"
 red no-network S14 "/^net_domain(pc_containerd)$/d"
 red permissive-back S7 '$ a\permissive pc_containerd;'
