@@ -16,6 +16,7 @@ its slot back when an app owns it again.
   check.py <PcWayland checkout with the patch set applied>
 """
 
+import itertools
 import re
 import sys
 from collections.abc import Callable
@@ -176,7 +177,7 @@ def f(w):
         return [f"{SHORTCUT_SYNC} is missing"]
     lines = text.splitlines()
     failures = []
-    for close, nxt in zip(lines, lines[1:]):
+    for close, nxt in itertools.pairwise(lines):
         if close == "    }" and nxt == "    }":
             failures.append("two '    }' lines in a row close the class early "
                             "(no standalone kotlinc in this environment: the ROM build stays the compile)")
