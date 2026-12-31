@@ -83,7 +83,14 @@ unchanged.
   with its file-contexts test-data line. The selinuxfs write and the nsfs
   getattr of the same pass stay ungranted (their record names no type; the
   next pass captures them), and bwrap's umount and loopback failures log no
-  avc (not a policy matter).
+  avc (not a policy matter). The second console pass of ROM 6c774a8
+  (2026-12-31) grants the container shell's /proc/uptime read (podman info
+  fails on it), the fresh proc mount and the nsfs probe of bwrap (the nsfs
+  type is declared and labelled by a genfscon of the same patch, so the
+  inodes no longer fall to unlabeled), the busybox command symlinks of
+  podman's alpine rootfs, the /dev/snd walk of the daemon's device list
+  (HOST_DEVICES of PcTerminal src/mounts.c:43) and the TIOCGWINSZ probe of
+  the pulse pid file on the container tmpfs (S40 to S48).
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).
