@@ -81,6 +81,8 @@ module = subprocess.run(
 worker.join(timeout=60)
 print(f"l67 module case {case}: module={module.returncode}")
 if case == "local_peer" and holder.get("request") != "":
-    print(f"l67 module case {case}: the module sent {holder.get('request')!r} to a local server")
+    print(
+        f"l67 module case {case}: the module sent {holder.get('request')!r} to a local server"
+    )
     sys.exit(1)
 sys.exit(0 if module.returncode == want else 1)
