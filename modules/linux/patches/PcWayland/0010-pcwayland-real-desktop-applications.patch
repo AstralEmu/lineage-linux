@@ -37,7 +37,7 @@ index 0c6f280..6e4d27a 100644
 +                .groupBy { it.app.container to programOf(it.app.argv) }
 +                .values
 +                .flatMap { group ->
-+                    group.singleOrNull()
++                    group.takeIf { it.size == 1 }
 +                        ?: group.firstOrNull { it.app.id.equals(programOf(it.app.argv), ignoreCase = true) }?.let(::listOf)
 +                        ?: group
 +                }

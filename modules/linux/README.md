@@ -23,7 +23,10 @@ unchanged.
   `0024-pcterminal-double-tap-slop.patch` counts a finger double tap by the double tap slop of the
   screen and the window from its previous lift, where the Termius gestures first reused the mouse's
   one cell counter (L68), and the keyboard ask of a finger waits for that window, so the taps of one
-  double tap never land on the keyboard the first tap opened;
+  double tap never land on the keyboard the first tap opened; 
+  `0025-pcterminal-double-tap-window-scope.patch` hands that window to the `TerminalCanvas`
+  composable whose pointer loop asks the keyboard for it: the value was read one composable
+  above, out of the loop's scope (L59, the compile gate);
 - `patches/frameworks`: every Linux app PcWayland publishes is a launcher entry
   of its own, label and icon included, for any launcher (L48): the entries come
   from the dynamic shortcuts the publisher sends in the
