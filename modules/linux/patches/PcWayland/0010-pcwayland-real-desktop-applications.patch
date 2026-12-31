@@ -1,0 +1,102 @@
+diff --git a/core/src/org/lineageos/pcwayland/core/ShortcutPlan.kt b/core/src/org/lineageos/pcwayland/core/ShortcutPlan.kt
+index 0c6f280..6e4d27a 100644
+--- a/core/src/org/lineageos/pcwayland/core/ShortcutPlan.kt
++++ b/core/src/org/lineageos/pcwayland/core/ShortcutPlan.kt
+@@ -54,7 +54,7 @@ data class ShortcutPlan(val publish: List<AppShortcut>, val remove: Set<String>,
+             val entries = runnable
+                 .map { AppShortcut(AppShortcut.idOf(it), labelOf(it, repeated[it.name].orEmpty()), it) }
+                 .sortedBy { it.label.lowercase() }
+-            val shortcuts = entries.filter { !it.app.isHidden }
++            val shortcuts = launcherEntries(entries)
+             return ShortcutPlan(shortcuts, published - shortcuts.map { it.id }.toSet(), entries)
+         }
+ 
+@@ -69,5 +69,46 @@ data class ShortcutPlan(val publish: List<AppShortcut>, val remove: Set<String>,
+             val containerMark = if (sameName.map { it.container }.distinct().size > 1) " (${app.container})" else ""
+             return app.name + flatpakMark + containerMark
+         }
++
++        /**
++         * The entries a launcher lists (L59): every real desktop application, one entry per
++         * app, with its real name and icon, and never a non-app entry. The desktop vocabulary
++         * decides, no package list:
++         * - a NoDisplay=true entry opens files but has no launcher entry;
++         * - a settings entry (the preferences editor of an app) carries only settings
++         *   categories and the toolkit/desktop names, and no app category: no entry;
++         * - of one program, the canonical entry (its desktop id is the program name, the id
++         *   the wayland app_id names) is that program's single entry; the program's other
++         *   launchers (its server, the same binary run with a flag) are not apps of their own.
++         *   When no entry names the program, every entry lists: a suite's modes are apps, and
++         *   the apk containers of this image carry no AppStream data that would group them;
++         * - a Flatpak install is a package of its own: every entry it ships lists.
++         */
++        fun launcherEntries(entries: List<AppShortcut>): List<AppShortcut> {
++            val shown = entries.filter { it.app.argv.isNotEmpty() && !it.app.isHidden && !isSettingsEntry(it.app) }
++            val (flatpakTwin, distro) = shown.partition { it.app.isFlatpak }
++            val kept = distro
++                .groupBy { it.app.container to programOf(it.app.argv) }
++                .values
++                .flatMap { group ->
++                    group.singleOrNull()
++                        ?: group.firstOrNull { it.app.id.equals(programOf(it.app.argv), ignoreCase = true) }?.let(::listOf)
++                        ?: group
++                }
++            val listed = (kept + flatpakTwin).map { it.id }.toSet()
++            return shown.filter { it.id in listed }
++        }
++
++        /** A settings entry: every category names a settings folder or the toolkit/desktop, no app. */
++        private fun isSettingsEntry(app: LinuxApp): Boolean =
++            app.categories.isNotEmpty() && app.categories.all { it.endsWith("Settings") || it in TOOLKIT_CATEGORIES }
++
++        /** The categories of a settings entry that name no app by themselves (the desktop vocabulary). */
++        private val TOOLKIT_CATEGORIES = setOf(
++            "GNOME", "GTK", "KDE", "Qt", "Motif", "XFCE", "LXDE", "MATE", "Cinnamon", "Unity",
++        )
++
++        /** The program an entry runs: the first field of its command, without its directory. */
++        private fun programOf(argv: List<String>): String = argv.first().substringAfterLast('/')
+     }
+ }
+diff --git a/src/org/lineageos/pcwayland/AppCatalog.kt b/src/org/lineageos/pcwayland/AppCatalog.kt
+index e9fb0b3..3be36f0 100644
+--- a/src/org/lineageos/pcwayland/AppCatalog.kt
++++ b/src/org/lineageos/pcwayland/AppCatalog.kt
+@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
+ import org.lineageos.pcwayland.core.AppShortcut
+ import org.lineageos.pcwayland.core.CatalogJson
+ import org.lineageos.pcwayland.core.OpenWith
++import org.lineageos.pcwayland.core.ShortcutPlan
+ import org.lineageos.pcwayland.core.Svg
+ import java.io.File
+ import java.io.FileDescriptor
+@@ -28,8 +29,8 @@ class AppCatalog(private val context: Context) {
+     /** Every app that can run, launcher entries and NoDisplay ones. */
+     fun entries(): List<AppShortcut> = CatalogJson.read(runCatching { listFile.readText() }.getOrDefault(""))
+ 
+-    /** The apps with a launcher entry. */
+-    fun shortcuts(): List<AppShortcut> = entries().filter { !it.app.isHidden }
++    /** The apps with a launcher entry: the rule the published plan follows (real desktop applications only). */
++    fun shortcuts(): List<AppShortcut> = ShortcutPlan.launcherEntries(entries())
+ 
+     fun save(entries: List<AppShortcut>) {
+         listFile.writeText(CatalogJson.write(entries))
+diff --git a/README.md b/README.md
+index 90233e4..c5a1608 100644
+--- a/README.md
++++ b/README.md
+@@ -280,6 +280,14 @@ and `AppsActivity` is still a plain list of the Linux apps. The manifest ships t
+ `LinuxApps<n>` aliases disabled; on every sync `ShortcutSync` walks every holder,
+ keeps the slots the shortcuts sit on enabled and turns the empty ones off, so a
+ launcher that does not hide the holders lists only the slots a Linux app owns.
++The launchers list real desktop applications only:
++the rule ShortcutPlan.launcherEntries carries, shared with AppCatalog.shortcuts: one
++entry per desktop app, with the entry's real name and icon. A settings entry (the
++preferences editor of an app) carries no app category, only the settings folders
++and the toolkit/desktop names: it lists nowhere. Of one program the canonical
++entry (its desktop id is the program name, the id a wayland app_id reports) is
++that program's single entry: its server does not list. NoDisplay entries open
++files without an entry, and every entry of a Flatpak install lists.
+ Running windows show in the taskbar and
+ Overview with their own title and icon. Every window is a task of PcWayland's package, so the window's
+ task intent carries its Linux app in `Intent.setIdentifier` (`org.lineageos.pcwayland.app:` and the

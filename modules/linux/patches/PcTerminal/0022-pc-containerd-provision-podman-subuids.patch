@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of PcTerminal (pc-containerd), applied by tools/patchset.py
+# at integration and undone before every repo sync (the machinery of 0001).
+#
+# Regenerated for the flow revision of 0012 (the provision and base-packages
+# tests it reworked): the intent of the patch is unchanged, the anchors moved.
+#
+# The nested containers of L64 are a mandatory feature: the red tests bind
+# provisioning to the container user's subordinate uid and gid ranges and the
+# postmarketos profile to the podman and bubblewrap install (console 156ea02,
+# ROM 1798667605: rootless podman answered "cannot find UID/GID for user
+# user: no subuid ranges").
+
+diff --git a/containerd/tests/test_basepkgs.c b/containerd/tests/test_basepkgs.c
+--- a/containerd/tests/test_basepkgs.c
++++ b/containerd/tests/test_basepkgs.c
+@@ -30,6 +30,16 @@
+ 	CHECK(strstr(out, "pipewire-pulse") != NULL);
+ }
+ 
++/* The nested containers are a mandatory feature (L64): the profile installs
++ * podman and bwrap with the sound set, so a fresh container runs them without
++ * a session of its own. */
++static void postmarketos_core_provisions_podman(void)
++{
++	char out[8192];
++	CHECK(!build_base_script(find_base_profile("postmarketos"), 1, out, sizeof out));
++	CHECK(strstr(out, "podman") != NULL);
++	CHECK(strstr(out, "bubblewrap") != NULL);
++}
+ static void unknown_distro_has_no_profile(void)
+ {
+ 	CHECK(find_base_profile("not-a-distro") == NULL);
+@@ -39,6 +49,7 @@
+ int main(void)
+ {
+ 	RUN(postmarketos_profile);
++	RUN(postmarketos_core_provisions_podman);
+ 	RUN(alpine_profile_unchanged);
+ 	RUN(unknown_distro_has_no_profile);
+ 	return CHECK_DONE();
+diff --git a/containerd/tests/test_provision.c b/containerd/tests/test_provision.c
+--- a/containerd/tests/test_provision.c
++++ b/containerd/tests/test_provision.c
+@@ -148,6 +148,31 @@
+ 	fake_cleanup();
+ }
+ 
++/* Rootless podman (L64's nested containers) maps its own user namespace out of the
++ * subordinate ids of the user that runs it: both /etc/subuid and /etc/subgid carry
++ * the container user's line when the container lands (console pass of ROM
++ * 1798667605: podman answered "cannot find UID/GID for user user: no subuid
++ * ranges"). */
++static void provisions_podman_subuids(void)
++{
++	char dir[128];
++	fresh(dir, sizeof dir, "podman");
++	build_fixture(dir, "postmarketos", "26.12", "20261221_01:30", 0, 0, 0);
++	struct store st = { .data_root = fake_env.data_root };
++	int made = 0;
++	CHECK(!provision_boot(&fake_ops, dir, &st, 0, &made));
++	CHECK(made);
++	char rootfs[PATH_MAX], file[PATH_MAX + 32], text[256];
++	build_container_path(&st, 0, "postmarketos", "rootfs", rootfs, sizeof rootfs);
++	CHECK(snprintf(file, sizeof file, "%s/etc/subuid", rootfs) < (int)sizeof file);
++	CHECK(!read_text_file(file, text, sizeof text));
++	CHECK_STR(text, "user:100000:65536\n");
++	CHECK(snprintf(file, sizeof file, "%s/etc/subgid", rootfs) < (int)sizeof file);
++	CHECK(!read_text_file(file, text, sizeof text));
++	CHECK_STR(text, "user:100000:65536\n");
++	fake_cleanup();
++}
++
+ static void provisions_with_sigchld_ignored(void)
+ {
+ 	/* main.c hands the provisioning to its own child with SIGCHLD SIG_IGN armed: the decoder
+@@ -399,6 +424,7 @@
+ 	RUN(sha_vectors);
+ 	RUN(provisions_the_embedded_image);
+ 	RUN(provisions_with_sigchld_ignored);
++	RUN(provisions_podman_subuids);
+ 	RUN(logs_the_outcomes_of_each_attempt);
+ 	RUN(marks_the_base_packages);
+ 	RUN(is_idempotent);
+diff --git a/containerd/src/session.h b/containerd/src/session.h
+--- a/containerd/src/session.h
++++ b/containerd/src/session.h
+@@ -37,3 +37,7 @@
+ int install_base_packages(const struct session_target *t);
+ /* Marks a new container: its next starts retry the install until it works (basepkgs.h, BASE_TODO). */
+ void mark_base_packages(const struct session_target *t);
++/* The container user's subordinate uid and gid ranges for the nested podman (basepkgs.h
++ * installs the runtime): written when the container is created, beside the base-packages
++ * marker. */
++void write_podman_subuids(const struct session_target *t, const char *user);
+diff --git a/containerd/src/session.c b/containerd/src/session.c
+--- a/containerd/src/session.c
++++ b/containerd/src/session.c
+@@ -540,6 +540,46 @@
+ 	close(fd);
+ }
+ 
++/* Written when the container is created, below the base-packages marker: the nested
++ * podman of L64 runs rootless and maps its own user namespace out of the container
++ * user's subordinate ids (console 156ea02, ROM 1798667605: without /etc/subuid and
++ * /etc/subgid podman answers "cannot find UID/GID for user user: no subuid ranges").
++ * Root-owned and world-readable like the marker; 100000:65536 stays clear of the
++ * container's own ids (root, the user and the system accounts). */
++void write_podman_subuids(const struct session_target *t, const char *user)
++{
++	if (!user || !*user)
++		return;
++	char line[80];
++	if (snprintf(line, sizeof line, "%s:100000:65536\n", user) >= (int)sizeof line)
++		return;
++	static const char *const maps[] = { "etc/subuid", "etc/subgid" };
++	for (size_t i = 0; i < sizeof maps / sizeof *maps; i++) {
++		/* A line of this user stays: a provisioning over a kept rootfs never duplicates. */
++		int existing = open_in_root(t->root_fd, maps[i], O_RDONLY | O_CLOEXEC, 0);
++		int has = 0;
++		if (existing >= 0) {
++			char text[2048];
++			ssize_t n = read(existing, text, sizeof text - 1);
++			if (n > 0) {
++				text[n] = 0;
++				has = strstr(text, line) != NULL;
++			}
++			close(existing);
++		}
++		if (has)
++			continue;
++		int fd = open_in_root(t->root_fd, maps[i], O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0644);
++		if (fd < 0)
++			continue;
++		fchmod(fd, 0644);
++		t->ops->chown_at(NULL, fd, "", t->id_base, t->id_base);
++		ssize_t written = write(fd, line, strlen(line));
++		(void)written; /* the read-back of the tests catches a short write */
++		close(fd);
++	}
++}
++
+ /* ---- Android's settings -------------------------------------------------------------------- */
+ 
+ #define ZONE_TEMP ".localtime.pc-containerd"
+diff --git a/containerd/src/provision.c b/containerd/src/provision.c
+--- a/containerd/src/provision.c
++++ b/containerd/src/provision.c
+@@ -350,6 +350,7 @@
+ 		struct session_target t = { .ops = ops, .root_fd = root, .id_base = c.id_base, .distro = c.distro };
+ 		if (root >= 0) {
+ 			mark_base_packages(&t);
++			write_podman_subuids(&t, c.user);
+ 			close(root);
+ 		}
+ 	}
+diff --git a/containerd/src/basepkgs.c b/containerd/src/basepkgs.c
+--- a/containerd/src/basepkgs.c
++++ b/containerd/src/basepkgs.c
+@@ -67,7 +67,7 @@
+ 	"",
+ 	"apk update",
+ 	"apk add",
+-	"pipewire pipewire-pulse wireplumber",
++	"pipewire pipewire-pulse wireplumber podman bubblewrap",
+ 	"pipewire-alsa libpulse mesa-dri-gallium mesa-egl mesa-gbm mesa-gl wayland-libs-egl mesa-vulkan-intel "
+ 	"mesa-vulkan-ati mesa-vulkan-nouveau mesa-vulkan-swrast mesa-vulkan-virtio mesa-va-gallium intel-media-driver "
+ 	"libva-intel-driver vulkan-loader vulkan-tools turnip-kgsl",
+

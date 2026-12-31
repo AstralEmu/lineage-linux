@@ -17,7 +17,13 @@ unchanged.
   of the terminal view (L58); the earlier
   `0015-containerd-policy-moves-to-the-platform.patch` empties the
   system_ext declaration of the pc_containerd domain (the platform policy
-  owns it now).
+  owns it now). `0021-containerd-delete-survives-its-leftover.patch` finishes the
+  `.removing-<name>` tree an interrupted removal left behind before the next delete, and a delete of a
+  name that is already out of the list still cleans (the console refused "delete alpine" for ever, L66);
+  `0024-pcterminal-double-tap-slop.patch` counts a finger double tap by the double tap slop of the
+  screen and the window from its previous lift, where the Termius gestures first reused the mouse's
+  one cell counter (L68), and the keyboard ask of a finger waits for that window, so the taps of one
+  double tap never land on the keyboard the first tap opened;
 - `patches/frameworks`: every Linux app PcWayland publishes is a launcher entry
   of its own, label and icon included, for any launcher (L48): the entries come
   from the dynamic shortcuts the publisher sends in the
@@ -39,7 +45,18 @@ unchanged.
   (`DesktopModeWindowDecorViewModel.shouldCreateWindowDecor`, the branch the
   window-decoration-refactor flag is off on) gives such tasks no decoration at
   all. Tests: `tests/test_l25_self_decorated.py` (unit, no network) and
-  `modules/linux/tests/l25/test.sh` (live pins). `frameworks` sits at the lineage-24.0 commit the patch was written
+  `modules/linux/tests/l25/test.sh` (live pins).
+Which entries publish is the rule of the publisher
+  (0010-pcwayland-real-desktop-applications.patch, L59): real desktop applications
+  publish, one entry per app with its real name and icon; a
+  settings entry (the preferences editor of an app) and the non-canonical
+  launcher of a program (its server) list nowhere, NoDisplay entries stay
+  open-with handlers, every entry of a Flatpak install publishes, and
+  PcWayland's own app list (the desktop mode's app view) follows the same rule
+  as the published plan, so every launcher and the compositor name the same
+  set. No package is named: the rule reads the Categories vocabulary and the
+  canonical desktop id.
+ `frameworks` sits at the lineage-24.0 commit the patch was written
   against; before the first publication the manifest entries stand, and the
   source has `product_modules: false` in the contract: its Soong modules are
   never read and the product fragment installs nothing from it.
@@ -63,6 +80,46 @@ unchanged.
   chown walk's fsetid, the lchown setattr of the trees' symlinks, the
   container-root mounton (rootfs), the read of the Android packages list and
   the boot stat of the trees' device nodes.
+  `0007-pc-containerd-shell-denials.patch` holds the open shell and the own home of ROM d961ef3: the
+  TIOCSPTLCK and TIOCGPTPEER ioctls the pty master needs and the platform allowlist misses, the chroot
+  fallback of the container start in its real namespaces and inside the user namespace, the mkdir of the
+  own home on the person's storage, the search of the mount folder and the event-node gamepad probe (the
+  EVIOCGBIT(EV_KEY, 96) ioctl granted, as the one value the headers compute,
+  through allowxperm). For ROM 1798644116 it also grants the sudo pty (the lock of the pty slave and, on the
+  same allowxperm line, TIOCGPTN and TCXONC), the rename of the trees' symlinks (apk), the join of the
+  compositor's socket (connectto system_app), the fontconfig caches of the home (the atomic link and
+  the 0x5413 probe), the 0x5413 ioctls of the trees' files and of the daemon's own pipes, and the
+  unlink of the device nodes an interrupted delete left behind. ROM build 1798660868 (the
+  console pass) adds the QML JIT of the graphical apps (the process execmem; the memfd
+  execmod denial answers the generic tmpfs type of the JIT file and the pinned policy
+  neverallows execute on an fs_type file, so it carries no grant), the walk of /dev/dri,
+  the compositor's keymap memfd, the core_pattern read of the Qt crash handler, and the
+  own labelled overflowuid and overflowgid proc files
+  (genfs_contexts of the same patch) bwrap reads before unsharing. The console
+  pass of ROM 1798667605 adds the map of the keymap memfd (the client mmaps
+  it; that was the fatal error), the getattr ride of core_pattern, the
+  setpcap of bwrap's user-namespace root, the proc_stat read and the storage
+  mount of rootless podman over the home (its overlay driver creates the 0:0
+  whiteout nodes of the overlaid trees and move_mount reparents the mounts),
+  and labels the /dev/dri folder gpu_device in the private file contexts,
+  with its file-contexts test-data line. The selinuxfs write and the nsfs
+  getattr of the same pass stay ungranted (their record names no type; the
+  next pass captures them), and bwrap's umount and loopback failures log no
+  avc (not a policy matter). The second console pass of ROM 6c774a8
+  (2026-12-31) grants the container shell's /proc/uptime read (podman info
+  fails on it), the fresh proc superblock mount and the nsfs probe of bwrap (the nsfs
+  type is declared and labelled by a genfscon of the same patch, so the
+  inodes no longer fall to unlabeled), the busybox command symlinks of
+  podman's alpine rootfs, the /dev/snd walk of the daemon's device list
+  (HOST_DEVICES of PcTerminal src/mounts.c:43) and the TIOCGWINSZ probe of
+  the pulse pid file on the container tmpfs (S40 to S48). The neverallow rule
+  of L66 same day then withdrew the two carveouts the pass carried (the
+  proc:dir mounton of private/domain.te and the sysfs line of
+  private/coredomain.te): the fresh proc mounts over a folder the grants
+  already cover and the gamepad probe asks the event node instead of
+  capabilities/key, and the neverallow guard (neverallow_guard.py) keeps every
+  other platform neverallow line the pin's own, the six documented exemptions
+  of 0001 apart.
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).

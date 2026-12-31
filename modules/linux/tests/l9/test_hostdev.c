@@ -2,10 +2,12 @@
  * L9: the gamepad the person plugs in reaches a running container.
  *
  * Builds against the pinned pc-containerd sources (containerd/src/hostdev.c) and drives them with a
- * fake machine: a sysfs with two input devices (a gamepad and a keyboard), the host's /dev, the
- * container's mount table and a recorder in place of the daemon's node sync. The five helpers the
- * module borrows from the rest of the daemon (read_text_file, find_mount_point, read_guest_mountinfo,
- * lock_nodes, is_node_gone) are stubbed below; the module's own logic is the code under test.
+ * fake machine: a sysfs with two input devices (a gamepad and a keyboard), the host's /dev with the
+ * event nodes' key bitmaps as their content, the container's mount table and a recorder in place of
+ * the daemon's node sync. The six helpers the module borrows from the rest of the daemon
+ * (read_text_file, probe_event_key_bits, find_mount_point, read_guest_mountinfo, lock_nodes,
+ * is_node_gone) are stubbed below; the module's own logic is the code under test. The probe stub
+ * reads the fake node's bytes: a container holds no real evdev to answer EVIOCGBIT.
  *
  *   cc -std=gnu11 -Wall -Wextra -Werror -Icontainerd/src -o test_hostdev \
  *       test_hostdev.c containerd/src/hostdev.c hostdev_stubs.c
@@ -107,6 +109,18 @@ int read_text_file(const char *path, char *out, size_t cap)
 	return 0;
 }
 
+/* The container test holds no real evdev: the probe reads the fake node's bytes, the bitmap the
+ * fake machine wrote as the event node's content. */
+int probe_event_key_bits(const char *source, unsigned char *bits, size_t cap)
+{
+	int fd = open(source, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	ssize_t n = read(fd, bits, cap);
+	close(fd);
+	return n >= 0 ? (int)n : -1;
+}
+
 const char *find_mount_point(const char *line, const char **end)
 {
 	const char *p = line;
@@ -164,36 +178,28 @@ static void write_file(const char *path, const char *text)
 	fclose(f);
 }
 
-/* A sysfs "capabilities/key" bitmap for the given key bits, highest word first, as the kernel
- * prints it: unsigned longs in the machine's own width, space separated. */
-static void build_key_caps(char *out, size_t cap, const unsigned *bits, int count, int words)
+/* The EVIOCGBIT(EV_KEY) bitmap bytes for the given key bits: byte i/8, bit i%8, the layout the
+ * kernel hands out on the little-endian ABIs the daemon builds for. */
+#define KEYBITS 96
+static void build_key_bitmap(unsigned char *bits, size_t cap, const unsigned *list, int count)
 {
-	const int width = (int)sizeof(unsigned long) * 8;
-	size_t used = 0;
-	out[0] = 0;
-	for (int w = words - 1; w >= 0; w--) {
-		unsigned long value = 0;
-		for (int i = 0; i < count; i++)
-			if ((int)(bits[i] / (unsigned)width) == w)
-				value |= 1UL << (bits[i] % (unsigned)width);
-		used += (size_t)snprintf(out + used, used < cap ? cap - used : 0, "%s%lx", w == words - 1 ? "" : " ", value);
-	}
-	if (used >= cap) {
-		fprintf(stderr, "caps buffer too small\n");
-		exit(2);
+	memset(bits, 0, cap);
+	for (int i = 0; i < count; i++) {
+		if (list[i] / 8u >= cap) {
+			fprintf(stderr, "key bit past the bitmap\n");
+			exit(2);
+		}
+		bits[list[i] / 8u] |= (unsigned char)(1u << (list[i] % 8u));
 	}
 }
 
-/* One input device under the fake sysfs, with its key bitmap and the nodes it has in the fake /dev. */
-static void add_input_device(int index, const char *key_caps, const char *const *nodes, int node_count)
+/* One input device under the fake sysfs, with its key bitmap (the content of its fake event and
+ * joystick nodes) and the nodes it has in the fake /dev. */
+static void add_input_device(int index, const unsigned char *keybits, const char *const *nodes, int node_count)
 {
 	char dir[160], path[256];
 	snprintf(dir, sizeof dir, "%s/sys/class/input/input%d", root, index);
 	make_dir(dir);
-	snprintf(path, sizeof path, "%s/capabilities", dir);
-	make_dir(path);
-	snprintf(path, sizeof path, "%s/capabilities/key", dir);
-	write_file(path, key_caps);
 	snprintf(path, sizeof path, "%s/dev/input", root);
 	make_dir(path);
 	for (int i = 0; i < node_count; i++) {
@@ -201,7 +207,13 @@ static void add_input_device(int index, const char *key_caps, const char *const 
 		snprintf(path, sizeof path, "%s/%s", dir, nodes[i]);
 		make_dir(path);
 		snprintf(path, sizeof path, "%s/dev/input/%s", root, nodes[i]);
-		write_file(path, "");
+		FILE *f = fopen(path, "wb");
+		if (!f) {
+			fprintf(stderr, "cannot write %s\n", path);
+			exit(2);
+		}
+		fwrite(keybits, 1, KEYBITS, f);
+		fclose(f);
 	}
 }
 
@@ -213,30 +225,30 @@ static void a_gamepad_is_its_buttons(void)
 {
 	unsigned pad[] = { 0x130, 0x133 }; /* BTN_SOUTH, BTN_NORTH */
 	unsigned keyboard[] = { 1, 2, 30 }; /* KEY_ESC, KEY_1, KEY_A */
-	char caps[256];
-	build_key_caps(caps, sizeof caps, pad, 2, 5);
-	if (!is_gamepad_keys(caps))
+	unsigned char bits[KEYBITS];
+	build_key_bitmap(bits, sizeof bits, pad, 2);
+	if (!is_gamepad_keys(bits, sizeof bits))
 		return fail("G1", "a controller is recognised by its buttons", "BTN_SOUTH and BTN_NORTH were not seen");
-	build_key_caps(caps, sizeof caps, keyboard, 3, 5);
-	if (is_gamepad_keys(caps))
+	build_key_bitmap(bits, sizeof bits, keyboard, 3);
+	if (is_gamepad_keys(bits, sizeof bits))
 		return fail("G1", "a controller is recognised by its buttons", "a keyboard was taken for a controller");
-	if (is_gamepad_keys(""))
+	if (is_gamepad_keys(bits, 0))
 		return fail("G1", "a controller is recognised by its buttons", "an empty bitmap was taken for a controller");
 	ok("G1", "a controller is recognised by its buttons");
 }
 
-static void bitmap_words_are_read_from_the_right(void)
+static void bitmap_bits_are_read_from_the_right(void)
 {
 	unsigned bit[] = { 304 }; /* BTN_SOUTH */
-	char caps[256];
-	build_key_caps(caps, sizeof caps, bit, 1, 5);
-	if (!has_key_bit(caps, 304))
-		return fail("G2", "the button bitmap words are read from the right", "BTN_SOUTH is missing in its own bitmap");
-	if (has_key_bit(caps, 0) || has_key_bit(caps, 200))
-		return fail("G2", "the button bitmap words are read from the right", "a bit that was not set was read as set");
-	if (has_key_bit(caps, 304 + (int)sizeof(unsigned long) * 8 * 5))
-		return fail("G2", "the button bitmap words are read from the right", "a bit past the bitmap was read as set");
-	ok("G2", "the button bitmap words are read from the right");
+	unsigned char bits[KEYBITS];
+	build_key_bitmap(bits, sizeof bits, bit, 1);
+	if (!has_key_bit(bits, sizeof bits, 304))
+		return fail("G2", "the button bitmap bits are read from the right", "BTN_SOUTH is missing in its own bitmap");
+	if (has_key_bit(bits, sizeof bits, 0) || has_key_bit(bits, sizeof bits, 200))
+		return fail("G2", "the button bitmap bits are read from the right", "a bit that was not set was read as set");
+	if (has_key_bit(bits, 38, 304))
+		return fail("G2", "the button bitmap bits are read from the right", "a bit past the answered length was read as set");
+	ok("G2", "the button bitmap bits are read from the right");
 }
 
 static void only_device_nodes_are_taken(void)
@@ -263,13 +275,13 @@ static void a_controller_comes_with_its_event_and_js_nodes(void)
 	env.sys = sys;
 	const char *pad_nodes[] = { "event3", "js0" };
 	const char *keyboard_nodes[] = { "event4" };
+	unsigned char padbits[KEYBITS], keybits[KEYBITS];
 	unsigned pad[] = { 0x130 };
 	unsigned keyboard[] = { 30 };
-	char caps[256];
-	build_key_caps(caps, sizeof caps, pad, 1, 5);
-	add_input_device(3, caps, pad_nodes, 2);
-	build_key_caps(caps, sizeof caps, keyboard, 1, 5);
-	add_input_device(4, caps, keyboard_nodes, 1);
+	build_key_bitmap(padbits, sizeof padbits, pad, 1);
+	add_input_device(3, padbits, pad_nodes, 2);
+	build_key_bitmap(keybits, sizeof keybits, keyboard, 1);
+	add_input_device(4, keybits, keyboard_nodes, 1);
 	struct node_set nodes;
 	int count = list_gamepad_nodes(&env, &nodes);
 	if (count != 2)
@@ -376,7 +388,7 @@ int main(void)
 	snprintf(root, sizeof root, "%s", pattern);
 
 	a_gamepad_is_its_buttons();
-	bitmap_words_are_read_from_the_right();
+	bitmap_bits_are_read_from_the_right();
 	only_device_nodes_are_taken();
 	a_controller_comes_with_its_event_and_js_nodes();
 	a_running_container_receives_them();
