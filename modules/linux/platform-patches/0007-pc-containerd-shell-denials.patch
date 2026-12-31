@@ -13,7 +13,7 @@
 diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 --- a/private/pc_containerd.te
 +++ b/private/pc_containerd.te
-@@ -197,3 +197,171 @@
+@@ -197,3 +197,179 @@
  allow pc_containerd pc_wayland_data_file:fifo_file create;
  # { ioctl } (TCGETS probe of the shadow tools) on the domain's /proc files.
  allow pc_containerd self:file ioctl;
@@ -172,6 +172,14 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 +# names is granted.
 +type nsfs, fs_type;
 +allow pc_containerd nsfs:file getattr;
++# The setns handles the open shell joins (open_namespaces, PcTerminal pin
++# containerd/src/sysops_linux.c:518-633: /proc/<pid>/ns/<ns> opened O_RDONLY
++# before every setns): "{ read } dev=nsfs ino=4026534383..4392 on nsfs:file"
++# (ROM 8ff98df, console 156ea02, 2026-12-31 23:28, audit 41-49, nine records,
++# six inodes). An open(O_RDONLY) needs { open read }; the kernel checks read
++# before open, so the denied read is the record that appears; 0001 already
++# granted these very files { open read } while they fell to unlabeled.
++allow pc_containerd nsfs:file { open read };
 +# podman builds the command symlinks of the alpine rootfs at container
 +# start ("symlink /bin/busybox /bin/arch: permission denied", { create } on
 +# the media_rw type; the add_name of the folder sits in the home set above).
@@ -218,3 +226,4 @@ diff --git a/contexts/file_contexts_test_data b/contexts/file_contexts_test_data
 +/dev/dri                                                          gpu_device
  /dev/kmsg                                                         kmsg_device
  /dev/kmsg_debug                                                   kmsg_debug_device
+
