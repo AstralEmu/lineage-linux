@@ -9,6 +9,7 @@
 # line selection unchanged. And the keyboard ask of a finger waits for that window: its press takes
 # the pending ask back and its lift asks once the window has passed, so the taps of one double tap
 # never find the keyboard the first tap opened, whose keys typed 'ty' under the owner's finger.
+# The double tap window reaches TerminalCanvas as a parameter, the way its keyboard and mouse do.
 diff --git a/src/org/lineageos/pcterminal/ui/Mouse.kt b/src/org/lineageos/pcterminal/ui/Mouse.kt
 --- a/src/org/lineageos/pcterminal/ui/Mouse.kt
 +++ b/src/org/lineageos/pcterminal/ui/Mouse.kt
@@ -114,7 +115,7 @@ diff --git a/src/org/lineageos/pcterminal/ui/TerminalView.kt b/src/org/lineageos
  /** The size of one character cell and where its text sits. */
  class CellMetrics(paint: Paint) {
      val width = paint.measureText("M")
-@@ -105,14 +104,19 @@
+@@ -105,19 +104,27 @@ fun TerminalView(tab: TerminalTab, onSize: (Int, Int) -> Unit, onShortcut: (Shor
      val clipboard = remember(context) { TerminalClipboard(context) }
      val state = remember(tab) { TerminalViewState(tab.session, clipboard) }
      val viewConfig = LocalViewConfiguration.current
@@ -137,7 +138,24 @@ diff --git a/src/org/lineageos/pcterminal/ui/TerminalView.kt b/src/org/lineageos
      LaunchedEffect(tab) { focus.requestFocus() }
      val isReaderOn = rememberIsAccessibilityEnabled()
      TerminalAnnouncements(tab, version, isReaderOn)
-@@ -162,8 +166,21 @@
+     Box(modifier.fillMaxSize()) {
+-        TerminalCanvas(tab, state, version, isReaderOn, paint, metrics, palette, focus, keys, keyboard, mouse, onSize)
++        TerminalCanvas(
++            tab, state, version, isReaderOn, paint, metrics, palette, focus, keys, keyboard, mouse,
++            doubleTapMs, onSize,
++        )
+         TerminalScrollbar(state, version, Modifier.align(Alignment.CenterEnd))
+         TerminalMenu(state, onClose = { focus.requestFocus() })
+     }
+@@ -136,6 +143,7 @@ private fun TerminalCanvas(
+     keys: KeyHandler,
+     keyboard: SoftKeyboard,
+     mouse: MouseHandler,
++    doubleTapMs: Long,
+     onSize: (Int, Int) -> Unit,
+ ) {
+     Canvas(
+@@ -162,8 +170,21 @@
                      while (true) {
                          val event = awaitPointerEvent()
                          if (event.type == PointerEventType.Press) focus.requestFocus()
