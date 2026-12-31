@@ -120,5 +120,7 @@ red fallback-hidden D 's/android:name=".AppsActivity"/android:name=".AppsActivit
     AndroidManifest.xml
 red readme-stale E '/aliases disabled/d' \
     README.md
+red envelope F '/^}$/s/$/ /' \
+    src/org/lineageos/pcwayland/ShortcutSync.kt
 
 echo 'l65 tests passed'
