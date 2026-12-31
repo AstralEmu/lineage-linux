@@ -67,6 +67,7 @@ if ! git -C "$cachedir/pin-sepolicy" rev-parse -q --verify HEAD >/dev/null 2>&1;
     git -C "$cachedir/pin-sepolicy" init -q
     git -C "$cachedir/pin-sepolicy" fetch -q --depth 1 \
         https://github.com/LineageOS/android_system_sepolicy "$sepolicy_pin"
+    git -C "$cachedir/pin-sepolicy" checkout -q FETCH_HEAD
 fi
 [ "$(git -C "$cachedir/pin-sepolicy" rev-parse HEAD)" = "$sepolicy_pin" ] \
     || die "the pinned platform policy is not at $sepolicy_pin"

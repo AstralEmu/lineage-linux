@@ -13,12 +13,8 @@ unchanged.
   the module no longer replaces it (L49).
 - `patches/PcWayland`, `patches/PcTerminal`, `patches/zstd`: the patch sets
   applied to those projects at their pins. The PcTerminal set ends with
-  `0019-containerd-map-the-default-project.patch` (the id-mapped home carries a project map, without which f2fs
-  refuses every new file, L66), after
   `0018-pcterminal-termius-touch-gestures.patch`, the Termius touch gestures
-  of the terminal view (L58); `0020-containerd-provision-waits-for-its-decoder.patch` lets the provisioning of the
-  embedded image wait for its zstd child (the daemon ignores SIGCHLD, so the image was extracted then discarded as
-  `bad_archive`, L37/L66); the earlier
+  of the terminal view (L58); the earlier
   `0015-containerd-policy-moves-to-the-platform.patch` empties the
   system_ext declaration of the pc_containerd domain (the platform policy
   owns it now). `0021-containerd-delete-survives-its-leftover.patch` finishes the
@@ -28,14 +24,35 @@ unchanged.
   of its own, label and icon included, for any launcher (L48): the entries come
   from the dynamic shortcuts the publisher sends in the
   `org.lineageos.pcwayland.category.LINUX_APP` category, the holder activities
-  (`AppsActivity` and the `LinuxApps1..40` aliases) are never listed, so there is
-  no generic Linux entry, and an entry launches through its publisher shortcut. The patch set is
+  (`AppsActivity` and the `LinuxApps1..40` aliases) leave the list once an entry
+  exists, and an entry launches through its publisher shortcut. The patch set is
   an ordered chain: `0001` lists and launches the entries for
   `LauncherApps` calls, `0002` takes a plain, explicit start of an entry
   (any launcher, no `LauncherApps` call) over at the activity start service and
   launches the same publisher shortcut, the launcher staying the caller the
   shortcut service judges the access with. No launcher fork and no per-launcher
-  code. `frameworks` sits at the lineage-24.0 commit the patch was written
+  code. `0003-pcwayland-self-decorated-windows.patch` honours the self-decorated
+  Linux windows (L25): `DesktopModeCompatPolicy` reads the app property
+  `org.lineageos.desktop.PROPERTY_SELF_DECORATED` (the root activity's manifest
+  property, through `PackageManager.getProperty`, cached per component),
+  `DefaultWindowDecoration` gives freeform self-decorated tasks
+  `CaptionType.NO_CAPTION` with their resize edges kept (the client's title bar
+  drives move, resize, maximize and minimize), and the legacy decor path
+  (`DesktopModeWindowDecorViewModel.shouldCreateWindowDecor`, the branch the
+  window-decoration-refactor flag is off on) gives such tasks no decoration at
+  all. Tests: `tests/test_l25_self_decorated.py` (unit, no network) and
+  `modules/linux/tests/l25/test.sh` (live pins).
+Which entries publish is the rule of the publisher
+  (0010-pcwayland-real-desktop-applications.patch, L59): real desktop applications
+  publish, one entry per app with its real name and icon; a
+  settings entry (the preferences editor of an app) and the non-canonical
+  launcher of a program (its server) list nowhere, NoDisplay entries stay
+  open-with handlers, every entry of a Flatpak install publishes, and
+  PcWayland's own app list (the desktop mode's app view) follows the same rule
+  as the published plan, so every launcher and the compositor name the same
+  set. No package is named: the rule reads the Categories vocabulary and the
+  canonical desktop id.
+ `frameworks` sits at the lineage-24.0 commit the patch was written
   against; before the first publication the manifest entries stand, and the
   source has `product_modules: false` in the contract: its Soong modules are
   never read and the product fragment installs nothing from it.
