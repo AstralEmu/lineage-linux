@@ -79,8 +79,9 @@ Which entries publish is the rule of the publisher
   `0007-pc-containerd-shell-denials.patch` holds the open shell and the own home of ROM d961ef3: the
   TIOCSPTLCK and TIOCGPTPEER ioctls the pty master needs and the platform allowlist misses, the chroot
   fallback of the container start in its real namespaces and inside the user namespace, the mkdir of the
-  own home on the person's storage, the search of the mount folder and the capabilities/key reads of the
-  input devices. For ROM 1798644116 it also grants the sudo pty (the lock of the pty slave and, on the
+  own home on the person's storage, the search of the mount folder and the event-node gamepad probe (the
+  EVIOCGBIT(EV_KEY, 96) ioctl granted, as the one value the headers compute,
+  through allowxperm). For ROM 1798644116 it also grants the sudo pty (the lock of the pty slave and, on the
   same allowxperm line, TIOCGPTN and TCXONC), the rename of the trees' symlinks (apk), the join of the
   compositor's socket (connectto system_app), the fontconfig caches of the home (the atomic link and
   the 0x5413 probe), the 0x5413 ioctls of the trees' files and of the daemon's own pipes, and the
@@ -102,12 +103,19 @@ Which entries publish is the rule of the publisher
   next pass captures them), and bwrap's umount and loopback failures log no
   avc (not a policy matter). The second console pass of ROM 6c774a8
   (2026-12-31) grants the container shell's /proc/uptime read (podman info
-  fails on it), the fresh proc mount and the nsfs probe of bwrap (the nsfs
+  fails on it), the fresh proc superblock mount and the nsfs probe of bwrap (the nsfs
   type is declared and labelled by a genfscon of the same patch, so the
   inodes no longer fall to unlabeled), the busybox command symlinks of
   podman's alpine rootfs, the /dev/snd walk of the daemon's device list
   (HOST_DEVICES of PcTerminal src/mounts.c:43) and the TIOCGWINSZ probe of
-  the pulse pid file on the container tmpfs (S40 to S48).
+  the pulse pid file on the container tmpfs (S40 to S48). The neverallow rule
+  of L66 same day then withdrew the two carveouts the pass carried (the
+  proc:dir mounton of private/domain.te and the sysfs line of
+  private/coredomain.te): the fresh proc mounts over a folder the grants
+  already cover and the gamepad probe asks the event node instead of
+  capabilities/key, and the neverallow guard (neverallow_guard.py) keeps every
+  other platform neverallow line the pin's own, the six documented exemptions
+  of 0001 apart.
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).

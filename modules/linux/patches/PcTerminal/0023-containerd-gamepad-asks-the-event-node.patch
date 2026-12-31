@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: Apache-2.0
+# PcTerminal patch: the gamepad probe asks the event node it already ships (EVIOCGBIT(EV_KEY),
+# the one ioctl command 0x80604521 the platform policy grants through 0007) instead of
+# reading the sysfs capabilities/key file of each input device. Generated against the pin
+# with patch 0002 applied: git diff for the raw form, one section per file.
+
+diff --git a/containerd/src/hostdev.c b/containerd/src/hostdev.c
+--- a/containerd/src/hostdev.c
++++ b/containerd/src/hostdev.c
+@@ -2,10 +2,13 @@
+ #include "hostdev.h"
+ 
+ #include <dirent.h>
++#include <fcntl.h>
+ #include <limits.h>
++#include <linux/input.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/ioctl.h>
+ #include <unistd.h>
+ 
+ #include "media.h"
+@@ -16,29 +19,22 @@
+ #define BTN_GAMEPAD_LAST 0x13fu
+ #define INPUT_PREFIX "/dev/input/"
+ #define KVM_PATH "/dev/kvm"
+-#define CAPS_MAX 512
++/* The key bitmap the event node answers: the kernel holds KEY_MAX (0x2ff) bits, 96 bytes. */
++#define KEYBITS_MAX 96
+ #define ATTACH_MAX 24 /* one sync_nodes batch holds 32 */
+ #define SOURCE_MAX 256
+ 
+-int has_key_bit(const char *caps, unsigned bit)
++/* The key bit of the bitmap EVIOCGBIT(EV_KEY) copies: the kernel hands out its
++ * little-endian long bitmap whole, so key bit i sits at byte i/8, bit i%8. */
++int has_key_bit(const unsigned char *bits, size_t len, unsigned bit)
+ {
+-	unsigned per_word = (unsigned)sizeof(unsigned long) * 8, from_right = bit / per_word, words = 1;
+-	for (const char *p = caps; *p; p++)
+-		words += *p == ' ';
+-	if (from_right >= words)
+-		return 0;
+-	const char *word = caps;
+-	for (unsigned skip = words - 1 - from_right; skip && word; skip--) {
+-		word = strchr(word, ' ');
+-		word = word ? word + 1 : NULL;
+-	}
+-	return word && (strtoul(word, NULL, 16) >> (bit % per_word) & 1);
++	return bit / 8 < len && (bits[bit / 8] >> (bit % 8) & 1);
+ }
+ 
+-int is_gamepad_keys(const char *caps)
++int is_gamepad_keys(const unsigned char *bits, size_t len)
+ {
+ 	for (unsigned bit = BTN_JOYSTICK_FIRST; bit <= BTN_GAMEPAD_LAST; bit++)
+-		if (has_key_bit(caps, bit))
++		if (has_key_bit(bits, len, bit))
+ 			return 1;
+ 	return 0;
+ }
+@@ -88,16 +84,41 @@
+ 	memcpy(out + dev, path + 4, rest + 1);
+ }
+ 
+-static int has_gamepad_keys(const char *dir)
++/* The first event leaf of the input device's folder, as its /dev/input path. */
++static int first_event_node(const char *dir, char *node, size_t cap)
+ {
+-	static const char SUFFIX[] = "/capabilities/key";
+-	char path[PATH_MAX], caps[CAPS_MAX];
+-	size_t len = strlen(dir);
+-	if (len + sizeof SUFFIX > sizeof path)
+-		return 0; /* no such host folder can have a capabilities file */
+-	memcpy(path, dir, len);
+-	memcpy(path + len, SUFFIX, sizeof SUFFIX);
+-	return !read_text_file(path, caps, sizeof caps) && is_gamepad_keys(caps);
++	DIR *d = opendir(dir);
++	int found = 0;
++	for (struct dirent *e; d && (e = readdir(d));) {
++		if (strncmp(e->d_name, "event", 5) || !is_digits(e->d_name + 5))
++			continue;
++		if (snprintf(node, cap, INPUT_PREFIX "%s", e->d_name) < (int)cap)
++			found = 1;
++		break;
++	}
++	if (d)
++		closedir(d);
++	return found;
++}
++
++/* The gamepad probe: the device's own event node answers EVIOCGBIT(EV_KEY,
++ * KEYBITS_MAX), the one command _IOC(_IOC_READ, 'E', 0x21, 96) = 0x80604521
++ * computes; the platform policy grants that value alone (0007). The sysfs
++ * capabilities/key read the probe answered before (ROM d961ef3, serial 52) is
++ * gone with the read itself, and a js leaf never comes without its event leaf
++ * (joydev rides evdev), so a folder with no event leaf holds no controller. */
++static int has_gamepad_keys(const struct sys_env *env, const char *dir)
++{
++	char node[NODE_PATH_MAX], source[SOURCE_MAX], bits[KEYBITS_MAX];
++	if (!first_event_node(dir, node, sizeof node))
++		return 0;
++	build_source(env, node, source, sizeof source);
++	int fd = open(source, O_RDONLY | O_CLOEXEC);
++	if (fd < 0)
++		return 0;
++	ssize_t got = ioctl(fd, EVIOCGBIT(EV_KEY, (int)sizeof bits), bits);
++	close(fd);
++	return got >= 0 && is_gamepad_keys((const unsigned char *)bits, (size_t)got);
+ }
+ 
+ /* The event and joystick nodes below one input device's folder that exist in the host's /dev. */
+@@ -133,7 +154,7 @@
+ 		if (strncmp(e->d_name, "input", 5) || !is_digits(e->d_name + 5))
+ 			continue;
+ 		snprintf(dir, sizeof dir, "%s/%s", base, e->d_name);
+-		if (has_gamepad_keys(dir))
++		if (has_gamepad_keys(env, dir))
+ 			add_device_nodes(env, dir, out);
+ 	}
+ 	if (d)
+diff --git a/containerd/src/hostdev.h b/containerd/src/hostdev.h
+--- a/containerd/src/hostdev.h
++++ b/containerd/src/hostdev.h
+@@ -8,10 +8,11 @@
+ #include "devices.h"
+ #include "switches.h"
+ 
+-/* Whether a sysfs "capabilities/key" text (hexadecimal words, the highest first) has the key or button bit. */
+-int has_key_bit(const char *caps, unsigned bit);
++/* Whether the EVIOCGBIT(EV_KEY) bitmap an event node answers has the key or button bit; the kernel
++ * hands the bitmap out whole (little-endian longs): key bit i sits at byte i/8, bit i%8. */
++int has_key_bit(const unsigned char *bits, size_t len, unsigned bit);
+ /* The keys of a game controller: any button of BTN_JOYSTICK (0x120) to BTN_GAMEPAD's end (0x13f). */
+-int is_gamepad_keys(const char *caps);
++int is_gamepad_keys(const unsigned char *bits, size_t len);
+ /* "/dev/input/event5", "/dev/input/js0" and "/dev/kvm". */
+ int is_host_node(const char *path);
+ 

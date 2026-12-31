@@ -6,22 +6,14 @@
 # The open shell of the terminal and the own home of the containers, under
 # the enforcing policy: the grants the ROM d961ef3 asked for and 0001..0006
 # lack. No other domain is named, no permissive statement, no grant the
-# synced policy does not narrow to the exact values. The one withdrawal line
-# in coredomain.te keeps the sysfs neverallow over every other coredomain.
---- a/private/coredomain.te
-+++ b/private/coredomain.te
-@@ -156,6 +156,7 @@
-     -apexd
-     -init
-     -ueventd
-+        -pc_containerd # the gamepad read of the input devices capabilities/key
-     is_flag_enabled(RELEASE_AVF_ENABLE_DEVICE_ASSIGNMENT, `-vfio_handler')
-     -vold
-   } sysfs:file no_rw_file_perms;
+# synced policy does not narrow to the exact values, and no neverallow of the
+# platform is edited: the proc mounton and the sysfs coredomain lines the
+# earlier pass carved out of private/domain.te and private/coredomain.te are
+# withdrawn here.
 diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 --- a/private/pc_containerd.te
 +++ b/private/pc_containerd.te
-@@ -197,3 +197,166 @@
+@@ -197,3 +197,171 @@
  allow pc_containerd pc_wayland_data_file:fifo_file create;
  # { ioctl } (TCGETS probe of the shadow tools) on the domain's /proc files.
  allow pc_containerd self:file ioctl;
@@ -58,10 +50,13 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 +# the external root: the walk asks the { search } of the mount folder
 +# (serial 50) that the open, read and lock of 0006 miss.
 +allow pc_containerd mnt_media_rw_file:dir search;
-+# The gamepad probe (hostdev.c) reads the capabilities/key file of the input
-+# devices through read_text_file (util.c: open, read). Serial 52:
-+# { read } on the sysfs file named key.
-+allow pc_containerd sysfs:file { open read };
++# The gamepad probe (hostdev.c) asks the device's own event node for its key
++# bitmap with EVIOCGBIT(EV_KEY, 96), the one command computed by
++# _IOC(_IOC_READ, 'E', 0x21, 96) = 0x80604521; the serial 52 sysfs:file read
++# of the capabilities/key file (ROM d961ef3) goes with the probe itself, so
++# no sysfs grant and no neverallow carveout stay.
++allow pc_containerd input_device:chr_file { open read ioctl };
++allowxperm pc_containerd input_device:chr_file ioctl 0x80604521;
 +# The container's own tmpfs (/run, /dev/shm; console 156ea02, ROM a102494, 2026-12-30): { read rename } file,
 +# { rmdir } dir, { unlink } lnk_file, { create } fifo_file, and { lock } on /run/pc-base-packages.lock, whose
 +# refusal made the base package script exit 0 before installing anything.
@@ -162,11 +157,13 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 +# -> Permission denied": { read } on proc_uptime:file).
 +allow pc_containerd proc_uptime:file { open read };
 +# bwrap binds the root and mounts a fresh proc over /newroot/proc ("Can't
-+# mount proc on /proc": { mounton } on proc:dir). One mount(2) carries two
-+# SELinux checks: the mount point (the denial the dmesg names) and the
-+# superblock of the mounted instance (proc:filesystem mount), the next check
-+# of the same call.
-+allow pc_containerd proc:dir mounton;
++# mount proc on /proc": { mounton } on proc:dir; one mount(2) also checks
++# the superblock of the instance, proc:filesystem mount). The recorded mount
++# point was the host proc dir itself, and the platform neverallows bar every
++# other domain from mounting on it: no grant without a carveout exists, so
++# the fresh proc mounts over a folder of a type the grants already cover
++# (tmpfs:dir mounton of 0001, the bwrap line the pending console proof runs)
++# and only the superblock grant stays.
 +allow pc_containerd proc:filesystem mount;
 +# bwrap probes the namespace files /proc/self/ns/mnt and /proc/self/ns/pid
 +# ("{ getattr } nsfs mnt/pid on unlabeled:file"): the nsfs filesystem has no
@@ -221,21 +218,3 @@ diff --git a/contexts/file_contexts_test_data b/contexts/file_contexts_test_data
 +/dev/dri                                                          gpu_device
  /dev/kmsg                                                         kmsg_device
  /dev/kmsg_debug                                                   kmsg_debug_device
-diff --git a/private/domain.te b/private/domain.te
-index 7d5869e..9f9f809 100644
---- a/private/domain.te
-+++ b/private/domain.te
-@@ -2376,8 +2376,8 @@ neverallow { domain -init } kcmdlinectrl:process { dyntransition transition };
- # For now, don't allow processes other than gmscore to access /data/misc_ce/<userid>/checkin
- neverallow { domain -gmscore_app -init -vold_prepare_subdirs } checkin_data_file:{dir file} *;
- 
--neverallow { domain -dexopt_chroot_setup -init } proc:{ file dir } mounton;
--neverallow { domain -dexopt_chroot_setup -init -zygote } proc_type:{ file dir } mounton;
-+neverallow { domain -dexopt_chroot_setup -init -pc_containerd } proc:{ file dir } mounton;
-+neverallow { domain -dexopt_chroot_setup -init -zygote -pc_containerd } proc_type:{ file dir } mounton;
- 
- # Only init/vendor are allowed to write sysfs_pgsize_migration;
- # ueventd needs write access to all sysfs files.
-
-
-
