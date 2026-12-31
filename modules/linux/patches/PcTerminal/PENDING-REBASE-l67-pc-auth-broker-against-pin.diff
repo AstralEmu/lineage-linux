@@ -1,0 +1,2097 @@
+diff --git a/containerd/PROTOCOL.md b/containerd/PROTOCOL.md
+index 719175b..0c7c1cb 100644
+--- a/containerd/PROTOCOL.md
++++ b/containerd/PROTOCOL.md
+@@ -462,6 +462,45 @@ Removes the disk's nodes from the container. Refused with `busy` while the conta
+ mounted (a FUSE mount): unmount it there first. Succeeds when the container does not hold the disk. The caller
+ gives the volumes back to vold afterwards. Errors: `not_found`, `busy`, `share_failed`, `bad_request`.
+ 
++
++## Sudo authorisation (L67)
++
++The sudo inside a container is authorised by the human of the device, like an app (Bitwarden)
++does: no password exists in the image, the shipped passwordless sudoers is gone. One approval
++stands for one sudo (`Defaults timestamp_timeout=0` of the sudoers, the module caches nothing).
++
++- The containers' PAM module (`pam_pc_auth.so`, the pc-auth package of the image) connects to
++  `/dev/socket/pc-auth` (the init socket of the pc_containerd service, beside pc-containerd's,
++  bound into the container's /dev) and sends one line:
++  `{"v":1,"nonce":"<32 hex>","tty":"<name>"}`, then blocks.
++- The daemon relays the request to its Android user's terminal, only when a PcTerminal holds
++  that user's sudo channel (`auth_serve`), and at most 3 requests a minute, at least 2 s
++  apart (rate_limited otherwise).
++- The event on the sudo channel, at any time: `{"id":<seq>,"event":"auth_request","nonce":"<hex>","tty":"<name>"}`
++  (the id is the daemon's, never a request id of the terminal). PcTerminal answers:
++  `{"id":M,"cmd":"auth_result","nonce":"<hex>","ok":true}` or `"ok":false,"reason":<code>`;
++  the daemon acks `{"id":M,"ok":true}`, drops a result whose nonce is not the one in flight,
++  and replies to the module within 30 s.
++- The daemon's reply on the module's connection:
++  `{"v":1,"nonce":"<hex>","ok":true}` or `"ok":false` with one reason:
++  `no_terminal` (no PcTerminal serves the user's sudo), `not_visible` (the terminal is not on
++  screen), `no_lock_screen` (the device credential is not set), `rate_limited`, `timeout`,
++  `refused`. The module maps every refusal to PAM_AUTH_ERR: sudo stays closed.
++
++### auth_serve
++
++`{"id":N,"cmd":"auth_serve"}` -> `{"id":N,"ok":true}`
++
++Makes this connection its Android user's sudo channel. It answers nothing else from then on;
++the newest auth_serve of a user replaces the elder, and a hang-up ends the role. Errors:
++`io` (the daemon serves no pc-auth socket: the sudo of the containers stays closed).
++
++### auth_result
++
++`{"id":N,"cmd":"auth_result","nonce":"<hex>","ok":true[,"reason":"<code>"]}` -> `{"id":N,"ok":true}`
++
++The terminal's answer to the last auth_request of its channel. The ack confirms the line only.
++
+ ## Error codes
+ 
+ | code | meaning |
+diff --git a/containerd/README.md b/containerd/README.md
+new file mode 100644
+index 0000000..1717fa9
+--- /dev/null
++++ b/containerd/README.md
+@@ -0,0 +1,776 @@
++# PcTerminal
++
++Linux containers for LineageOS for PCs, in the spirit of distrobox: install a distribution from
++[images.linuxcontainers.org](https://images.linuxcontainers.org), open a shell in it, run its programs on the
++Android desktop. Two parts live here:
++
++![Choosing a distribution to install.](docs/screenshots/01-terminal.png)
++
++- **`containerd/`**: `pc-containerd`, a root service in C. It extracts root file systems, runs each container
++  in its own namespaces and cgroup, and opens commands in them, with a pseudo terminal when asked. Clients talk
++  to it with the JSON lines of [`containerd/PROTOCOL.md`](containerd/PROTOCOL.md).
++- **The app** (`core/`, `src/`, `res/`): "Terminal", a Compose app with its own VT100/xterm-256color emulator,
++  tabs, and pages to install, manage and watch containers.
++
++This is phase 1. The Wayland compositor that shows the containers' GUI programs is written elsewhere against
++the same protocol (`list`, `exec`, `apps`, `icon`).
++
++## Usage
++
++- Open **Terminal**. It opens on the containers page: open a container's shell, install a distribution, manage
++  the containers or, for the PC's administrators, open the **Android shell**, also before any container exists.
++- **Install a distribution**: pick a distribution and a release (the `default` variant of the image server, in
++  the architecture of this device: `arm64` on a Thor, `amd64` on a PC), name the container and install. The app downloads `rootfs.tar.xz`, checks it against the release's
++  `SHA256SUMS`, and pc-containerd extracts it. Then the container gets sound and graphics (below, "Sound and
++  graphics": one more step, "Installing sound and graphics"). The shell opens when it is done.
++- **Manage containers**: open a terminal (as the person's account or as root), start, stop, rename (stopped
++  only), install sound and graphics and delete. While the page is open it shows each running container's memory, CPU, processes and disk.
++- **Android shell** (the PC's administrators only): a shell on Android itself, as `adb shell` gives it: the
++  `shell` user with adbd's groups. With **Rooted debugging** on in Developer options it opens as root (the su
++  domain), as `adb shell` does after `adb root`; the system has no `su`. For a PC without a network
++  or a second computer for adb, and for apps such as Termux that do not run in the desktop's Android user.
++- **USB devices and drives**: the USB button (or **USB devices** on the first page) lists what is plugged in. Share
++  a device with a container (flashrom with a CH341A, Arduino and phone flashing tools reach it through libusb) or
++  give a whole drive to a container (`fdisk`, `dd`, formatting), and take it back (see USB devices and drives).
++- Keys: Ctrl+Shift+T new tab, Ctrl+Shift+W close tab, Ctrl+Tab / Ctrl+PageDown and Ctrl+PageUp switch tabs,
++  Ctrl+Shift+C copy, Ctrl+Shift+V paste, Ctrl+Shift+A select all, Shift+PageUp/PageDown or the mouse wheel
++  scroll back. A scroll bar on the right edge shows where the view is in the scrollback: drag its thumb, or click
++  the track above or below it to scroll a page. It is hidden when there is no scrollback and on the alternate
++  screen. Dead keys (ABNT2 accents) compose.
++- Mouse: drag to select (double click a word, triple click a line); the selection stays on its text while
++  output scrolls. The right button opens a menu with Copy, Paste and Select all; the middle button pastes the
++  last selection (the clipboard when nothing was selected yet), as X11's primary selection does. Selecting
++  does not replace the clipboard: copy with Ctrl+Shift+C or the menu. Pasted text goes to the program as typed,
++  newlines as Enter, wrapped in bracketed paste (`ESC[200~` ... `ESC[201~`) when the program turned it on.
++  When the program asks for the mouse (vim, htop, mc: DECSET 1000/1002/1003, SGR 1006), clicks, drags and the
++  wheel go to it; hold Shift to select, open the menu or scroll back instead. On the alternate screen (less,
++  man) the wheel sends arrow keys.
++
++Inside a container the person is `<user>` (uid 1000, from the Android user's name, `user` when it has none),
++with passwordless `sudo` when the distribution has sudo, and a root shell one click away otherwise. Their
++Android storage is their home folder: Android's Download, Documents, Pictures, Music and Movies are
++`~/Download`, `~/Documents`, `~/Pictures`, `~/Music` and `~/Movies`, and what a program saves there shows up in
++Android (and the other way round). Programs that go by the XDG folders (browsers, file managers, file pickers)
++are pointed at those same folders (see Sharing).
++
++## Design
++
++### The daemon
++
++`pc-containerd` is started by init from boot (`containerd/pc-containerd.rc`) and serves
++`/dev/socket/pc-containerd`. Every connection is served by a forked process, so a long `create` never blocks
++the compositor. The peer is checked with `SO_PEERCRED`: root and the system app (`android.uid.system`) of any
++user; **the Android user a request acts for is always `peer uid / 100000`**, never a field of the request.
++
++State lives in the file system, not in the daemon:
++
++- `/data/linux/<userId>/<name>/rootfs` and `config.json` (distro, release, created, user, uid map).
++- `<cgroup2>/pc-containers/u<userId>-<name>`: the container's cgroup. A container runs when its group has a
++  process whose pid in its own pid namespace is 1 (`NSpid` in `/proc/<pid>/status`); that is its init.
++
++### A running container
++
++`start` (and `exec` on a stopped container) forks a child that joins the container's cgroup and calls
++`unshare(CLONE_NEWUSER | NEWNS | NEWPID | NEWUTS | NEWIPC | NEWCGROUP)`. The daemon writes its uid and gid
++maps, then the child forks the container's pid 1, which:
++
++1. makes its mounts private and bind-mounts the rootfs on itself,
++2. carries out the mount plan (`containerd/src/mounts.c`) below the rootfs, every target resolved inside the
++   root (`openat2(RESOLVE_IN_ROOT)`) and mounted through `/proc/self/fd`,
++3. `pivot_root`s into it, sets the host name to the container's name,
++4. writes the person's account, sudo rule, `/etc/hosts`, `/etc/hostname`, `/etc/resolv.conf` (from the
++   network's name servers the app sends), `/run/user` (0755) and `/run/user/<uid>` (0700, owned by its user),
++   `/tmp/.X11-unix` (1777, without the last run's `/tmp/.X0-lock` and `X0` socket),
++5. becomes a small init: it reaps orphans and, on SIGTERM, sends SIGTERM to everything, waits 5 s and exits
++   (the kernel then ends the pid namespace).
++
++`stop` sends SIGTERM to the init, waits, then uses `cgroup.kill`; `delete` stops and removes the folder without
++following links or entering other mounts.
++
++`exec` opens `/proc/<init>/root/dev/pts/ptmx` (the container's own devpts, so `tty` inside says `/dev/pts/N`),
++gets the other end with `TIOCGPTPEER`, gives it to the command's user and the container's `tty` group, then
++forks a child that joins the cgroup and `setns`es into the init's user, mount, pid, UTS, IPC and cgroup
++namespaces. That child forks the command (which lands in the container's pid namespace and is adopted by its
++init when the child exits), sets its groups from the container's `/etc/group`, its ids, its folder, and
++`execve`s it with the `PATH` of its environment. The pty master goes back to the client with `SCM_RIGHTS`; the
++daemon keeps nothing. `resize` takes the master back (also by `SCM_RIGHTS`) and sets `TIOCSWINSZ`.
++
++### Session
++
++There is no systemd in a container, so the daemon starts the person's session itself
++(`containerd/src/session.c`): at every `start` and `exec` it looks at what the container's group runs (the base
++name of each process's `argv[0]`) and starts, as the container's user with the default `exec` environment and
++the same `setns` path as `exec`, each piece that is not running and whose programs are in the rootfs
++(`/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) or, for the session bus, the tray and X11, in the X11 bundle
++(below). A distro's own programs come first, except X11: the bundle's Xwayland comes first on every distro. A missing program or a failed start is logged and
++skipped; it never fails the request. The pieces land in the container's pid namespace, so its init adopts and
++reaps them and they end with the container. A lock on the rootfs keeps two requests from starting a piece twice.
++Host trials (`--rootless`) map only container root, so they start no session.
++
++| Piece | Started as | Needs (Fedora / Debian, Ubuntu / Arch) |
++| --- | --- | --- |
++| system bus (as root) | `/run/pc-x11/bin/pc-system-bus --config-file=/run/pc-x11/share/dbus-1/system.conf --nopidfile --nofork`, on `/run/dbus/system_bus_socket` | nothing: the X11 bundle |
++| Flatpak's system repository (as root, once) | `flatpak remotes --system` while `/var/lib/flatpak/repo` is missing | `flatpak` |
++| Flathub for the user (once) | `flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`, until the user's installation has a remote | `flatpak`, network |
++| session bus | `dbus-daemon --session --address=unix:path=/run/user/1000/bus --nofork` | `dbus-daemon` / `dbus-daemon` / `dbus` |
++| session bus, else | `/run/pc-x11/bin/dbus-daemon --config-file=/run/pc-x11/share/dbus-1/session.conf --address=unix:path=/run/user/1000/bus --nofork` | nothing: the X11 bundle |
++| system tray | `/run/pc-x11/bin/pc-tray`, which shows the apps' tray icons in Android's status bar | nothing: the X11 bundle |
++| notifications | `/run/pc-x11/bin/pc-notifications`, the session bus's `org.freedesktop.Notifications`, which shows the apps' notifications in Android | nothing: the X11 bundle |
++| portal | `/run/pc-x11/bin/pc-portal`, the backend of xdg-desktop-portal: Android's file picker, screenshots, printing, keeping the screen on, Android's look | nothing: the X11 bundle; `xdg-desktop-portal` for apps to reach it |
++| Android's language (as root, when missing) | `localedef -i <ll_CC> -f UTF-8 <ll_CC>.UTF-8`, when glibc lacks the locale and has its sources | `glibc-locale-source` (rarely installed: else C.UTF-8) / `locales` / `glibc` |
++| Arch's package keyring (as root, once) | `sh -c` with `pacman-key --init && pacman-key --populate`, as root with `HOME=/root` and a private `/etc/pacman.d/gnupg`, until the keyring has `trustdb.gpg` and a public keyring | `pacman-key` (Arch) |
++| sound and graphics packages (as root, until they are in) | `sh -c` with the distribution's script (below, "Sound and graphics"), while the container has `/var/lib/pc-containerd/base-packages.todo`, at most once per start | the package manager and a network |
++| sound | `pipewire`, which starts `wireplumber` and `pipewire-pulse` | `pipewire`, `wireplumber`, `pipewire-pulseaudio` / `pipewire`, `wireplumber`, `pipewire-pulse` / the same as Debian |
++| X11 | `/run/pc-x11/bin/xwayland-satellite :0`, running the bundle's Xwayland (glamor, DRI3, GLX: OpenGL apps on the GPU) | nothing: the X11 bundle |
++| X11, without the bundle | `xwayland-satellite :0` | `xwayland-satellite`, `xorg-x11-server-Xwayland` / `xwayland` and a built satellite / `xwayland-satellite`, `xorg-xwayland` |
++| system tray of old X11 apps | `/run/pc-x11/bin/pc-tray-x11`, the XEmbed tray of display `:0` | nothing: the X11 bundle |
++
++- **Sound.** Each container has its own pair of FIFOs, which the daemon makes before every start (`src/audio.c`):
++  `/run/pc-wayland/audio/<name>.out` and `<name>.in` (`/data/misc/pc-wayland/<user>/audio/` on Android; 0666, owned
++  by the user's system uid; removed with the container or its old name). They must be there before PipeWire:
++  its pipe module makes a missing FIFO itself, which it cannot in the compositor's folder, and then loads no sink
++  at all. Before it starts PipeWire the daemon writes `/etc/pipewire/pipewire.conf.d/pc-android.conf` (owned by
++  container root, 0644): `libpipewire-module-pipe-tunnel` as a sink named `android` (S16LE, 48 kHz, `[ FL FR ]`)
++  writing `<name>.out` and as a source named `android-mic` (S16LE, 48 kHz, `[ MONO ]`) reading `<name>.in`, both
++  with `priority.session = 3000`, so they are the defaults, and a `context.exec` for `wireplumber` and
++  `pipewire-pulse` when they are there (PipeWire starts them once its socket listens; nothing else would order
++  them). The compositor plays each container's `.out` on an `AudioTrack` of its own, so Android mixes two
++  containers playing at once, and records the microphone into `.in` only while the source reads it (PcWayland's
++  README, "Audio"). PulseAudio programs reach `pipewire-pulse` at `/run/user/1000/pulse/native` (`PULSE_SERVER`).
++- **The X11 bundle.** `/system_ext/pc-x11`, bind-mounted read-only at `/run/pc-x11` in every container: Xwayland
++  (with glamor, DRI3 and GLX, and its own Mesa with every Gallium driver), xwayland-satellite, xkbcomp with the XKB data, dbus-daemon, pc-tray and pc-tray-x11,
++  each with its libraries and its own `ld.so` (`packages/apps/PcWayland/x11`), so they run on any distro and libc,
++  `xdg-open`, a shell script, and the portal's data (`share/xdg-desktop-portal`, pc-portal's D-Bus service, the
++  "Android" desktop entry). The bundle is built for the device's architecture (`PC_X11_ARCH`, this host's by
++  default): the loader, the library folders and Mesa are the ones that architecture's Fedora has, a bundle that
++  mixed architectures is refused at build time, and on aarch64 its Gallium set draws on the Adreno GPU
++  (freedreno, turnip).
++  `/run/pc-x11/bin` ends the default `PATH`, which is how the bundle's satellite finds its Xwayland.
++- **Links and files to Android.** The bundle's `xdg-open` hands a URL (http, https, mailto) or a file or folder of
++  the home to the compositor, which opens it in Android: the default browser, the app of the file's type, Files
++  for a folder (PcWayland's README, "Opening links and files"). It is last in `PATH`, so a distro with its own
++  `xdg-open` (xdg-utils) keeps it; the default `exec` environment sets `BROWSER=/run/pc-x11/bin/xdg-open`,
++  which xdg-utils (when no installed Linux app handles the link or file) and Python's `webbrowser` use. A sign-in
++  page an app opens (Electron's "Continue with Google") thus reaches the Android browser, and its redirect to
++  `127.0.0.1` comes back to the app over the shared network.
++- **System tray.** `pc-tray` is the session's StatusNotifierItem watcher and host: it hands each app's tray icon
++  and menu to the compositor (`pc_tray_v1`; PcWayland's README, "System tray"). It waits up to a minute for the
++  session bus and, as long as it takes, for the compositor. `pc-tray-x11` does the same for the X11 apps that only
++  know the XEmbed tray; it looks for a running X server every 5 seconds and starts none.
++- **Notifications.** `pc-notifications` serves `org.freedesktop.Notifications` on the session bus and shows
++  each notification in Android through the compositor's bridge, `/run/pc-wayland/bridge` (PcWayland's
++  `BRIDGE.md` and README, "Linux notifications"), where each Linux app has its own channel. It waits up to a
++  minute for the session bus and, as long as it takes, for the compositor, keeping the notifications
++  meanwhile.
++- **Portals.** `pc-portal` serves `org.freedesktop.impl.portal.desktop.capivaos` on the session bus for the
++  distro's `xdg-desktop-portal` (installed with Flatpak, or `dnf install xdg-desktop-portal`), which the default
++  `exec` environment points at the bundle's backends and `capivaos-portals.conf` (`XDG_CURRENT_DESKTOP=CapivaOS`,
++  `XDG_DESKTOP_PORTAL_DIR=/run/pc-x11/share/xdg-desktop-portal/portals`). Flatpak apps, Chrome and GTK apps get
++  Android's document picker, print dialog and screenshots, and Android's dark mode and accent (PcWayland's README,
++  "Portals"). Secrets need the distro's `gnome-keyring`.
++- **Flatpak.** It installs nothing without a system bus, so every container gets one (the bundle's dbus-daemon
++  under the name `pc-system-bus`, so the daemon tells it from the session's; services own names as their
++  `system.d` files allow, and nothing is activated). A person's `flatpak install` goes to their own
++  installation, which `FLATPAK_USER_DIR` (default `exec` environment) puts at `/var/lib/flatpak-user`, in the
++  container, owned by its user, rather than among their files in their home. The daemon adds Flathub to it
++  (`flatpak remote-add --user`, once, as the user, when the network is there), so `flatpak install flathub <app>`
++  and `flatpak run <app>` work with no sudo, as on a desktop distro: flatpak finds the remote only in the user's
++  installation and installs there. Without a polkit agent and `flatpak-system-helper`, a system install
++  (`flatpak remote-add` or `install --system`) needs root: `sudo flatpak ...` (the user has sudo without a
++  password). Apps run through bubblewrap in a user namespace of the container's own, so no setuid is needed.
++  The menu lists the apps of both installations (`var/lib/flatpak/exports` and
++  `var/lib/flatpak-user/exports`) with their icons, following Flatpak's links inside the rootfs.
++- **Launcher entries.** `apps` reads the desktop files of the user's XDG data folders: `~/.local/share` (the home is
++  Android's storage, so it is read also while the container is stopped; Wine and hand-made entries live there),
++  `XDG_DATA_DIRS` (`/usr/local/share:/usr/share`, or what the container's `/etc/environment` sets), then Flatpak's
++  exports. The first file of an id wins, so a `Hidden=true` copy in the home hides a system entry. It honors
++  `TryExec`, `OnlyShowIn`/`NotShowIn` (no desktop name: entries only for GNOME, KDE and so on are left out) and
++  lists, with `"version":2`, `StartupWMClass`, `MimeType`, `Keywords`, `Path`, the actions and the Exec template
++  with its field codes (`containerd/src/desktop.c`, PROTOCOL.md "apps"); with `"all":true` also the `NoDisplay`
++  entries, which open files. The compositor turns them into launcher entries, jump lists, "Open with" and
++  "Uninstall" (PcWayland's README, "Launcher entries").
++- **No dbus-broker.** It takes its socket from systemd's user instance, which no container runs; started without
++  it, it dies and leaves a socket nobody answers ("Connection refused"), worse for programs than no bus. Fedora,
++  whose default bus it is, gets the bundle's `dbus-daemon`.
++
++### Sound and graphics
++
++A new container comes ready: PipeWire (with `pipewire-pulse`, so programs that use PulseAudio, Chromium among them,
++play too, and `wireplumber`) and Mesa's drivers for OpenGL and EGL, Vulkan and VA-API video decoding. The session
++(above) already routes PipeWire to Android; what a distribution's image lacks is the packages, and the creation
++installs them (`containerd/src/basepkgs.c`):
++
++| Distributions (images.linuxcontainers.org) | Package manager |
++| --- | --- |
++| Debian, Ubuntu, Mint, Kali, Devuan | `apt-get install -y --no-install-recommends` (non-interactive) |
++| Fedora, CentOS, AlmaLinux, Rocky, Oracle, openEuler, Amazon Linux | `dnf -y --setopt=install_weak_deps=False install` |
++| Arch, CachyOS | `pacman -Syu`, then `pacman -S --needed --noconfirm`, after the keyring is made |
++| Alpine | `apk add` |
++| openSUSE | `zypper -n install --no-recommends` |
++| Void | `xbps-install -y` (its names are not checked against its repository) |
++
++NixOS, OpenWrt, Slackware, BusyBox, ALT Linux and Plamo have no table: their packages are not these, and the
++container is left as it came. Each profile has the **sound** packages (`pipewire`, the PulseAudio server,
++`wireplumber`: all of them or the run fails) and the **optional** ones, tried together and then one by one so a
++name a release does not have is only skipped: the PipeWire ALSA and Pulse client libraries, Mesa's DRI/EGL/GBM/GL
++libraries (Gallium: iris and crocus for Intel, radeonsi and r600 for AMD, nouveau, virgl and llvmpipe as the
++fallback), the Vulkan drivers (anv and hasvk, radv, nvk, venus, lavapipe) and the VA-API drivers (Mesa's for AMD and
++Nvidia, `intel-media-driver` for Broadwell and newer, `i965` for older Intel). Every driver is installed, whatever
++the GPU: a container cannot know where it will run (a laptop, a desktop, a virtual machine, a restored backup), each
++is a few megabytes, and Mesa's shared LLVM is installed once either way. Debian's `intel-media-va-driver` is the
++free build; the one with the non-free firmware features is `intel-media-va-driver-non-free` (not installed).
++
++How it runs:
++
++- **At creation**, after the root file system is extracted, the app asks `provision` (PROTOCOL.md). The daemon
++  starts the container, runs one `sh` script as the container's root (the same text the session's piece runs, built
++  by `build_base_script`) and waits for it; the progress page says "Installing sound and graphics". The script logs
++  to `/var/log/pc-base-packages.log` in the container.
++- **Without a network, or when it fails**, the container is still created and works. The shell opens as usual, a note says so, and the
++  container keeps `/var/lib/pc-containerd/base-packages.todo`: the session's `base-packages` piece runs the same
++  script in the background, once at each start of the container, until it works (it removes the file and writes
++  `base-packages.done`). A second run is skipped while one still runs.
++- **Containers made before** have no pending file and are never changed by themselves. **Manage containers >
++  Install sound and graphics** runs the same step on one (it starts a stopped container); PipeWire starts with the
++  session when it ends.
++
++### Android's settings
++
++The containers follow the Android user's language, time zone, dark mode, accent color and pointer size. The
++compositor (PcWayland's `SettingsSync`) sends them with `settings` (PROTOCOL.md) at login and whenever one
++changes (a configuration change, the time zone broadcast, the pointer scale setting); the daemon keeps them in
++`/data/linux/<user>/settings.json` and applies them to the running containers at once and to the others at their
++start (`src/settings.c`, `apply_settings` in `src/session.c`):
++
++- **Language.** `LANG=<ll_CC>.UTF-8` (`pt_BR.UTF-8`) for every later `exec` when the container has that locale:
++  musl takes any, glibc needs it as a langpack folder (`/usr/lib/locale/pt_BR.utf8`, Fedora's
++  `glibc-langpack-pt`) or in `/usr/lib/locale/locale-archive`. When glibc lacks it but has its sources
++  (Debian's `locales`, Arch's `glibc`), the session runs `localedef` once as root, and the next program gets it;
++  meanwhile, and on a distro without the sources (Fedora: `sudo dnf install glibc-langpack-pt`), programs get
++  `C.UTF-8`. Only `LANG` is set: every `LC_*` follows it. Programs already running keep their language.
++- **Time zone.** `/etc/localtime` follows Android's zone: a link to the distro's `/usr/share/zoneinfo/<zone>`
++  (programs read the zone's name from it) or, on a distro without tzdata, the zone's TZif data taken from Android's
++  tzdata (`/apex/com.android.tzdata/etc/tz/tzdata`). It is replaced by a rename, so glibc programs that run see the
++  new zone at their next `localtime()`; `TZ` is left unset on purpose, as glibc never looks at the file again
++  while `TZ` stays the same. Debian's `/etc/timezone` is rewritten when it exists.
++- **Dark mode and accent.** As the container's user, `gsettings set org.gnome.desktop.interface`: `color-scheme`
++  (`prefer-dark` or `default`), `accent-color` (the GNOME accent nearest to Android's `system_accent1_500`, by
++  hue; slate for a gray), and `gtk-theme` `Adwaita-dark`/`Adwaita` only when it is one of those two (a theme the
++  person chose stays). GTK 4, libadwaita and GTK 3 apps follow at once through dconf; without dconf GSettings keeps
++  nothing and this does nothing. Qt apps get `QT_QPA_PLATFORMTHEME=gtk3` (with the distro's Qt GTK 3 platform
++  theme, they follow GTK's theme; without it Qt ignores the variable). KDE's `kdeglobals` is not written.
++- **Pointer.** `XCURSOR_SIZE` (24 times Android's pointer scale) for later programs, and `cursor-size` in
++  GSettings for GTK. The cursor theme stays the distro's.
++- **Fonts.** Android's `/system/fonts` and `/product/fonts` are bound read-only at `/run/pc-fonts/system` and
++  `/run/pc-fonts/product`, and at every start, where fontconfig is installed, the daemon writes
++  `/etc/fonts/conf.d/99-pc-android-fonts.conf` with those two folders: CJK, emoji and every script render on any
++  distro, while the distro's own sans, serif and mono stay first. The first program after that scans them once
++  (fontconfig's cache in the home).
++- **Desktop.** `XDG_CURRENT_DESKTOP=CapivaOS`, and `XDG_DATA_DIRS` with the distro's folders first, then Flatpak's
++  exports and `/run/pc-x11/share`.
++
++The keyboard's repeat delay and rate are the compositor's (`wl_keyboard.repeat_info`, read from Android's
++Settings when it starts; PcWayland's README).
++
++### User ids
++
++Container uid/gid `n` (0..65535) is host id `2000000000 + userId * 100000 + n`.
++
++- **Below 2^31, so it has network.** netd routes only uids 0..2147483647 (the `uidrange` of its ip
++  rules); a higher uid falls through to the `unreachable` rule. The first plan, ids past every possible
++  Android uid (from 2147500000), had no network at all. Android uids are `userId * 100000 + appId`, so the
++  containers' range meets them only from Android user 20000 on, which no PC reaches; container ranges fit
++  below 2^31 for users 0 to 1473 (`MAX_CONTAINER_USER`).
++- **100000 per user, aligned.** The suggested `10000000 + userId * 65536` would land on Android user 100 and
++  up, and its ranges would not line up with Android's. With ranges that start on a multiple of 100000,
++  `host uid % 100000` (the "app id" netd's eBPF programs look at) is the container uid itself: container root is
++  app id 0 and the system accounts below 10000 count as system uids, so they keep network access in Doze,
++  battery saver and restricted networking, and are never taken for an installed app with that app id. Container
++  uids of 10000 and more do count as app ids (see Limits).
++
++### Sharing
++
++| In the container | From the host | How |
++| --- | --- | --- |
++| `/home/<user>` | `/data/media/<userId>` | id-mapped mount: MediaProvider's uid and `media_rw` are the container user |
++| `/media/<name>` | `/mnt/media_rw/<name>` (vold's USB sticks and SD cards) | id-mapped clone of each volume, attached as drives come and go (see External storage) |
++| `/dev/bus/usb/BBB/DDD` | the same node of a USB device the person shared | id-mapped clone of that one node (see USB devices and drives) |
++| `/dev/sdX`, `/dev/sdXN` | the nodes of a USB drive given as a whole disk | the same, from `/dev/block` |
++| `/run/pc-wayland` | `/data/misc/pc-wayland/<userId>` | bind; `WAYLAND_DISPLAY=/run/pc-wayland/wayland-0` |
++| `/dev/dri` | `/dev/dri` | recursive bind (render nodes are 0666) |
++| `/dev/snd`, `/dev/fuse` | the same, when present | bind |
++| network | the host's | no network namespace, like distrobox |
++| `/sys` | the host's | recursive bind, read-only where the kernel allows; cgroup2 of the container's own namespace on `/sys/fs/cgroup` |
++| `/proc`, `/dev`, `/dev/pts`, `/dev/shm`, `/dev/mqueue`, `/run` | the container's own | proc, tmpfs, devpts `newinstance`, mqueue |
++
++The storage folder is owned on disk by MediaProvider's uid (from `/data/system/packages.list`) with group
++`media_rw`. The daemon (still root in the host namespaces) clones it with `open_tree(OPEN_TREE_CLONE)` and
++id-maps it (`mount_setattr(MOUNT_ATTR_IDMAP)`) with a user namespace that maps that uid and gid to the container
++user's host id; the container's init attaches it with `move_mount`. Files the container user writes are then
++owned by MediaProvider and `media_rw` on disk, as if an Android app had written them. The storage's own folders
++(the home itself, Download, Android) belong to the user `media_rw`, and the kernel refuses any write to a file
++whose owner an id-mapped mount does not map, so the same namespace also maps uid `media_rw` to itself: a host id
++no process of the container has, shown there as `nobody`, and the container user writes through the group (#79).
++When the kernel or the file system refuses, the folder is bound as is (see Limits).
++
++The home is Android's storage itself, so there is one set of folders, not a copy. Android names them
++`Download` and `Movies`, where the XDG convention says `Downloads` and `Videos`; left alone, a browser in the
++container would save into a new `~/Downloads` that Android never looks at. At every start, when the home has no
++`~/.config/user-dirs.dirs`, the init writes one that points `XDG_DOWNLOAD_DIR`, `XDG_DOCUMENTS_DIR`,
++`XDG_MUSIC_DIR`, `XDG_PICTURES_DIR` and `XDG_VIDEOS_DIR` at `Download`, `Documents`, `Music`, `Pictures` and
++`Movies`, and Desktop, Templates and Public at `$HOME` (XDG's "none", so no extra folder appears in Android).
++It is written as the container's user (`setfsuid`), since container root is not mapped on the storage. A
++`user-dirs.dirs` that already exists, from the distro's `xdg-user-dirs-update` or the person, is kept: delete
++it (or edit it) in a container made before this to get the mapping. Files made from the container are not
++indexed by Android's MediaStore, so a gallery or music app may take a rescan to list them.
++
++`/data/misc/pc-wayland/<userId>` belongs to the user's system uid (`userId * 100000 + 1000`, the uid the
++compositor connects as), mode 0711: the daemon makes it, and puts owner and mode right, as soon as that uid
++connects (the compositor starts at login, before any container) and at every container start. The compositor creates `wayland-0` in it with mode 0666, so the container's uids can connect.
++
++### Own home
++
++By default the container's home is Android's storage itself (Sharing, above). A container made with **Separate home
++folder** on (`create` with `"own_home":true`, a switch in the app's install page; kept in `config.json`) gets a home of
++its own instead:
++
++| In the container | From the host | How |
++| --- | --- | --- |
++| `/home/<user>` | `/data/media/<userId>/linux/<name>/home` | the id-mapped mount of Sharing, of that folder |
++| `/mnt/android` | `/data/media/<userId>` | the same mount as the default home: Download, Documents, Pictures... |
++
++- **Seen from Android.** The folder is in the person's storage, so Android's Files app (and any app with access to
++  the storage) shows it at `linux/<name>/home`, for example `/storage/emulated/<userId>/linux/<name>/home`.
++  Files the container writes are owned on disk by MediaProvider's uid, as for the default home.
++- **Permissions.** The daemon makes `linux` and `linux/<name>` as `media_rw:media_rw` 0775, like Android's own storage
++  folders, and `home` owned by MediaProvider's uid with group `media_rw` (0775), at the container's creation and
++  at every start. The id-mapped mount shows that owner as the container's user, so the home belongs to the account
++  (`ls -ld ~` says the user, not `nobody`) and tools that check the home's owner (gpg, ssh, sudo, makepkg) are satisfied.
++  Without MediaProvider's uid (the packages list unreadable) the folder belongs to the container user's host id. With
++  a kernel that refuses the id map the folder is bound as is and `media_rw`'s group (a supplementary group of the
++  account) gives the write access.
++- **First start.** A home that is still empty gets a copy of the distro's `/etc/skel` (`.bashrc`, `.profile`), made
++  as the container's user. The XDG folders keep the distro's names (`Downloads`, `Videos`); Android's folder names
++  are written only into the default home (`user-dirs.dirs`).
++- **`PC_STORAGE`.** The exec environment names where Android's files are in the container: `/home/<user>` by default,
++  `/mnt/android` with an own home. PcWayland's bridge (the bundle's `xdg-open`, the file chooser and screenshot portal,
++  drag and drop, copy and paste of files, "Open with") takes paths under that folder to Android's storage; files in
++  an own home are not under it and are reached from Android by `linux/<name>/home`.
++- **Rename and delete.** `rename` moves the folder to `linux/<new name>` (refused with `exists` when that folder is
++  there); `delete` removes the container and leaves `linux/<name>/home` in the storage, since it holds the person's
++  files: a container made again with the same name and the switch on finds them. Remove the folder from Android's Files app.
++- **Backup** (`export`/`import`) saves the container's root file system only: the own home stays in the storage and an
++  imported container is made with the default home.
++- The home's apps (`~/.local/share/applications`, `apps`) are read from that folder.
++
++### External storage
++
++Every running container shows the drives Android sees under `/media/<name>`, read-write for the person's
++account. `<name>` is what vold names the mount (`/mnt/media_rw/<name>`): the file system UUID (`1234-ABCD`),
++or `public:<major>,<minor>` for a volume without one. The labels are not in the mount table, so they are not
++used. `/media` is an empty tmpfs of the container (a step of the mount plan, optional), so a distro's own
++`/media` is not touched.
++
++- **Ownership.** vold mounts vfat and exFAT volumes as `root:external_storage` with mode 0770 (`fmask=0007`), and
++  an ext4 one is `media_rw:media_rw`. Each is cloned with `open_tree` and id-mapped
++  (`mount_setattr(MOUNT_ATTR_IDMAP)`, the same `make_idmap_userns` as the home) so that whoever owns the volume's
++  root folder is the container user: the account owns the files and can write them. The folder in `/media` is made
++  with the ids of the container's root: that tmpfs belongs to its user namespace, where Android's root has no id.
++  The kernel (7.x, `kernel/pc`) has `FS_ALLOW_IDMAP` in vfat, exfat, ext4 and ntfs3, all built in
++  (`pc.config`), so every file system vold mounts takes the id map. An ext4 drive keeps its own owners: only
++  files of root show as the account, the rest as `nobody`. Container root is not mapped, so it cannot write
++  (the same as in `/home`): use the account.
++- **Fallback.** When the kernel refuses the id map the volume is bound as it is, and access comes from the
++  group: host gid `media_rw` is mapped into every container's user namespace (as gid 65536, past the 65536
++  ids of the range) and `exec` makes it a supplementary group of the commands. The volumes' mode gives that
++  group read and write, so the account reaches them without owning the files. Containers started before this
++  change do not have the gid and need a restart.
++- **Plug and unplug without a restart.** Mount propagation cannot carry the id map: a mount that propagates
++  into a container is a new clone of the host's, without the id map, and would show as `root:media_rw` with
++  no access. Umount propagation does not reach a clone of the volume itself either (it goes to the copies of
++  the parent's mounts). So the daemon watches the mount table instead: a watcher process polls
++  `/proc/self/mountinfo` (it signals every change with `POLLPRI`) and, for each running container, compares
++  the volumes below `/mnt/media_rw` with the mounts below `/media` in `/proc/<init>/mountinfo`. New volumes
++  are cloned, id-mapped and attached from a child that entered the container's mount namespace with `setns`
++  (`move_mount` of the detached clone onto `/media/<name>`, made below the container's root with
++  `openat2(RESOLVE_IN_ROOT)`); gone ones are detached with `MNT_DETACH` and their folder removed. A container
++  start does the same sync once it is up. Syncs take `flock` on `/mnt/media_rw`, so a start and the watcher
++  do not repeat each other. It needs no change to Android's mount propagation: init makes `/` shared and
++  vold's mounts reach the daemon as they reach everything else.
++- **Unplug.** The clone is a mount of its own, private (nothing mounted below it in the container reaches vold),
++  so vold's `umount` of `/mnt/media_rw/<name>` never sees it as busy and is not blocked by programs in the
++  container. The watcher detaches the clone right after (lazily: files still open keep working until closed
++  and then the drive is let go). Between vold's unmount and the detach, which is milliseconds, the container
++  still holds the file system.
++- **Host trials** (`--rootless`, `--root`) have no external storage: no `/media`, no watcher.
++
++### USB devices and drives
++
++Two ways to give a container hardware that comes and goes, each for one container at a time. The Terminal app
++lists both (`usb_list`, `disk_list`, PROTOCOL.md) and starts a stopped container before it shares.
++
++- **The mechanism.** A container cannot `mknod`, and Android's nodes belong to root and a group the container does
++  not have (`root:usb 0660`, ueventd's). For each node the daemon takes `open_tree(OPEN_TREE_CLONE)` of the node's
++  own mount (only device nodes are accepted), id-maps the clone with the same `make_idmap_userns` as the storage so
++  that the node's owner and group show as the container's user, and a child that entered the container's mount
++  namespace attaches it with `move_mount` at the same path below `/dev` (`containerd/src/sysops_nodes.c`; the
++  folders and the file are made as the root of the container's range, as for `/media`). Only that node is given
++  and the node on the host is never touched, so there is no owner or mode to put back: the clone is detached
++  (`MNT_DETACH`, a program that has the node open keeps it until it closes it) and the file removed. The kernel's
++  tmpfs takes id maps (`FS_ALLOW_IDMAP` in `mm/shmem.c`), and container root, whose capabilities cover ids it
++  maps, can open the node too (`sudo`).
++- **A USB device** (`usb_share`): the node `/dev/bus/usb/BBB/DDD` at the same path, readable and writable by the
++  container's user, which is what libusb opens. libusb also lists `/sys/bus/usb/devices`: the container's `/sys` is
++  the host's, recursively and read-only, so that is there already (sysfs attributes are world readable) and there
++  is nothing to add. **Sharing ends when the device is unplugged**; a device plugged back has a new address and
++  is shared again, by the person (the app lists it again by its address, so a new request is a new decision). It
++  also ends when the container stops (its mount namespace goes away) and on `usb_unshare`. A device with a mounted
++  disk of Android's, or a disk held by a container, is refused (`busy`): that is the drive case.
++- **A drive as a whole disk** (`disk_share`): the app has vold let go first (`StorageManager.unmount`, with
++  `MOUNT_UNMOUNT_FILESYSTEMS` in the manifest and in `etc/privapp-permissions-pcterminal.xml`, as PcDisks does),
++  waits until no volume of the disk is mounted, and only then asks the daemon, which refuses a disk whose device
++  number (or a partition's) is in its mount table (`busy`). The container gets `/dev/sdX` and `/dev/sdXN`,
++  readable and writable by its user. The two systems never have the same file system mounted: Android has none
++  while the disk is held (the app unmounts a volume that is mounted again meanwhile, say from Settings), and
++  `disk_unshare` refuses while the container has a file system of the disk mounted (a FUSE mount: `fuseblk` on
++  `/dev/sdX1`).
++- **Giving it back.** `disk_unshare` removes the nodes; the app then mounts the volumes it unmounted
++  (`StorageManager.mount`). It also happens when the container stops or the daemon says nobody holds the disk any
++  more: `DiskReturnService` looks at `disk_list` every 3 s while a drive is with Linux (the daemon cannot ask vold
++  to mount: vold has no socket and `vdc` has no such command), keeps the list of volumes in the app's preferences and
++  stops when none is left. A drive that was unplugged is only forgotten: vold mounts it by itself when it is
++  plugged in again.
++- **Unplug and clean-up.** The watcher (the process that also keeps `/media`) now also listens to the kernel's uevents
++  (`NETLINK_KOBJECT_UEVENT`, USB and block only, waits until they are quiet and looks once more 1.5 s later,
++  because ueventd removes the node meanwhile). It finds the nodes whose device went away by their link count:
++  the clone keeps the node's inode, which is unlinked when ueventd removes the node (`stat` of
++  `/proc/<init>/root/dev/...`, link count 0), and detaches them. For a disk that is held it also attaches the
++  partitions that appeared. A request tells the watcher through a marker file in `/data/linux` (inotify), and every
++  change of the nodes takes `flock` on `/data/linux`.
++- **Partition tables.** `BLKRRPART` needs the real root, so `fdisk`'s "re-reading the partition table failed" is
++  expected in a container. The watcher does what udev does: it keeps an inotify watch (`IN_CLOSE_WRITE`) on the node
++  of each held disk and, when a program closed it after writing, reads the table (`BLKRRPART` on the host's node);
++  the kernel's uevents then make the new partitions appear in the container. Not while a partition is in use.
++- **`mount` in the container.** The kernel lets a user namespace mount only file systems that opt in, so `mount` of
++  ext4, FAT or NTFS on `/dev/sdX1` does not work there, `mkfs`, `fsck` and `dd` do, and `ntfs-3g`, `exfatfs` and
++  other FUSE drivers mount (`/dev/fuse` is shared). Host trials (`--rootless`) share nothing (`unsupported`).
++
++### Gamepads, KVM and the VPN
++
++Three switches per Android user, all on by default, and a fourth, off, for the screen reader, kept in `/data/linux/<userId>/features.json` and set with the
++daemon's `features` request (the Devices page of Terminal; PROTOCOL.md).
++
++- **Game controllers.** The input devices of the host that have a button from `BTN_JOYSTICK` to the end of
++  `BTN_GAMEPAD` (read from `/sys/class/input/inputN/capabilities/key`; keyboards, mice and touch screens have
++  none) give their `/dev/input/eventN` and, when the kernel has the joydev driver, `/dev/input/jsN` to every
++  running container, as the USB nodes are given: an id-mapped clone of the node, so the container's user owns it
++  and SDL, Steam, RetroArch and libinput open it. The container's `/sys` is the host's, so they find the device's
++  name and ids there. The watcher listens to the input subsystem's uevents and attaches a controller plugged in
++  later and detaches one that was unplugged, by the link count of the node, as for USB. Android reads the
++  same device at the same time (evdev has more than one reader), so its buttons still act in Android while a game
++  uses them. `start` attaches the nodes too. Hosts without controllers attach nothing.
++- **KVM.** `/dev/kvm`, when the host has it, in the same way: owner and group show as the container's user, so
++  QEMU, libvirt's session mode, the Android emulator and Waydroid-like tools open it without a `kvm` group. The host
++  node's mode is kept (`ueventd.rc` decides it).
++- **VPN.** See "Network and VPN".
++- **Terminal and TalkBack/BackTalk.** The terminal view exposes the screen as text with the cursor as the selection
++  (`ui/Accessibility.kt`, `ScreenText`), and speaks changes itself (`ScreenAnnouncer`): typed or erased characters at
++  once, the character the cursor passes over, and new output lines once the output pauses 150 ms (at most 40 lines,
++  only lines that changed). Nothing is computed while no accessibility service is on.
++- **Screen reader.** Off by default. When on, every container's session starts Orca (a `screen-reader` piece of
++  `session.c`, from the next start or exec; the container needs `orca`, which brings the AT-SPI bus). Orca gets its keys
++  from `org.freedesktop.a11y.KeyboardMonitor`, which PcWayland serves in each container (`x11/pc-a11y`, started by
++  D-Bus), and TalkBack stays quiet over that container's windows (PcWayland's README, "Screen readers").
++
++### Network and VPN
++
++The containers share the host network (no network namespace) and their uids are no app's, so no app VPN covers
++them: before this, their traffic left through the physical network even while a VPN was up, and the app wrote the
++physical network's name servers because a VPN's (Tailscale's `100.100.100.100`) only answers inside the tunnel.
++
++Now they **follow the active VPN by default**, like Android apps, and the person can let them bypass it. The
++Terminal app reads the active network (`ConnectivityManager.activeNetwork` when it has `TRANSPORT_VPN`: its netd id
++from the network handle, `netId << 32 | 0xcafed00d`, and its name servers) and sends it with `start` and `network`
++(`NetworkPolicyService` watches the VPN and the default network and sends it again at each change; it starts at unlock for the signed-in user, again when the Terminal or a launcher entry of PcWayland opens, runs only while the user has a container, and stops itself after the last one is deleted). When the switch
++says follow, the daemon gives the containers' uid range to that network with netd's `ndc network users add`, the call
++ConnectivityService makes for the users of a VPN, and takes it from the previous VPN's network with `remove`; the
++traffic of the range then matches the VPN's ip rules and leaves through the tunnel. The name servers come from the
++network the containers actually use: the VPN's when followed, the physical network's otherwise (the logic of #262,
++now per policy). A rule that netd refuses leaves the containers on the physical network with its name servers.
++`network.json` keeps what was applied together with the boot id, so rules lost at a reboot are added again. The
++switch is `vpn` (`follow` or `bypass`) in the `features` request and a toggle on the Devices page of the app.
++
++### Backup and restore
++
++Manage containers has **Back up** on each stopped container and **Restore a backup** under the list. Back up opens
++Android's document picker (`ACTION_CREATE_DOCUMENT`, suggested name `<container>-<yyyymmdd>.tar.zst`), where the person
++chooses the folder; the app opens that document and hands its fd to the daemon with `export`. Restore opens the
++picker for a file, asks for the new container's name and hands the fd to `import`.
++
++- **Format.** A tar (ustar, pax records for long names and big sizes, hard links, symbolic links) compressed with
++  zstd (level 3, with a checksum), the container's ids as they are inside it (host ids minus the range's base).
++  The first entry after the root is `.pc-backup.json` (`format`, `name`, `distro`, `release`, `user`, `created`);
++  `import` reads it, takes it out of the rootfs and makes the container again. Device nodes and sockets are left out.
++  The tar writer is `tar_write.c`, the zstd glue `backup.c` (libzstd, `shared_libs` in `Android.bp`, whose
++  visibility `external/zstd` has to give to this package).
++- **Stopped containers only** (`running` otherwise): a running rootfs changes under the reader.
++- **Progress and cancel.** Both reply with `progress` events (tar bytes and entries so far). The Cancel button sends a
++  line on the same connection (`cancel`); the daemon polls its client's socket between entries and 64 KiB chunks, and
++  stops with `cancelled` when the client sent anything or hung up. A cancelled or failed export has its document
++  deleted by the app; an import removes what it made.
++- **Import** decodes in a child process into a pipe that `extract_tar` reads (the same code as `create`), into a
++  container of a temporary name (`import-<pid>`), and renames it once the archive's metadata is valid; a stream that
++  ends early or does not decode is `bad_archive`, a name in use is `exists`.
++- Not saved: extended attributes and file capabilities (`ping` may need `setcap` again), because `tar.c` does not read
++  them either. The backup does not include `/media` or the person's `/home` files kept in Android's storage (the
++  home is a bind mount of Android's storage, not part of the rootfs).
++
++### Window buttons
++
++GTK apps (Firefox, GNOME apps) draw their own title bar, and GNOME's default `button-layout` shows only close. The
++compositor handles minimize and maximize, so at every start (after `write_user_dirs`, in the container's init)
++`write_button_layout` gives them `appmenu:minimize,maximize,close`. What decides in GTK's sources (checked in
++`gdk/wayland/gdkscreen-wayland.c` and `gtk/gtksettings.c` of GTK 3.24, `gdk/wayland/gdksettings-wayland.c` and
++`gtk/gtksettings.c` of GTK 4):
++
++- GTK 3 and GTK 4 (4.14 to 4.20 checked) read `org.gnome.desktop.wm.preferences button-layout` from GSettings when
++  that schema is installed (through the settings portal instead when running sandboxed, which a container is not),
++  and answer `gtk-decoration-layout` with it at XSETTING priority, above `settings.ini` (which loads at DEFAULT
++  priority). GTK 4's development branch after 4.20 reads it only through the portal, which a container does not
++  have, so `settings.ini` counts there and in any GTK without the schema.
++- So two layers are written, and neither replaces something the person has: `~/.config/gtk-3.0/settings.ini` and
++  `~/.config/gtk-4.0/settings.ini` get `gtk-decoration-layout=...` under `[Settings]` unless the key is there (as
++  the person, `setfsuid`, like `user-dirs.dirs`; other keys of the file stay), and, when
++  `/usr/share/glib-2.0/schemas/org.gnome.desktop.wm.preferences.gschema.xml` exists, the schema's default is set with
++  `99-pc-containers.gschema.override` (written once, then `glib-compile-schemas` runs from the init, which waits for
++  it, at most 30 s). A schema default works with any GSettings backend (dconf, or none installed: GLib's memory
++  backend), and what the person set in dconf, or with GNOME Tweaks, still wins. Debian, Ubuntu, Fedora and Arch
++  install `glib-compile-schemas` with GLib, and each later schema install compiles the override in again.
++- A distro whose GLib has no `glib-compile-schemas` still has the `settings.ini` layer. Flatpak apps read their
++  settings through the settings portal and the runtime's own schemas, so they keep what their runtime gives.
++
++### The app
++
++`core/` is plain Kotlin, tested on the host: the terminal emulator (`core/.../terminal/`: UTF-8 decoder, DEC-style
++escape parser, screen with scrollback and alternate screen, SGR colors, modes, key encoding, snapshots), the
++protocol client (`ContainerClient`, generic over the platform's fd type), the image index, names, tabs, the
++launch decision and formats. `src/` wires Android: `LocalSocket` with fd passing, the download (`xz-java` decodes
++the image into a pipe for the daemon), the pty reader thread, and Compose drawing (a `Canvas` with the platform's
++monospace font).
++
++The scroll bar is `ui/Scrollbar.kt`: `ScrollbarGeometry` maps the scroll offset to the thumb (its length is the
++visible share of all lines) and a drag back to an offset; the bar is drawn in the theme's `onSurface`, so it follows
++the light and dark themes.
++
++Selection and the mouse: every line has a number that it keeps while output scrolls it into the scrollback
++(`Terminal.firstLineNumber`), so a selection (`TextSelection`, in `core/.../terminal/TextSelection.kt`) is two
++points in those numbers and is resolved into cells and text (`TextSelector`: words, wrapped lines, wide
++characters) when it is drawn or copied. `MouseEncoder` writes the X10 and SGR mouse reports. In `src/`,
++`ui/Mouse.kt` sends each gesture to the program or to the selection, `ui/TerminalMenu.kt` is the right button's
++menu and `TerminalClipboard` uses Android's `ClipboardManager`.
++
++The app runs as `android.uid.system` (platform signed, privileged) because pc-containerd only answers that uid.
++
++Terminal apps: a Linux app whose desktop entry says `Terminal=true` (htop, vim, mc) opens from the launcher in a new
++tab. The compositor starts `RunActivity`, an alias of `MainActivity` guarded by the signature permission
++`org.lineageos.pcterminal.permission.RUN`, with `ACTION_RUN` and the container, the argv and the folder
++(`MainActivity.runRequested`); the same extras through `MainActivity` itself are ignored, since it is exported for
++the launcher. The tab runs the command with a pty (`exec` with `argv` and `cwd`) and closes when it ends.
++
++## Protocol
++
++[`containerd/PROTOCOL.md`](containerd/PROTOCOL.md) is the contract: one JSON object per line, `version`, `list`,
++`create`, `provision`, `start`, `stop`, `delete`, `rename`, `exec`, `kill`, `android_shell`, `resize`, `apps`, `icon`, `stats`, `usb_list`,
++`usb_share`, `usb_unshare`, `disk_list`, `disk_share`, `disk_unshare`, progress events, fds by
++`SCM_RIGHTS`, error codes. Change it only together with `containerd/src/server.c`, `ContainerClient.kt` and this
++README.
++
++## Tests
++
++```sh
++make -C containerd test                      # C tests of the daemon on a fake machine + its socket (python)
++PCC_TRIAL_ROOTFS=/path/rootfs.tar.xz make -C containerd test   # also real rootless containers (see below)
++core/run_tests.sh                            # JUnit tests of core/ with external/kotlinc and JUnit from prebuilts
++python3 -m unittest discover -s tests        # UI strings: both languages, placeholders, no em dash, ids exist
++tools/typecheck.sh                           # compiles core + Compose UI against a previous build's jars
++```
++
++- `containerd/tests/test_*.c` use `check.h`; the privileged calls go through `sys_ops` and the tests use the
++  fake machine of `containerd/tests/fakesys.h` (a fake init "runs" by writing its pid into a cgroup folder).
++- `containerd/tests/test_daemon.py` runs the binary on a socket in a temporary folder: JSON lines, fds both
++  ways (`socket.send_fds`/`recv_fds`), one process per connection.
++- **Host trials**: `pc-containerd --socket PATH --root DIR --rootless` runs real containers as a normal user:
++  only container id 0 is mapped (to the caller), files keep the caller as owner, a plain folder stands in for
++  the cgroup and there is no id-mapped storage. `TrialTest` in `test_daemon.py` uses it (when `PCC_TRIAL_ROOTFS`
++  names an image and user namespaces are allowed) to extract an image, start it, open a shell on a pty, run a
++  command without a pty and stop it.
++- The JVMs stay small (`-Xmx1g`, `-Xmx1536m`) and run under `systemd-run --user --scope -p MemoryMax=2G` when
++  available. `tools/typecheck.sh` needs `out/soong/.intermediates` of a previous build (framework, ART module,
++  Connectivity module, xz-java and coroutines jars); it builds no APK.
++- In Soong the core tests are `PcTerminalCoreTests` (`atest`-able).
++
++## Build integration
++
++- local manifest: `<project path="packages/apps/PcTerminal" name="android_packages_apps_PcTerminal" remote="pc" revision="lineage-24.0" />`
++- `device.mk`: `PRODUCT_PACKAGES += PcTerminal pc-containerd` (the app also `required`s pc-containerd)
++- `BoardConfig.mk`: `SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += packages/apps/PcTerminal/containerd/sepolicy/private`
++- Modules: `pc-containerd` (`cc_binary`, system_ext, with `pc-containerd.rc`), `PcTerminalCore`
++  (`java_library`, host supported), `PcTerminalCoreTests`, `PcTerminal` (`android_app`, platform certificate,
++  privileged, uses `xz-java`).
++
++## SELinux
++
++`pc_containerd` is a permissive domain with the allow rules for what it does on its own files (`/data/linux`, `/data/misc/pc-wayland`, the device nodes) and none yet for the mounts below (the whole device is permissive for now). It labels
++the binary, the socket (`pc_containerd_socket`), `/data/linux` (`pc_linux_data_file`) and
++`/data/misc/pc-wayland` (`pc_wayland_data_file`), and lets `system_app` connect, list and watch (inotify) the
++compositor's sound folder and open its FIFOs (PcWayland's `AudioHub`). An enforcing build needs: mount
++permissions for proc, sysfs, tmpfs, devpts, mqueue, cgroup2 and binds below `/data/linux` (AOSP's neverallows
++forbid most of them to a coredomain), `pivot_root`, `cap_userns` capabilities, `open_tree`/`mount_setattr` on
++`media_rw_data_file`, writes to `/sys/fs/cgroup`, the external volumes (below), and above all a domain of their own for the containers'
++programs (a transition on exec from `pc_linux_data_file`, outside `coredomain`), or a vendor-side helper.
++
++An own home (see Own home) adds `search`, `getattr`, `add_name` and `create` on `media_rw_data_file` folders and
++`setattr` (`chown`, `chmod`) on the folders the daemon makes below `/data/media/<userId>/linux`; with the device
++permissive nothing is denied now.
++
++The external volumes (see External storage) add to the daemon's domain, with the labels as vold's mounts
++carry them (check `ls -Z /mnt/media_rw`; file systems without a `genfscon` label show as `unlabeled`):
++
++- `allow pc_containerd mnt_media_rw_file:dir { search getattr };` for `/mnt/media_rw` (`open`, `flock`).
++- `allow pc_containerd { vfat sdcardfs fuse unlabeled }:dir { search getattr mounton };` and
++  `allow pc_containerd { vfat sdcardfs fuse unlabeled }:filesystem { getattr unmount };` for `open_tree` and
++  the lazy detach of the clones, whichever types the volumes have.
++- `allow pc_containerd tmpfs:dir { search add_name remove_name write mounton };` for the container's `/media`
++  (`move_mount` onto it, the folders and their removal).
++- `allow pc_containerd self:cap_userns { sys_admin setgid setuid };` for the id-mapping user namespace and the
++  `setns` of the child, and read of `/proc/<init>/mountinfo` and `/proc/<init>/ns/mnt` of the container's
++  processes (`allow pc_containerd <the containers' domain>:process ptrace` and `dir`/`file` read of that
++  domain's proc entries), which `exec` already needs for the other namespaces.
++- With the containers in a domain of their own, `allow <that domain> { vfat sdcardfs fuse unlabeled }:{ dir file } { open read write create unlink rename getattr setattr ... }`
++  (the access to the files on the drives), and none of those types may be in the neverallows of `app_neverallows`
++  or `coredomain` for it.
++
++The USB devices and drives (see USB devices and drives) add, as `allow` rules in `pc_containerd.te` (none is in an
++AOSP neverallow): `search` and `getattr` on the folders of `usb_device`, `block_device` and `vold_device`, `getattr` on
++`/dev/bus/usb/*` (`usb_device`), on `/dev/block/sdX` (`block_device`) and on vold's nodes (`vold_device`), which is all
++`open_tree` of a node needs; the netlink socket of kernel uevents (`netlink_kobject_uevent_socket`); and the marker
++file in `/data/linux` (`pc_linux_data_file`). An enforcing build also needs `mounton` on the container's tmpfs files
++and folders, `lock` on `/data/linux`, `watch` on the marker, read of sysfs (`/sys/bus/usb/devices`, `/sys/block`)
++and, to read a partition table again, `open` and `ioctl` (`BLKRRPART`) on `block_device` and `vold_device` nodes,
++which `domain.te` forbids to every domain but init, kernel and recovery: that watcher needs a domain of its own that is
++not a coredomain. The app's side (`MOUNT_UNMOUNT_FILESYSTEMS`) is a privileged permission of the platform-signed
++priv-app; `system_app` already has the binder call into vold.
++
++## Kernel
++
++The kernel has what this needs: user, pid, mount, UTS, IPC and cgroup namespaces, cgroup v2 with memory and pids,
++overlayfs, FUSE, seccomp, Landlock, `openat2`, `open_tree`/`move_mount`/`mount_setattr`, `TIOCGPTPEER`,
++`cgroup.kill`. Missing: **`CONFIG_SYSVIPC`** (Android turns System V IPC off), so programs that need `shmget`
++or System V semaphores (X11's MIT-SHM, some databases) fail inside; `CONFIG_BINFMT_MISC` is a module.
++
++## Limits
++
++- **Not built with Soong or run on a device yet**: the host tests, a rootless host trial with Alpine, a syntax
++  check of the daemon against bionic's headers and the app's host typecheck have run (the typecheck needs a previous
++  build's jars). The USB devices and drives, and the window buttons, were written after those runs.
++- **Root shells on the host trial only.** As a normal user only container root is mapped, so the person's
++  account is exercised on the device only.
++- **External storage** is attached by a watcher process of the daemon (see External storage), written against
++  the kernel's sources and not yet run on a device: ownership of each file system, the detach on unplug and
++  the mount table of the daemon's namespace (whether vold's mounts reach it) are for a device to confirm.
++- **Storage without id-mapped mounts** (old kernel, a file system without support) is bound as is: its files
++  show as `nobody` and the container user cannot write them. Tools that insist on a home owned by the account fail
++  there (gpg's "unsafe ownership", ssh, makepkg on Arch): a container with an own home (see Own home) has the
++  same restriction when the id map is refused, but its home is group-writable for `media_rw`.
++- **Arch's keyring** is made by the daemon on the first start with `pacman-key --init` and `--populate` (a session
++  piece, as root, with its own `HOME` and a private `/etc/pacman.d/gnupg`; see Session). Not run on a device: how
++  long `--init` waits for entropy, and a keyring the image left half made (the check is `trustdb.gpg` plus a public
++  keyring), are for the VM test.
++- **USB devices and drives** are written against the kernel's sources and not run on a device: the id-mapped clone
++  of a device node (that tmpfs takes it, that the container's user and root open it), the uevents and the unlink
++  detection, `StorageManager.unmount` and `mount` for the volumes of a USB disk, and the drive coming back when a
++  container stops are for a device to confirm. `mount` of kernel file systems does not work in a container (FUSE
++  drivers do); sharing a device ends at unplug, a new address is a new sharing; a drive comes back to Android when
++  the person gives it back or the container stops, within about 3 s while the app's service runs (Android may
++  stop it; opening Terminal starts it again).
++- **Game controllers and KVM** are written against the kernel's sources and not run on a device: the clone of an
++  input node, SDL and Steam finding the controller without udev's database (they read the node and sysfs), a Bluetooth
++  or USB controller appearing as `/dev/input/eventN` with the `input` uevent, and that the host has `/dev/kvm`
++  (the kernel config and `ueventd.rc` are the device tree's).
++- **Window buttons** are written at every start only when missing; a GTK app started before the container's
++  first start after this change shows the old layout until restarted.
++- **Name servers** are written at start and again by `network` whenever the VPN or the default network changes
++  (`NetworkPolicyService`, which Android may stop; unlocking, opening Terminal or a Linux app starts it again).
++- **The VPN rules** are written against netd's source and not run on a device: that `network users add` accepts the
++  uid range on a VPN network, that the ip rules then route the container's traffic into the tunnel, and that the
++  range is given back when the VPN goes away are for a device to confirm.
++- **`/dev/snd`** is shared, but its nodes are `0660 system:audio`: the container's uids cannot open them, and
++  Android's audio server holds the cards. Sound goes through PipeWire and the compositor's pipe (see Session).
++- **The session** is checked only at `start` and `exec`: a piece that stops is started again at the next one.
++- **Android's settings** reach running programs only where they look again: GTK and libadwaita (through dconf) and
++  glibc's time zone do; `LANG`, `XCURSOR_SIZE` and Qt's theme are read at a program's start.
++- **Sound from Steam games** (reported once: a game installed through Steam played nothing) is not reproduced yet.
++  To check on the device, in the container: `pactl info` (default sink `android`), `PULSE_LOG=4 <game>` or the
++  game's log; for 32-bit games, the distro's 32-bit `libpulse` and ALSA plugin (Debian: `libpulse0:i386`,
++  `libasound2-plugins:i386`; Arch: `lib32-libpulse`, `lib32-pipewire`; Fedora: `pipewire-alsa.i686`,
++  `pulseaudio-libs.i686`): without them a 32-bit game falls back to ALSA's hardware devices, which the container
++  cannot open (`/dev/snd`, above). Steam's runtime (pressure-vessel) shares `PULSE_SERVER`'s socket with the game.
++- **Container uids of 10000 and up** count, for netd's eBPF, as the app id of the same number (rare: distros
++  use them for little more than `nobody` 65534).
++- **xattrs and file capabilities** in images are not restored (e.g. `ping`'s `cap_net_raw`); device nodes in
++  images are skipped (the container gets its `/dev` from the host).
++- **The image** is checked against `SHA256SUMS` from the same server; its GPG signature is not checked.
++- **No input method**: the terminal takes hardware keys (with dead keys); the on-screen keyboard and IME
++  composition are not wired. No reflow on resize.
++- **Selection** follows the main screen's scrolling; on the alternate screen, or when a program scrolls only
++  part of the screen, it stays on the cells, not the text. Mouse reports use X10 or SGR (1006); UTF-8 (1005)
++  and urxvt (1015) coordinates are not sent, so X10 stops at column and row 223.
++- `/data/linux` is encrypted with the system's device key, not the user's credential key.
++- The daemon does not track the commands it started: no exit status, no list of sessions.
++
++## License
++
++Apache License 2.0, see [LICENSE](LICENSE). Copyright 2026 Mateus Seiboth. Third-party code keeps its own
++license (see Credits).
++
++## Credits
++
++This app is part of LineageOS for PCs and builds on:
++
++- [LineageOS](https://lineageos.org) ([GitHub](https://github.com/LineageOS)): the platform and build tree.
++- [The Android Open Source Project](https://source.android.com): the framework, bionic, the Kotlin compiler, the
++  Jetpack Compose and AndroidX prebuilts, and [XZ for Java](https://tukaani.org/xz/java.html) (`external/xz-java`).
++- [Linux Containers image server](https://images.linuxcontainers.org) ([GitHub](https://github.com/lxc/lxc-ci)):
++  the distribution images and their index.
++- [distrobox](https://distrobox.it) ([GitHub](https://github.com/89luca89/distrobox)): the idea and the sharing
++  model (home, devices, host network); no code was taken from it.
++- [LXC](https://linuxcontainers.org/lxc/) and [runc](https://github.com/opencontainers/runc): the container
++  techniques used as references (mounting through `/proc/self/fd`, `pivot_root(".", ".")`); no code was taken.
++- [xterm](https://invisible-island.net/xterm/) and [VT100.net](https://vt100.net): the control sequences and the
++  DEC parser model the terminal follows; the emulator is our own code.
++- [PipeWire](https://pipewire.org) and [WirePlumber](https://pipewire.pages.freedesktop.org/wireplumber/)
++  ([GitLab](https://gitlab.freedesktop.org/pipewire)), [D-Bus](https://www.freedesktop.org/wiki/Software/dbus/),
++  [dbus-broker](https://github.com/bus1/dbus-broker), [systemd](https://systemd.io)'s `systemd-socket-activate` and
++  [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite): the session the daemon starts inside a
++  container runs the distribution's own copies of them. The PipeWire fragment uses only the documented options of
++  `libpipewire-module-pipe-tunnel` and `context.exec`; no code or configuration was taken from these projects.
++- [glibc](https://www.gnu.org/software/libc/) ([sourceware](https://sourceware.org/git/?p=glibc.git)): the layout of
++  `locale-archive`'s header (`locale/locarchive.h`), read to see which locales a container has, and `localedef`, run
++  from the distribution. [fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/) reads the `conf.d` file
++  the daemon writes. [libadwaita](https://gitlab.gnome.org/GNOME/libadwaita): the names and colors of GNOME's accent
++  colors, matched by hue. Android's tzdata format comes from bionic (`libc/tzcode/bionic.cpp`). No code was taken.
++
++## The sudo of the containers (L67)
++
++The rootfs carries no password for the container user and no passwordless sudoers: `sudo`
++keeps its rule on the sudo group, but asks the human of the device. Every sudo of a container
++runs its one PAM module (`pam_pc_auth.so`, the pc-auth package of the image project), which
++opens the `pc-auth` socket of the daemon (PROTOCOL.md, "Sudo authorisation"), sends one fresh
++nonce and the tty, and blocks on the one reply. The daemon relays the request to its Android
++user's terminal with `auth_serve` on the control socket, at most three a minute and at least
++two seconds apart; the terminal shows the device credential of the system from its own fixed
++strings while it is on screen (hidden, the channel is closed and every sudo stays closed, the
++same for a device without the credential locked). The daemon answers within 30 s and maps
++every refusal (`not_visible`, `no_lock_screen`, `rate_limited`, `timeout`, `refused`) to the
++module; the module maps the reply to PAM success or PAM auth err. One approval stands for one
++command (`Defaults timestamp_timeout=0`), nothing is stored, nothing is cached, no token exists.
+diff --git a/containerd/pc-containerd.rc b/containerd/pc-containerd.rc
+index 78435a3..79d52e3 100644
+--- a/containerd/pc-containerd.rc
++++ b/containerd/pc-containerd.rc
+@@ -10,3 +10,6 @@ service pc_containerd /system_ext/bin/pc-containerd
+     group root system
+     # Any user's system app connects (HSUM: user 10's gid is not system); pc-containerd checks the uid.
+     socket pc-containerd stream 0666 root system
++    # The sudo authorisation the containers' PAM module asks (PROTOCOL.md, "Sudo authorisation"):
++    # one approval of the terminal's human stands for one sudo of the container.
++    socket pc-auth stream 0666 root system
+diff --git a/containerd/sepolicy/private/file_contexts b/containerd/sepolicy/private/file_contexts
+index e8fb57a..ca7ef6a 100644
+--- a/containerd/sepolicy/private/file_contexts
++++ b/containerd/sepolicy/private/file_contexts
+@@ -1,4 +1,5 @@
+ /(system_ext|system/system_ext)/bin/pc-containerd    u:object_r:pc_containerd_exec:s0
+ /dev/socket/pc-containerd                            u:object_r:pc_containerd_socket:s0
++/dev/socket/pc-auth                                 u:object_r:pc_containerd_socket:s0
+ /data/linux(/.*)?                                    u:object_r:pc_linux_data_file:s0
+ /data/misc/pc-wayland(/.*)?                          u:object_r:pc_wayland_data_file:s0
+diff --git a/containerd/src/auth.c b/containerd/src/auth.c
+new file mode 100644
+index 0000000..bdbca22
+--- /dev/null
++++ b/containerd/src/auth.c
+@@ -0,0 +1,488 @@
++/* pc-containerd: the sudo authorisation broker (PROTOCOL.md, "Sudo authorisation").
++ * One approval of the terminal's human stands for one sudo inside one container:
++ * the broker serves the pc-auth socket serially, applies the standing of L67 (no
++ * terminal, rate) and relays every request to that Android user's terminal over
++ * one datagram pair per connection, which the main process hands it. */
++#define _GNU_SOURCE
++#include "auth.h"
++
++#include <errno.h>
++#include <poll.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "ids.h"
++#include "json.h"
++
++/* The Android user behind a peer of the pc-auth socket: the mapped container id
++ * range (ids.h), or the daemon's own user (host trials). The peers of one user
++ * share the mapped id, so the standing is per user, as L67 decides it. */
++long auth_user_of_peer(unsigned uid)
++{
++	/* Every id the user namespace maps is 2000000000 + user * 100000 + n (ids.h): the
++	 * user is the id's hundred-thousands. Below the base the ids are the Android ones:
++	 * only the daemon's own user (host trials) and root may ask. */
++	if (uid >= HOST_ID_START)
++		return (long)((uid - HOST_ID_START) / 100000);
++	if (uid == 0 || uid == (unsigned)getuid())
++		return 0;
++	return -1;
++}
++
++void auth_rate_init(struct auth_rate *r)
++{
++	memset(r, 0, sizeof *r);
++}
++
++int auth_rate(struct auth_rate *r, long long now_ms, char *reason, size_t cap)
++{
++	if (r->count == AUTH_REQUESTS_MAX) {
++		if (now_ms - r->stamps[0] < 60000) {
++			snprintf(reason, cap, "rate_limited");
++			return 0;
++		}
++		memmove(r->stamps, r->stamps + 1, sizeof *r->stamps * (r->count - 1));
++		r->count--;
++	}
++	if (r->count && now_ms - r->stamps[r->count - 1] < AUTH_MIN_INTERVAL_MS) {
++		snprintf(reason, cap, "rate_limited");
++		return 0;
++	}
++	r->stamps[r->count++] = now_ms;
++	return 1;
++}
++
++static int is_hex_nonce(const char *s)
++{
++	if (strlen(s) != AUTH_NONCE_HEX)
++		return 0;
++	for (const char *p = s; *p; p++)
++		if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f')))
++			return 0;
++	return 1;
++}
++
++int auth_parse_request(const char *line, char *nonce, size_t ncap, char *tty, size_t tcap)
++{
++	struct json *j = json_parse(line);
++	if (!j)
++		return -1;
++	long long version = -1;
++	const char *n = json_string(j, "nonce");
++	const char *t = json_string(j, "tty");
++	int ok = json_int(j, "v", &version) == 0 && version == PC_AUTH_VERSION
++		&& n && is_hex_nonce(n) && t && !strchr(t, '"') && strlen(t) < 64;
++	if (ok) {
++		snprintf(nonce, ncap, "%s", n);
++		snprintf(tty, tcap, "%s", t);
++	}
++	json_free(j);
++	return ok ? 0 : -1;
++}
++
++/* The terminal's answer: {"id":N,"cmd":"auth_result","nonce":...,"ok":...[,"reason":...]} */
++int auth_validate_result(const char *line, const char *expect, int *ok, char *reason, size_t cap)
++{
++	struct json *j = json_parse(line);
++	if (!j)
++		return -1;
++	/* The terminal's answer arrives as auth_result on the control socket, and as the
++	 * bare {"r":...} the channel child forwards on the pair; the nonce decides. */
++	const char *cmd = json_string(j, "cmd");
++	const char *nonce_of_line = json_string(j, "nonce");
++	if (!nonce_of_line)
++		nonce_of_line = json_string(j, "r");
++	*ok = json_bool(j, "ok", 0);
++	const char *r = json_string(j, "reason");
++	int good = (!cmd || !strcmp(cmd, "auth_result"))
++		&& nonce_of_line && is_hex_nonce(nonce_of_line)
++		&& !strcmp(nonce_of_line, expect);
++	if (good) {
++		if (r && !strchr(r, '"') && strlen(r) < 32)
++			snprintf(reason, cap, "%s", r);
++		else if (r)
++			snprintf(reason, cap, "refused");
++	}
++	json_free(j);
++	return good ? 0 : -1;
++}
++
++static int line_of(const char *text, char *out, size_t cap)
++{
++	int ok = text && strlen(text) + 1 <= cap;
++	if (ok)
++		memcpy(out, text, strlen(text) + 1);
++	return ok ? 0 : -1;
++}
++
++int auth_reply_line(const char *nonce, int ok, const char *reason, char *out, size_t cap)
++{
++	struct jw w;
++	jw_init(&w);
++	jw_begin_object(&w);
++	jw_key_int(&w, "v", PC_AUTH_VERSION);
++	jw_key_string(&w, "nonce", nonce);
++	jw_key_bool(&w, "ok", ok);
++	if (!ok && reason)
++		jw_key_string(&w, "reason", reason);
++	jw_end_object(&w);
++	const char *text = jw_line(&w);
++	int rc = line_of(text, out, cap);
++	jw_free(&w);
++	return rc;
++}
++
++int auth_event_line(long long seq, const char *nonce, const char *tty, char *out, size_t cap)
++{
++	struct jw w;
++	jw_init(&w);
++	jw_begin_object(&w);
++	jw_key_int(&w, "id", seq);
++	jw_key_string(&w, "event", "auth_request");
++	jw_key_string(&w, "nonce", nonce);
++	jw_key_string(&w, "tty", tty);
++	jw_end_object(&w);
++	const char *text = jw_line(&w);
++	int rc = line_of(text, out, cap);
++	jw_free(&w);
++	return rc;
++}
++
++/* ---- the broker --------------------------------------------------------------------------- */
++
++#define TERMS_MAX 8   /* one terminal per Android user, and a few users */
++#define RATES_MAX 8
++
++struct term {
++	int fd;        /* the broker's end of one datagram pair */
++	long user;     /* the Android user at registration; -1 before */
++	int registered;
++};
++
++struct entry {
++	long user;
++	struct auth_rate rate;
++};
++
++static long long mono_ms(void)
++{
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++static void close_term(struct term *t)
++{
++	if (t->fd >= 0)
++		close(t->fd);
++	t->fd = -1;
++	t->user = -1;
++	t->registered = 0;
++}
++
++static struct term *term_free(struct term *terms, size_t n)
++{
++	for (size_t i = 0; i < n; i++)
++		if (terms[i].fd < 0)
++			return &terms[i];
++	return NULL;
++}
++
++static struct term *term_of_user(struct term *terms, size_t n, long user)
++{
++	for (size_t i = 0; i < n; i++)
++		if (terms[i].fd >= 0 && terms[i].registered && terms[i].user == user)
++			return &terms[i];
++	return NULL;
++}
++
++static struct entry *rate_of(struct entry *rates, size_t n, long user)
++{
++	for (size_t i = 0; i < n; i++)
++		if (rates[i].user == user)
++			return &rates[i];
++	for (size_t i = 0; i < n; i++)
++		if (rates[i].user < 0) {
++			rates[i].user = user;
++			return &rates[i];
++		}
++	return NULL;
++}
++
++/* The module's one request, read to its newline. */
++static int read_request_line(int fd, char *out, size_t cap)
++{
++	size_t len = 0;
++	while (len + 1 < cap) {
++		char ch;
++		ssize_t n = read(fd, &ch, 1);
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n <= 0)
++			return -1;
++		if (ch == '\n') {
++			out[len] = 0;
++			return 0;
++		}
++		out[len++] = ch;
++	}
++	return -1;
++}
++
++static void answer(int conn, const char *nonce, int ok, const char *reason)
++{
++	char line[256];
++	if (auth_reply_line(nonce, ok, reason, line, sizeof line))
++		return;
++	size_t len = strlen(line), sent = 0;
++	while (sent < len) {
++		ssize_t n = write(conn, line + sent, len - sent);
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n <= 0)
++			return;
++		sent += (size_t)n;
++	}
++}
++
++/* The in-flight request: relay to the terminal, then reply whatever it answers. */
++static void relay_one(int conn, const char *nonce, const char *tty, struct term *term)
++{
++	struct jw w;
++	jw_init(&w);
++	jw_begin_object(&w);
++	jw_key_string(&w, "q", nonce);
++	jw_key_string(&w, "tty", tty);
++	jw_end_object(&w);
++	char query[256];
++	{
++		const char *text = jw_line(&w);
++		int ok = text && strlen(text) + 1 <= sizeof query;
++		if (ok)
++			memcpy(query, text, strlen(text) + 1);
++		jw_free(&w);
++		if (!ok) {
++			answer(conn, nonce, 0, "refused");
++			return;
++		}
++	}
++	size_t len = strlen(query);
++	ssize_t sent;
++	do
++		sent = send(term->fd, query, len, MSG_NOSIGNAL);
++	while (sent < 0 && errno == EINTR);
++	if (sent < 0) {
++		/* One datagram that cannot reach the terminal: it is gone. */
++		answer(conn, nonce, 0, "no_terminal");
++		return;
++	}
++	struct pollfd fds = { term->fd, POLLIN, 0 };
++	char buffer[256] = "";
++	int dead = 0;
++	long long waited = 0;
++	for (;;) {
++		if (waited >= (long long)AUTH_TIMEOUT_S * 1000) {
++			answer(conn, nonce, 0, "timeout");
++			return;
++		}
++		int r = poll(&fds, 1, 50);
++		waited += 50;
++		if (r < 0) {
++			if (errno == EINTR)
++				continue;
++			dead = 1;
++		} else if (r > 0 && (fds.revents & POLLIN)) {
++			ssize_t g = recv(term->fd, buffer, sizeof buffer - 1, MSG_DONTWAIT);
++			if (g <= 0)
++				dead = 1;
++		}
++		if (dead) {
++			answer(conn, nonce, 0, "no_terminal");
++			return;
++		}
++		if (r > 0 && (fds.revents & POLLIN) && !dead) {
++			buffer[sizeof buffer - 1] = 0;
++			int ok;
++			char result_reason[32];
++			struct json *j = json_parse(buffer);
++			const char *answer_nonce = j ? json_string(j, "r") : NULL;
++			const char *cmd = j ? json_string(j, "cmd") : NULL;
++			if (j
++				&& ((answer_nonce && is_hex_nonce(answer_nonce))
++					|| (cmd && !strcmp(cmd, "auth_result")))) {
++				/* A real result, whatever its nonce: the in-flight one is decided by it. */
++				json_free(j);
++				if (!auth_validate_result(buffer, nonce, &ok, result_reason, sizeof result_reason)) {
++					answer(conn, nonce, ok, ok ? NULL : (result_reason[0] ? result_reason : "refused"));
++					return;
++				}
++				answer(conn, nonce, 0, "refused");
++				return;
++			}
++			if (j)
++				json_free(j);
++		}
++	}
++}
++
++/* 1 when an event waits on fd (one 0-timeout poll). */
++static int poll_ready(int fd)
++{
++	struct pollfd p = { fd, POLLIN, 0 };
++	return poll(&p, 1, 0) > 0 && (p.revents & POLLIN);
++}
++
++/* Sleep ms of the broker's wait without a signal handling of its own. */
++static void poll_pause(int ms)
++{
++	poll(NULL, 0, ms);
++}
++
++/* The broker's side work of one poll round, shared by the loop and the wait of a
++	 * request: the fds the main process hands over, then the lines they carry. */
++static void pump_from_main(int from_main, struct term *terms, size_t terms_n)
++{
++	if (!poll_ready(from_main))
++		return;
++	char byte;
++	struct iovec iov = { &byte, 1 };
++	char control[CMSG_SPACE(sizeof(int))];
++	struct msghdr msg = { NULL, 0, &iov, 1, control, sizeof control, 0 };
++	struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
++	cmsg->cmsg_level = SOL_SOCKET;
++	cmsg->cmsg_type = SCM_RIGHTS;
++	cmsg->cmsg_len = CMSG_LEN(sizeof(int));
++	if (recvmsg(from_main, &msg, 0) >= 0) {
++		int fd;
++		memcpy(&fd, CMSG_DATA(cmsg), sizeof fd);
++		if (fd >= 0) {
++			struct term *t = term_free(terms, terms_n);
++			if (t) {
++				t->fd = fd;
++				t->user = -1;
++				t->registered = 0;
++			} else {
++				close(fd);
++			}
++		}
++	}
++}
++
++static void pump_terms(struct term *terms, size_t terms_n)
++{
++	char buffer[256];
++	for (size_t i = 0; i < terms_n; i++) {
++		struct term *t = &terms[i];
++		if (t->fd < 0 || !poll_ready(t->fd))
++			continue;
++		ssize_t g = recv(t->fd, buffer, sizeof buffer - 1, MSG_DONTWAIT);
++		if (g <= 0) {
++			close_term(t); /* the terminal hung up or died: its role is gone */
++			continue;
++		}
++		buffer[g] = 0;
++		if (t->registered)
++			continue; /* a result outside a request is stale: dropped */
++		struct json *j = json_parse(buffer);
++		long long user = -1;
++		if (j && json_int(j, "t", &user) == 0 && user >= 0) {
++			/* The newest terminal of a user serves it; the older one loses the role. */
++			struct term *before = term_of_user(terms, terms_n, (long)user);
++			if (before && before != t)
++				close_term(before);
++			t->user = (long)user;
++			t->registered = 1;
++		} else {
++			close_term(t); /* no registration, no role */
++		}
++		if (j)
++			json_free(j);
++	}
++}
++
++static void serve_module(int conn, struct term *terms, size_t terms_n,
++	struct entry *rates, size_t rates_n, int from_main)
++{
++	const int wait_s = AUTH_TIMEOUT_S; /* a request never holds the broker longer */
++	setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &wait_s, sizeof wait_s);
++	struct ucred cred;
++	socklen_t cred_len = sizeof cred;
++	if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len)) {
++		close(conn);
++		return;
++	}
++	long user = auth_user_of_peer(cred.uid);
++	char request[256];
++	char nonce[AUTH_NONCE_HEX + 1] = "";
++	char tty[64] = "";
++	if (user < 0 || read_request_line(conn, request, sizeof request)
++		|| auth_parse_request(request, nonce, sizeof nonce, tty, sizeof tty)) {
++		close(conn);
++		return;
++	}
++	char reason[32] = "";
++	struct entry *rate = rate_of(rates, rates_n, user);
++	if (!rate || !auth_rate(&rate->rate, mono_ms(), reason, sizeof reason)) {
++		answer(conn, nonce, 0, rate ? reason : "refused");
++		close(conn);
++		return;
++	}
++	/* The terminal's registration and the fd it rides may still be in flight: the
++	 * broker waits for both a moment before it refuses (L67 keeps the sudo closed,
++	 * but not at the speed of a fork the daemon does itself). */
++	struct term *term = term_of_user(terms, terms_n, user);
++	for (int waited_ms = 0; !term && waited_ms < 2000; waited_ms += 50) {
++		pump_from_main(from_main, terms, terms_n);
++		pump_terms(terms, terms_n);
++		term = term_of_user(terms, terms_n, user);
++		if (!term)
++			poll_pause(50);
++	}
++	if (!term) {
++		answer(conn, nonce, 0, "no_terminal");
++		close(conn);
++		return;
++	}
++	relay_one(conn, nonce, tty, term);
++	close(conn);
++}
++
++void auth_broker(int listener, int from_main)
++{
++	struct term terms[TERMS_MAX];
++	struct entry rates[RATES_MAX];
++	memset(terms, 0, sizeof terms);
++	memset(rates, 0, sizeof rates);
++	for (size_t i = 0; i < TERMS_MAX; i++) {
++		terms[i].fd = -1;
++		terms[i].user = -1;
++	}
++	for (size_t i = 0; i < RATES_MAX; i++)
++		rates[i].user = -1;
++	for (;;) { /* SIGPIPE is the daemon's; the broker inherits it */ 
++		struct pollfd fds[2 + TERMS_MAX];
++		size_t n = 0;
++		fds[n++] = (struct pollfd){ from_main, POLLIN, 0 };
++		fds[n++] = (struct pollfd){ listener, POLLIN, 0 };
++		for (size_t i = 0; i < TERMS_MAX; i++)
++			if (terms[i].fd >= 0)
++				fds[n++] = (struct pollfd){ terms[i].fd, POLLIN, 0 };
++		int r = poll(fds, (nfds_t)n, -1);
++		if (r < 0 && errno == EINTR)
++			continue;
++		if (r < 0)
++			return;
++		if (fds[0].revents & POLLIN)
++			pump_from_main(from_main, terms, TERMS_MAX);
++		if (fds[1].revents & POLLIN) {
++			int conn = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
++			if (conn >= 0)
++				serve_module(conn, terms, TERMS_MAX, rates, RATES_MAX, from_main);
++		}
++		pump_terms(terms, TERMS_MAX);
++	}
++}
+diff --git a/containerd/src/auth.h b/containerd/src/auth.h
+new file mode 100644
+index 0000000..3d0b17b
+--- /dev/null
++++ b/containerd/src/auth.h
+@@ -0,0 +1,39 @@
++/* The sudo authorisation broker of pc-containerd (PROTOCOL.md, "Sudo authorisation").
++ * One approval of the terminal's human stands for one sudo inside one container. */
++#pragma once
++#include <stddef.h>
++
++#define PC_AUTH_VERSION 1
++#define AUTH_NONCE_HEX 32
++/* The module waits 35 s; the broker owns the 30 s of the prompt itself. */
++#define AUTH_TIMEOUT_S 30
++#define AUTH_REQUESTS_MAX 3 /* per rolling minute, with the spacing below (L67) */
++#define AUTH_MIN_INTERVAL_MS 2000
++
++/* The standing of one requestor: three requests a minute at least 2 s apart. */
++struct auth_rate {
++	long long stamps[AUTH_REQUESTS_MAX];
++	size_t count;
++};
++
++void auth_rate_init(struct auth_rate *r);
++/* 1 when the request may be relayed now, 0 with the reason written when not. */
++int auth_rate(struct auth_rate *r, long long now_ms, char *reason, size_t cap);
++
++/* {"v":1,"nonce":<32 hex>,"tty":<name>} on a line: 0 with the parts read, -1 otherwise. */
++int auth_parse_request(const char *line, char *nonce, size_t ncap, char *tty, size_t tcap);
++/* The broker's answer on the module's connection: text written or -1. */
++int auth_reply_line(const char *nonce, int ok, const char *reason, char *out, size_t cap);
++/* The event the terminal gets: {"id":seq,"event":"auth_request","nonce":...,"tty":...}. */
++int auth_event_line(long long seq, const char *nonce, const char *tty, char *out, size_t cap);
++/* An auth_result of the terminal for [expect]: 0 with *ok and the reason, -1 otherwise. */
++int auth_validate_result(const char *line, const char *expect, int *ok, char *reason, size_t cap);
++
++/* The Android user behind a peer of the pc-auth socket: the mapped container id range, or
++ * the daemon's own user (host trials); -1 for a peer it must not serve. */
++long auth_user_of_peer(unsigned uid);
++
++/* The broker itself: it owns the pc-auth listener and adopts the relay fd of every
++ * connection child the main process hands it (one byte, the fd). It serves the PAM
++ * requests of the containers serially and relays each one to that user's terminal. */
++void auth_broker(int listener, int from_main);
+diff --git a/containerd/src/main.c b/containerd/src/main.c
+index 811c893..82bf038 100644
+--- a/containerd/src/main.c
++++ b/containerd/src/main.c
+@@ -9,16 +9,21 @@
+  */
+ #define _GNU_SOURCE
+ #include <errno.h>
++#include <limits.h>
+ #include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <poll.h>
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <unistd.h>
+ 
++#include "auth.h"
+ #include "ids.h"
++#include "json.h"
+ #include "media.h"
++#include "provision.h"
+ #include "server.h"
+ 
+ #define LINE_MAX_BYTES 65536
+@@ -31,6 +36,7 @@ struct connection {
+ 	unsigned uid;
+ 	int fds[FDS_MAX]; /* received, not yet given to a line */
+ 	int fd_count;
++	int became_channel; /* L67: auth_serve turned this connection into its user's sudo channel */
+ };
+ 
+ static void send_line(void *ctx, const char *line, int fd)
+@@ -131,6 +137,12 @@ static void serve_connection(struct server *s, struct connection *c)
+ 				handle_request(s, c->uid, buf, fd, send_line, c);
+ 			else if (fd >= 0)
+ 				close(fd);
++			if (s->auth_channel) {
++				/* L67: nothing else rides this connection; the child now relays sudo. */
++				s->auth_channel = 0;
++				c->became_channel = 1;
++				return;
++			}
+ 			is_dropping = 0;
+ 			len -= (size_t)(nl + 1 - buf);
+ 			memmove(buf, nl + 1, len + 1);
+@@ -144,6 +156,121 @@ static void serve_connection(struct server *s, struct connection *c)
+ 	}
+ }
+ 
++/* The sudo channel of one terminal (PROTOCOL.md, "Sudo authorisation"): the broker sends an
++ * event per request over the datagram pair, PcTerminal answers auth_result on its line, and
++ * the child forwards it. A hang-up returns and the broker unregisters the terminal from the
++ * closed end of the pair. */
++static void auth_relay_loop(int ctl, int relay, unsigned uid)
++{
++	unsigned user = uid / 100000;
++	char reg[64];
++	int reg_len = snprintf(reg, sizeof reg, "{\"t\":%u}\n", user);
++	if (reg_len > 0 && (size_t)reg_len < sizeof reg) {
++		ssize_t sent;
++		do
++			sent = send(relay, reg, (size_t)reg_len, MSG_NOSIGNAL);
++		while (sent < 0 && errno == EINTR);
++	}
++	long long seq = 1;
++	char pending[AUTH_NONCE_HEX + 1] = "";
++	struct pollfd fds[2] = { { ctl, POLLIN, 0 }, { relay, POLLIN, 0 } };
++	for (;;) {
++		fds[0].revents = fds[1].revents = 0;
++		int r = poll(fds, 2, -1);
++		if (r < 0) {
++			if (errno == EINTR)
++				continue;
++			return;
++		}
++		if (fds[1].revents & POLLIN) {
++			char buffer[256];
++			ssize_t g = recv(relay, buffer, sizeof buffer - 1, MSG_DONTWAIT);
++			if (g <= 0)
++				return; /* the broker is gone */
++			buffer[g] = 0;
++			struct json *j = json_parse(buffer);
++			const char *nonce = j ? json_string(j, "q") : NULL;
++			const char *tty = j ? json_string(j, "tty") : NULL;
++			char event[256];
++			if (j && nonce && tty
++				&& !auth_event_line(seq++, nonce, tty, event, sizeof event)) {
++				struct connection c = { .fd = ctl };
++				send_line(&c, event, -1);
++				snprintf(pending, sizeof pending, "%s", nonce);
++			}
++			if (j)
++				json_free(j);
++		}
++		if (fds[0].revents & POLLIN) {
++			char buf[256];
++			size_t len = 0;
++			for (;;) {
++				char ch;
++				ssize_t n = read(ctl, &ch, 1);
++				if (n <= 0)
++					return; /* the terminal hung up: the broker learns it from the pair */
++				if (ch == '\n')
++					break;
++				if (len + 1 < sizeof buf)
++					buf[len++] = ch;
++			}
++			buf[len] = 0;
++			struct json *j = json_parse(buf);
++			long long id = 0;
++			const char *cmd = j ? json_string(j, "cmd") : NULL;
++			const char *nonce = j ? json_string(j, "nonce") : NULL;
++			int ok = j ? json_bool(j, "ok", 0) : 0;
++			const char *reason = j ? json_string(j, "reason") : NULL;
++			if (!j || json_int(j, "id", &id) || !cmd || strcmp(cmd, "auth_result")) {
++				if (j)
++					json_free(j);
++				continue;
++			}
++			if (nonce && pending[0] /* the broker decides by the nonce, the channel only carries */) {
++				char result[256];
++				{
++					struct jw w;
++					jw_init(&w);
++					jw_begin_object(&w);
++					jw_key_string(&w, "r", nonce);
++					jw_key_bool(&w, "ok", ok);
++					if (!ok && reason)
++						jw_key_string(&w, "reason", reason);
++					jw_end_object(&w);
++					const char *text = jw_line(&w);
++					int carry = text && strlen(text) + 1 <= sizeof result;
++					if (carry)
++						memcpy(result, text, strlen(text) + 1);
++					jw_free(&w);
++					if (carry) {
++						size_t out = strlen(result);
++						ssize_t sent;
++						do
++							sent = send(relay, result, out, MSG_NOSIGNAL);
++						while (sent < 0 && errno == EINTR);
++					}
++				}
++				pending[0] = 0;
++			}
++			if (j)
++				json_free(j);
++			/* The ack only says the line arrived: PcTerminal sees its own sudo outcome. */
++			struct jw w;
++			jw_init(&w);
++			jw_begin_object(&w);
++			jw_key_int(&w, "id", id);
++			jw_key_bool(&w, "ok", 1);
++			jw_end_object(&w);
++			const char *line = jw_line(&w);
++			struct connection c = { .fd = ctl };
++			send_line(&c, line, -1);
++			jw_free(&w);
++		}
++		if (fds[0].revents & POLLHUP)
++			return;
++	}
++}
++
+ /* ---- accepting ------------------------------------------------------------------------- */
+ 
+ /* Root and the system app of any user (and, on a host trial, the daemon's own user). */
+@@ -157,19 +284,40 @@ static int read_trusted_peer(int fd, unsigned *uid)
+ 	return is_trusted_uid(cred.uid) || cred.uid == getuid() ? 0 : -1;
+ }
+ 
+-static void serve_child(struct server *s, int listener, int fd, unsigned uid)
++static void serve_child(struct server *s, int fd, unsigned uid, int relay)
+ {
+ 	struct connection c = { .fd = fd, .uid = uid };
+ 	signal(SIGCHLD, SIG_DFL);
+-	close(listener);
+ 	s->cancel_fd = fd;
+ 	s->has_cancel_fd = 1;
++	s->auth_relay = relay;
++	s->auth_channel = 0;
+ 	server_on_connect(s, uid);
+ 	serve_connection(s, &c);
++	if (c.became_channel)
++		auth_relay_loop(fd, relay, uid);
+ 	_exit(0);
+ }
+ 
+-static int serve(int listener, struct server *s)
++/* One datagram fd to the broker, in one message of its own: it adopts the end. */
++static void hand_to_broker(int to_broker, int fd)
++{
++	char byte = 'F';
++	struct iovec iov = { &byte, 1 };
++	char control[CMSG_SPACE(sizeof(int))];
++	struct msghdr msg = { NULL, 0, &iov, 1, control, sizeof control, 0 };
++	struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
++	cm->cmsg_level = SOL_SOCKET;
++	cm->cmsg_type = SCM_RIGHTS;
++	cm->cmsg_len = CMSG_LEN(sizeof(int));
++	memcpy(CMSG_DATA(cm), &fd, sizeof fd);
++	ssize_t sent;
++	do
++		sent = sendmsg(to_broker, &msg, MSG_NOSIGNAL);
++	while (sent < 0 && errno == EINTR);
++}
++
++static int serve(int listener, struct server *s, int broker_pair)
+ {
+ 	signal(SIGCHLD, SIG_IGN); /* connection processes reap themselves */
+ 	for (;;) {
+@@ -179,20 +327,41 @@ static int serve(int listener, struct server *s)
+ 			continue;
+ 		if (fd < 0)
+ 			return 1;
+-		if (!read_trusted_peer(fd, &uid) && fork() == 0)
+-			serve_child(s, listener, fd, uid);
++		/* L67: the child that becomes a terminal talks to the broker over its own pair. */
++		int pair[2] = { -1, -1 };
++		if (broker_pair >= 0) {
++			if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, pair))
++				pair[0] = pair[1] = -1;
++		}
++		if (!read_trusted_peer(fd, &uid) && fork() == 0) {
++			signal(SIGCHLD, SIG_DFL);
++			close(listener);
++			if (pair[0] >= 0)
++				close(pair[0]);
++			serve_child(s, fd, uid, pair[1] >= 0 ? pair[1] : -1);
++		}
+ 		close(fd);
++		if (pair[1] >= 0)
++			close(pair[1]);
++		if (pair[0] >= 0)
++			hand_to_broker(broker_pair, pair[0]);
+ 	}
+ }
+ 
+-/* init creates and binds /dev/socket/pc-containerd (pc-containerd.rc); listening is the service's job.
+- * init publishes it with every non-alphanumeric character of the name as "_". */
+-static int open_init_socket(void)
++/* init creates and binds /dev/socket/<name> (the .rc line of the service); listening is the
++ * service's job. init publishes it with every non-alphanumeric character of the name as "_". */
++static int open_init_named(const char *name)
+ {
+-	const char *env = getenv("ANDROID_SOCKET_pc_containerd");
+-	int fd = env ? atoi(env) : -1;
++	char env[64];
++	snprintf(env, sizeof env, "ANDROID_SOCKET_%s", name);
++	const char *value = getenv(env);
++	int fd = value ? atoi(value) : -1;
+ 	return fd >= 0 && !listen(fd, 8) ? fd : -1;
+ }
++static int open_init_socket(void)
++{
++	return open_init_named("pc-containerd");
++}
+ 
+ static int open_path_socket(const char *path)
+ {
+@@ -250,8 +419,50 @@ int main(int argc, char **argv)
+ 		return 1;
+ 	}
+ 	signal(SIGPIPE, SIG_IGN);
+-	server_init(&s, env, is_rootless ? linux_rootless_sys_ops() : linux_sys_ops());
++	const struct sys_ops *ops = is_rootless ? linux_rootless_sys_ops() : linux_sys_ops();
++	server_init(&s, env, ops);
++	/* The image the ROM ships (L37) is extracted in its own child while the socket is already
++	 * served: a boot neither waits for it nor fails over it. A host trial without --provision
++	 * provisions nothing. */
++	signal(SIGCHLD, SIG_IGN);
++	const char *provision_dir = find_option(argc, argv, "--provision");
++	if (!provision_dir && !root && !is_rootless)
++		provision_dir = PROVISION_DIR_DEFAULT;
++	if (provision_dir && fork() == 0) {
++		struct store provision_store = { .data_root = env->data_root };
++		/* One line per attempt in the data root: the stderr of the init service is lost on the
++		 * device, and the reason a first boot provisions nothing must stay readable. */
++		char log_path[PATH_MAX];
++		const char *provision_log = env->data_root &&
++					    snprintf(log_path, sizeof log_path, "%s/provision.log", env->data_root) <
++						    (int)sizeof log_path
++				    ? log_path
++				    : NULL;
++		int made = 0;
++		_exit(provision_boot(ops, provision_dir, &provision_store, 0, &made, provision_log));
++	}
+ 	if ((env->external_root || env->sys) && !is_rootless && fork() == 0)
+ 		watch_media(&s);
+-	return serve(listener, &s);
++	/* L67: the sudo authorisation. The broker owns the pc-auth socket and the pair that
++	 * reaches the terminals; without it the sudo of the containers stays closed (fail
++	 * closed): the PAM module reaches no socket and sudo exits. */
++	const char *auth_socket_path = find_option(argc, argv, "--auth-socket");
++	int auth_listener = auth_socket_path ? open_path_socket(auth_socket_path)
++		: open_init_named("pc-auth");
++	int broker_pair = -1;
++	int bp[2];
++	if (auth_listener >= 0 && socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, bp) == 0
++		&& fork() == 0) {
++		close(listener);
++		close(bp[0]);
++		auth_broker(auth_listener, bp[1]);
++		_exit(0);
++	}
++	if (auth_listener < 0)
++		fprintf(stderr, "pc-containerd: no pc-auth socket: the sudo of the containers stays closed\n");
++	else {
++		close(bp[1]);
++		broker_pair = bp[0];
++	}
++	return serve(listener, &s, broker_pair);
+ }
+diff --git a/containerd/src/mounts.c b/containerd/src/mounts.c
+index ad4619e..6604b07 100644
+--- a/containerd/src/mounts.c
++++ b/containerd/src/mounts.c
+@@ -35,12 +35,14 @@ static void add_tmpfs(struct plan *p, const char *target, const char *options, u
+ /* The host device nodes every Linux program expects; the container cannot make its own. */
+ static const char *const DEVICE_NODES[] = { "null", "zero", "full", "random", "urandom", "tty" };
+ 
+-/* Shared with the host when present: GPU render nodes, sound cards, FUSE. */
++/* Shared with the host when present: GPU render nodes, sound cards, FUSE and
++ * the KGSL node the Adreno GPU renders with; a host without it skips the node. */
+ static const struct {
+ 	const char *name;
+ 	enum mount_kind kind;
+ 	int is_file;
+-} HOST_DEVICES[] = { { "dri", MOUNT_RBIND, 0 }, { "snd", MOUNT_RBIND, 0 }, { "fuse", MOUNT_BIND, 1 } };
++} HOST_DEVICES[] = { { "dri", MOUNT_RBIND, 0 }, { "snd", MOUNT_RBIND, 0 }, { "fuse", MOUNT_BIND, 1 },
++	{ "kgsl-3d0", MOUNT_BIND, 1 } };
+ 
+ static const char *const DEV_LINKS[][2] = {
+ 	{ "/dev/ptmx", "pts/ptmx" },	    { "/dev/fd", "/proc/self/fd" },	  { "/dev/stdin", "/proc/self/fd/0" },
+@@ -78,6 +80,16 @@ static void add_dev(struct plan *p, const struct plan_input *in)
+ 			s->is_file = HOST_DEVICES[i].is_file;
+ 		}
+ 	}
++	/* The sudo authorisation (PROTOCOL.md, "Sudo authorisation"): the socket the daemon's
++	 * broker serves, seen inside the container at the same path. A host root without it
++	 * skips it: the module then reaches no socket, and the sudo of the container stays
++	 * closed (fail closed). */
++	snprintf(source, sizeof source, "%s/socket/pc-auth", in->dev);
++	struct mount_step *auth = add(p, MOUNT_BIND, source, "/dev/socket/pc-auth");
++	if (auth) {
++		auth->is_optional = 1;
++		auth->is_file = 1;
++	}
+ }
+ 
+ void build_own_home_path(const char *media_root, unsigned user_id, const char *name, char *out, size_t cap)
+diff --git a/containerd/src/mounts.h b/containerd/src/mounts.h
+index 09e6fd9..f6d5e75 100644
+--- a/containerd/src/mounts.h
++++ b/containerd/src/mounts.h
+@@ -5,7 +5,7 @@
+ #pragma once
+ #include <stddef.h>
+ 
+-#define MOUNT_STEPS_MAX 32 /* build_mount_plan makes 29 at most */
++#define MOUNT_STEPS_MAX 32 /* build_mount_plan makes 30 at most (L67 adds the pc-auth socket) */
+ 
+ enum mount_kind {
+ 	MOUNT_PROC,    /* a proc of the container's pid namespace */
+diff --git a/containerd/src/server.c b/containerd/src/server.c
+index edfba62..1803642 100644
+--- a/containerd/src/server.c
++++ b/containerd/src/server.c
+@@ -1790,6 +1790,19 @@ static const char *handle_features(struct request *q)
+ 	return NULL;
+ }
+ 
++/* auth_serve (PROTOCOL.md, "Sudo authorisation"): this connection becomes its user's sudo
++ * channel; after this handler the child of the connection switches to the relay loop. */
++static const char *handle_auth_serve(struct request *q)
++{
++	if (q->s->auth_relay < 0)
++		return "io";
++	struct jw w;
++	begin_reply(q, &w);
++	send_reply(q, &w, -1);
++	q->s->auth_channel = 1;
++	return NULL;
++}
++
+ /* ---- dispatch --------------------------------------------------------------------------- */
+ 
+ static const struct {
+@@ -1797,7 +1810,7 @@ static const struct {
+ 	const char *(*handle)(struct request *);
+ } HANDLERS[] = {
+ 	{ "version", handle_version }, { "list", handle_list },	    { "create", handle_create }, { "start", handle_start },
+-	{ "provision", handle_provision }, { "stop", handle_stop },       { "delete", handle_delete }, { "rename", handle_rename }, { "exec", handle_exec },
++	{ "auth_serve", handle_auth_serve }, { "provision", handle_provision }, { "stop", handle_stop },       { "delete", handle_delete }, { "rename", handle_rename }, { "exec", handle_exec },
+ 	{ "resize", handle_resize },   { "apps", handle_apps },	    { "icon", handle_icon },	 { "stats", handle_stats },
+ 	{ "android_shell", handle_android_shell }, { "settings", handle_settings }, { "features", handle_features }, { "network", handle_network },
+ 	{ "export", handle_export }, { "import", handle_import }, { "kill", handle_kill },
+diff --git a/containerd/src/server.h b/containerd/src/server.h
+index 53cebb8..a73e737 100644
+--- a/containerd/src/server.h
++++ b/containerd/src/server.h
+@@ -11,6 +11,10 @@ struct server {
+ 	 * sends anything more or hangs up (PROTOCOL.md, "Cancelling"). */
+ 	int cancel_fd;
+ 	int has_cancel_fd;
++	/* The sudo channel of L67: the relay fd of this connection (the datagram pair the broker
++	 * owns the other end of), and whether auth_serve turned the connection into that relay. */
++	int auth_relay;
++	int auth_channel;
+ };
+ 
+ /* A reply or event line (ending in '\n') and the fd to attach to it, or -1. The callee owns the fd. */
+diff --git a/containerd/tests/test_auth.c b/containerd/tests/test_auth.c
+new file mode 100644
+index 0000000..e171586
+--- /dev/null
++++ b/containerd/tests/test_auth.c
+@@ -0,0 +1,118 @@
++/* The standing of the sudo authorisation (PROTOCOL.md, "Sudo authorisation"): the rate of
++ * L67, the request line of the module, the answer line of the terminal and the user of a
++ * peer, all on the host, without sockets. */
++#include "check.h"
++#include "auth.h"
++#include "json.h"
++
++#include <string.h>
++#include <unistd.h>
++
++static void the_rate_stands_three_a_minute_two_seconds_apart(void)
++{
++	struct auth_rate r;
++	auth_rate_init(&r);
++	char reason[32] = "";
++	CHECK(auth_rate(&r, 1000, reason, sizeof reason));
++	CHECK(auth_rate(&r, 2000, reason, sizeof reason) == 0); /* below the 2 s spacing */
++	CHECK(auth_rate(&r, 3500, reason, sizeof reason));
++	CHECK(auth_rate(&r, 4700, reason, sizeof reason) == 0);
++	CHECK(auth_rate(&r, 6100, reason, sizeof reason));
++	CHECK(auth_rate(&r, 9700, reason, sizeof reason) == 0); /* three inside the minute */
++	CHECK(!strcmp(reason, "rate_limited"));
++	CHECK(auth_rate(&r, 70000, reason, sizeof reason)); /* the minute rolled */
++}
++
++static void a_v1_request_with_a_fresh_nonce_parses(void)
++{
++	char nonce[AUTH_NONCE_HEX + 1], tty[64];
++	const char *line =
++		"{\"v\":1,\"nonce\":\"0011223344556677889900aabbccddee\",\"tty\":\"pts/12\"}";
++	CHECK(auth_parse_request(line, nonce, sizeof nonce, tty, sizeof tty) == 0);
++	CHECK(!strcmp(nonce, "0011223344556677889900aabbccddee"));
++	CHECK(!strcmp(tty, "pts/12"));
++}
++
++static void a_request_the_daemon_must_refuse_parses_not(void)
++{
++	char nonce[AUTH_NONCE_HEX + 1], tty[64];
++	const char *bad[] = {
++		"{\"v\":2,\"nonce\":\"0011223344556677889900aabbccddee\",\"tty\":\"pts\"}",
++		"{\"v\":1,\"nonce\":\"0011223344556677889900aabbccddee\"}",
++		"{\"v\":1,\"nonce\":\"0011\",\"tty\":\"pts\"}",
++		"{\"v\":1,\"nonce\":\"0011223344556677889900AABBCDDEE\",\"tty\":\"pts\"}",
++		"{\"v\":1,\"nonce\":\"0011223344556677889900AABBCDDEE\",\"tty\":\"pts\"}",
++	};
++	for (size_t i = 0; i < sizeof bad / sizeof *bad; i++)
++		CHECK(auth_parse_request(bad[i], nonce, sizeof nonce, tty, sizeof tty) == -1);
++}
++
++static void the_result_of_the_terminal_reads_back(void)
++{
++	int ok;
++	char reason[32];
++	const char *mine =
++		"{\"id\":4,\"cmd\":\"auth_result\",\"nonce\":\"0011223344556677889900aabbccddee\",\"ok\":true}";
++	CHECK(auth_validate_result(mine, "0011223344556677889900aabbccddee", &ok, reason, sizeof reason) == 0);
++	CHECK(ok == 1);
++	const char *refused =
++		"{\"id\":4,\"cmd\":\"auth_result\",\"nonce\":\"0011223344556677889900aabbccddee\",\"ok\":false,\"reason\":\"no_lock_screen\"}";
++	CHECK(auth_validate_result(refused, "0011223344556677889900aabbccddee", &ok, reason, sizeof reason) == 0);
++	CHECK(ok == 0 && !strcmp(reason, "no_lock_screen"));
++	const char *other =
++		"{\"id\":4,\"cmd\":\"auth_result\",\"nonce\":\"0011223344556677889900aabbccddff\",\"ok\":true}";
++	CHECK(auth_validate_result(other, "0011223344556677889900aabbccddee", &ok, reason, sizeof reason) == -1);
++	CHECK(auth_validate_result("{\"cmd\":\"auth_result\"}", "0011223344556677889900aabbccddee",
++		&ok, reason, sizeof reason) == -1);
++}
++
++static void one_reply_and_one_event_line_are_well_formed(void)
++{
++	char line[256];
++	CHECK(auth_reply_line("0011223344556677889900aabbccddee", 1, NULL, line, sizeof line) == 0);
++	struct json *j = json_parse(line);
++	CHECK(j != NULL);
++	CHECK(json_bool(j, "ok", 0) == 1);
++	long long version = 0;
++	CHECK(json_int(j, "v", &version) == 0 && version == PC_AUTH_VERSION);
++	json_free(j);
++	CHECK(auth_reply_line("0011223344556677889900aabbccddee", 0, "not_visible", line, sizeof line) == 0);
++	struct json *r = json_parse(line);
++	CHECK(r != NULL);
++	const char *got = json_string(r, "reason");
++	CHECK(got != NULL && !strcmp(got, "not_visible"));
++	json_free(r);
++	CHECK(auth_event_line(3, "0011223344556677889900aabbccddee", "pts/1", line, sizeof line) == 0);
++	struct json *e = json_parse(line);
++	CHECK(e != NULL);
++	long long id = -1;
++	CHECK(json_int(e, "id", &id) == 0 && id == 3);
++	const char *ev = json_string(e, "event");
++	CHECK(ev != NULL && !strcmp(ev, "auth_request"));
++	json_free(e);
++	/* every line of the broker ends with its newline: the readers split on it */
++	CHECK(line[strlen(line) - 1] == '\n');
++}
++
++static void a_peer_maps_to_its_user(void)
++{
++	CHECK(auth_user_of_peer(0) == 0);
++	CHECK(auth_user_of_peer((unsigned)getuid()) == 0);
++	const unsigned base = 2000000000u;
++	CHECK(auth_user_of_peer(base + 1000) == 0);
++	CHECK(auth_user_of_peer(base + 110001) == 1);
++	CHECK(auth_user_of_peer(base + 110000 + 1000) == 1);
++	CHECK(auth_user_of_peer(1001000) == -1);
++	CHECK(auth_user_of_peer(base + 65536 + 5) == 0); /* a mapped id, whatever its user */
++}
++
++int main(void)
++{
++	RUN(the_rate_stands_three_a_minute_two_seconds_apart);
++	RUN(a_v1_request_with_a_fresh_nonce_parses);
++	RUN(a_request_the_daemon_must_refuse_parses_not);
++	RUN(the_result_of_the_terminal_reads_back);
++	RUN(one_reply_and_one_event_line_are_well_formed);
++	RUN(a_peer_maps_to_its_user);
++	return CHECK_DONE();
++}
+diff --git a/containerd/tests/test_auth.py b/containerd/tests/test_auth.py
+new file mode 100644
+index 0000000..68e8990
+--- /dev/null
++++ b/containerd/tests/test_auth.py
+@@ -0,0 +1,140 @@
++"""The sudo authorisation against the real broker (PROTOCOL.md, "Sudo authorisation").
++
++Spawns pc-containerd with a control socket and a pc-auth socket, serves the sudo channel of
++one terminal over the control socket, and drives the module side of the pc-auth socket:
++the relay, the standing of L67 (no terminal, rate) and the reasons that come back.
++"""
++import json
++import os
++import socket
++import subprocess
++import tempfile
++import time
++import unittest
++from pathlib import Path
++
++HERE = Path(__file__).resolve().parent
++EXE = HERE.parent / "build/pc-containerd"
++
++
++def connect(path):
++    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++    sock.settimeout(5)
++    sock.connect(path)
++    return sock
++
++
++def send_json(sock, obj):
++    sock.sendall(json.dumps(obj).encode() + b"\n")
++
++
++def read_json(sock):
++    data = b""
++    while not data.endswith(b"\n"):
++        chunk = sock.recv(4096)
++        if not chunk:
++            raise AssertionError("hung up without a reply")
++        data += chunk
++    return json.loads(data)
++
++
++class AuthTest(unittest.TestCase):
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory()
++        root = Path(self.tmp.name)
++        for d in ("linux", "media/0", "wayland", "cgroup"):
++            (root / d).mkdir(parents=True)
++        self.ctl_path = str(root / "sock")
++        self.auth_path = str(root / "auth")
++        self.proc = subprocess.Popen(
++            [str(EXE), "--socket", self.ctl_path, "--auth-socket", self.auth_path,
++             "--root", str(root), "--rootless"])
++        for _ in range(100):
++            if os.path.exists(self.ctl_path) and os.path.exists(self.auth_path):
++                break
++            time.sleep(0.02)
++
++    def tearDown(self):
++        self.proc.kill()
++        self.proc.wait()
++        self.tmp.cleanup()
++
++    def channel(self):
++        ctl = connect(self.ctl_path)
++        send_json(ctl, {"id": 1, "cmd": "auth_serve"})
++        self.assertEqual({"id": 1, "ok": True}, read_json(ctl))
++        return ctl
++
++    def request(self, nonce):
++        sock = connect(self.auth_path)
++        sock.sendall(json.dumps(
++            {"v": 1, "nonce": nonce, "tty": "pts/3"}).encode() + b"\n")
++        return sock
++
++    def event_on(self, ctl):
++        ctl.settimeout(5)
++        data = b""
++        while not data.endswith(b"\n"):
++            data += ctl.recv(4096)
++        return json.loads(data)
++
++    def test_the_broker_relays_one_approval_to_the_terminal(self):
++        ctl = self.channel()
++        nonce = "0011223344556677889900aabbccddee"
++        sock = self.request(nonce)
++        event = self.event_on(ctl)
++        self.assertEqual("auth_request", event["event"])
++        self.assertEqual(nonce, event["nonce"])
++        self.assertEqual("pts/3", event["tty"])
++        self.assertIsInstance(event["id"], int)
++        send_json(ctl, {"id": 2, "cmd": "auth_result", "nonce": nonce, "ok": True})
++        ack = read_json(ctl)
++        self.assertEqual(True, ack["ok"])
++        reply = read_json(sock)
++        self.assertEqual({"v": 1, "nonce": nonce, "ok": True}, reply)
++
++    def test_requests_of_a_user_without_terminal_are_refused(self):
++        nonce = "0011223344556677889900aabbccddee"
++        sock = self.request(nonce)
++        reply = read_json(sock)
++        self.assertEqual({"v": 1, "nonce": nonce, "ok": False, "reason": "no_terminal"}, reply)
++
++    def test_the_terminal_hides_itself_before_answering(self):
++        ctl = self.channel()
++        nonce = "0011223344556677889900aabbccddee"
++        sock = self.request(nonce)
++        self.event_on(ctl)
++        send_json(ctl, {"id": 2, "cmd": "auth_result", "nonce": nonce,
++                        "ok": False, "reason": "not_visible"})
++        read_json(ctl)
++        reply = read_json(sock)
++        self.assertEqual({"v": 1, "nonce": nonce, "ok": False, "reason": "not_visible"}, reply)
++
++    def test_requests_come_two_seconds_apart(self):
++        ctl = self.channel()
++        nonce = "0011223344556677889900aabbccddee"
++        sock = self.request(nonce)
++        self.event_on(ctl)
++        send_json(ctl, {"id": 2, "cmd": "auth_result", "nonce": nonce, "ok": True})
++        read_json(ctl)
++        read_json(sock)
++        sock2 = self.request(nonce)
++        reply = read_json(sock2)
++        self.assertEqual(False, reply["ok"])
++        self.assertEqual("rate_limited", reply["reason"])
++
++    def test_a_result_of_another_nonce_is_refused(self):
++        ctl = self.channel()
++        nonce = "0011223344556677889900aabbccddee"
++        sock = self.request(nonce)
++        self.event_on(ctl)
++        send_json(ctl, {"id": 2, "cmd": "auth_result", "nonce": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
++                        "ok": True})
++        read_json(ctl)
++        reply = read_json(sock)
++        self.assertEqual(False, reply["ok"])
++        self.assertEqual("refused", reply["reason"])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/containerd/tests/test_mounts.c b/containerd/tests/test_mounts.c
+index a2ae173..5c542ba 100644
+--- a/containerd/tests/test_mounts.c
++++ b/containerd/tests/test_mounts.c
+@@ -36,8 +36,16 @@ static void builds_the_plan_for_one_user(void)
+ 	CHECK(dri >= 0 && steps[dri].kind == MOUNT_RBIND && steps[dri].is_optional && !strcmp(steps[dri].source, "/dev/dri"));
+ 	int snd = find_step("/dev/snd");
+ 	CHECK(snd >= 0 && steps[snd].is_optional);
++	/* the Adreno device node the Vulkan driver of the container renders through */
++	int kgsl = find_step("/dev/kgsl-3d0");
++	CHECK(kgsl >= 0 && steps[kgsl].kind == MOUNT_BIND && steps[kgsl].is_file && steps[kgsl].is_optional &&
++	      !strcmp(steps[kgsl].source, "/dev/kgsl-3d0"));
+ 	int null = find_step("/dev/null");
+ 	CHECK(null >= 0 && steps[null].kind == MOUNT_BIND && steps[null].is_file && !steps[null].is_optional);
++	/* the sudo authorisation socket the PAM module of the container reaches (PROTOCOL.md) */
++	int auth_sock = find_step("/dev/socket/pc-auth");
++	CHECK(auth_sock > null && steps[auth_sock].kind == MOUNT_BIND && steps[auth_sock].is_file &&
++	      steps[auth_sock].is_optional && !strcmp(steps[auth_sock].source, steps[auth_sock].target));
+ 	int dev = find_step("/dev"), pts = find_step("/dev/pts");
+ 	CHECK(dev >= 0 && dev < null && dev < pts && steps[dev].kind == MOUNT_TMPFS);
+ 	CHECK(pts >= 0 && steps[pts].kind == MOUNT_DEVPTS && strstr(steps[pts].options, "newinstance"));
