@@ -25,7 +25,8 @@ record() { # <ok|fail|skip> <module> <detail...>
         skip) skipped=$((skipped+1)); printf "[skip] %s: %s\n" "$module" "$detail" >&2 ;;
     esac
 }
-tree=${ASTRALOID_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/astraloid}/tree
+linux_android_home=${LINUX_ANDROID_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/linux-android}
+tree=${TREE:-$linux_android_home/tree}
 [ -d "$tree" ] || tree=
 KOTLINC=$tree/external/kotlinc/bin/kotlinc
 JAVAC=$tree/prebuilts/jdk/jdk21/linux-x86/bin/javac
@@ -50,7 +51,8 @@ mkdir -p "$cache_root"
 cp -f "$work/pins.env" "$cache_root/pins.env"
 # classpath_of <tree> <path inside out/soong/.intermediates>: rsp -> ":" classpath, absolute.
 classpath_of() {
-    local tree=$1 rsp=$tree/out/soong/.intermediates/$2
+    local tree=$1 rsp
+    rsp=$tree/out/soong/.intermediates/$2
     [ -n "$tree" ] || return 1
     [ -f "$rsp" ] || { printf "classpath.rsp missing: %s\n" "$2" >&2; return 1; }
     python3 -I - "$rsp" "$tree" <<'PY2'
@@ -78,8 +80,8 @@ materialize() {
         git -C "$co" checkout -q FETCH_HEAD
     fi
     [ "$(git -C "$co" rev-parse HEAD)" = "$pin" ] || die "$co is not at the pin $pin (delete the cache to refetch)"
-    rm -rf "$work/$project"; cp -a "$co" "$work/$project"
-    for patch in "$root"/modules/linux/patches/$project/*.patch; do
+    rm -rf "${work:?}/$project"; cp -a "$co" "${work:?}/$project"
+    for patch in "$root"/modules/linux/patches/"$project"/*.patch; do
         git -C "$work/$project" apply --whitespace=nowarn "$patch" \
             || die "patch $(basename "$patch") no longer applies to the pin of $project"
     done
@@ -121,9 +123,9 @@ compose_plugin_for() { # <rsp tokens text>
             ;;
     esac
 }
-# kotlin gate <module> <classpath> <extra flags> <detail> <srcdir|file...>
+# kotlin gate <module> <classpath> <detail> <srcdir|file...>
 kotlin_gate() {
-    local module=$1 cp=$2 extra=$3 detail=$4; shift 4
+    local module=$1 cp=$2 detail=$3; shift 3
     local dest=$work/classes/$module f d
     rm -rf "$dest"; mkdir -p "$dest"
     local srcs=() n=0
@@ -135,10 +137,14 @@ kotlin_gate() {
     done
     if [ "$n" -eq 0 ]; then record skip "$module" "no kotlin source among $*"; return 1; fi
     local plugin=
-    if [ -n "$tree" ]; then plugin=$(compose_plugin_for "$cp"); fi
-    if "$KOTLINC" -J-Xmx8192M -jvm-target 21 -no-stdlib -no-jdk -Xsuppress-version-warnings \
-        -Xconsistent-data-class-copy-visibility -Xsam-conversions=class $extra \
-        -classpath "$cp" $plugin -d "$dest" "${srcs[@]}" >"$work/$module.log" 2>&1; then
+    local cmd=("$KOTLINC" -J-Xmx8192M -jvm-target 21 -no-stdlib -no-jdk -Xsuppress-version-warnings \
+        -Xconsistent-data-class-copy-visibility -Xsam-conversions=class -classpath "$cp")
+    if [ -n "$tree" ]; then
+        plugin=$(compose_plugin_for "$cp")
+        if [ -n "$plugin" ]; then cmd+=("$plugin"); fi
+    fi
+    cmd+=(-d "$dest" "${srcs[@]}")
+    if "${cmd[@]}" >"$work/$module.log" 2>&1; then
         record ok "$module" "$n kt, $detail"
         return 0
     fi
@@ -160,13 +166,13 @@ java_gate() {
 if materialize "$cache_root" PcWayland; then
     if core_cp=$(classpath_of "$tree" packages/apps/PcWayland/PcWaylandCore/android_common/kotlinc/classpath.rsp); then
         core_ok=1
-        kotlin_gate PcWaylandCore "$core_cp" "" "classpath.rsp of PcWaylandCore" "$work/PcWayland/core/src" || core_ok=0
+        kotlin_gate PcWaylandCore "$core_cp" "classpath.rsp of PcWaylandCore" "$work/PcWayland/core/src" || core_ok=0
     else
         record skip PcWaylandCore "no classpath.rsp in the tree out"
     fi
     if [ "$core_ok" -eq 1 ]; then
         if app_cp=$(classpath_of "$tree" packages/apps/PcWayland/PcWayland/android_common/kotlinc/classpath.rsp); then
-            kotlin_gate PcWayland "$app_cp" "" "classpath.rsp of the app; core+app sources" "$work/PcWayland/core/src" "$work/PcWayland/src" || true
+            kotlin_gate PcWayland "$app_cp" "classpath.rsp of the app; core+app sources" "$work/PcWayland/core/src" "$work/PcWayland/src" || true
         else
             record skip PcWayland "no classpath.rsp in the tree out"
         fi
@@ -176,13 +182,13 @@ fi
 if materialize "$cache_root" PcTerminal; then
     if tcore_cp=$(classpath_of "$tree" packages/apps/PcTerminal/PcTerminalCore/android_common/kotlinc/classpath.rsp); then
         tcore_ok=1
-        kotlin_gate PcTerminalCore "$tcore_cp" "" "classpath.rsp of PcTerminalCore" "$work/PcTerminal/core/src" || tcore_ok=0
+        kotlin_gate PcTerminalCore "$tcore_cp" "classpath.rsp of PcTerminalCore" "$work/PcTerminal/core/src" || tcore_ok=0
     else
         record skip PcTerminalCore "no classpath.rsp in the tree out"
     fi
     if [ "$tcore_ok" -eq 1 ]; then
         if tapp_cp=$(classpath_of "$tree" packages/apps/PcTerminal/PcTerminal/android_common/kotlinc/classpath.rsp); then
-            kotlin_gate PcTerminal "$tapp_cp" "" "classpath.rsp of the app; core+app sources" "$work/PcTerminal/core/src" "$work/PcTerminal/src" || true
+            kotlin_gate PcTerminal "$tapp_cp" "classpath.rsp of the app; core+app sources" "$work/PcTerminal/core/src" "$work/PcTerminal/src" || true
         else
             record skip PcTerminal "no classpath.rsp in the tree out"
         fi
@@ -195,7 +201,7 @@ if materialize "$cache_root" PcTerminal; then
             [ -f "$jar" ] && junitjar=$jar && break
         done
         if [ -n "$junitjar" ]; then
-            kotlin_gate PcTerminalCoreTests "$tcore_cp:$junitjar" "" "core sources + tests + junit" "$work/PcTerminal/core/src" "$work/PcTerminal/core/tests" || true
+            kotlin_gate PcTerminalCoreTests "$tcore_cp:$junitjar" "core sources + tests + junit" "$work/PcTerminal/core/src" "$work/PcTerminal/core/tests" || true
         else
             record skip PcTerminalCoreTests "no junit jar in the tree out"
         fi
@@ -209,7 +215,6 @@ if [ -n "$tree" ]; then
         if [ -f "$tree/frameworks/base/$f" ]; then mkdir -p "$fw/$(dirname "$f")"; cp "$tree/frameworks/base/$f" "$fw/$f"; fi
     done
     fwjar=$tree/out/soong/.intermediates/frameworks/base/framework-minus-apex/android_common/combined/framework.jar
-    svcjar=$tree/out/soong/.intermediates/frameworks/base/services/services/android_common/combined/services.jar
     shelljar=$tree/out/soong/.intermediates/frameworks/base/libs/WindowManager/Shell/WindowManager-Shell/android_common/javac/WindowManager-Shell.jar
     decor=$tree/frameworks/base/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DefaultWindowDecoration.kt
     vmjava=$tree/frameworks/base/libs/WindowManager/Shell/src/com/android/wm/shell/windowdecor/DesktopModeWindowDecorViewModel.java
@@ -232,7 +237,7 @@ if [ -n "$tree" ]; then
     if [ -f "$shelljar" ] && [ -f "$decor" ]; then
         if shell_cp=$(classpath_of "$tree" frameworks/base/libs/WindowManager/Shell/WindowManager-Shell/android_common/kotlinc/classpath.rsp); then
             shell_ok=1
-            if ! ( kotlin_gate WindowManager-Shell "$shell_cp:$shelljar" "" "rsp + compiled Shell.jar" "$decor" >"$work/shell-gate.out" 2>&1 ); then
+            if ! ( kotlin_gate WindowManager-Shell "$shell_cp:$shelljar" "rsp + compiled Shell.jar" "$decor" >"$work/shell-gate.out" 2>&1 ); then
                 shell_ok=0
                 record skip WindowManager-Shell "not compilable outside the full shell build ($(grep -c "error:" "$work/WindowManager-Shell.log" || true) errors: $(grep -m2 "error:" "$work/WindowManager-Shell.log" | tr -d "\n"))"
             fi
@@ -249,7 +254,7 @@ if [ -n "$tree" ]; then
     red=$work/red-probe
     cp -a "$work/PcWayland" "$red"
     printf '\nval RED_PROBE: DefinitivelyAbsentSymbol = DefinitivelyAbsentSymbol()' >> "$red/core/src/org/lineageos/pcwayland/core/ShortcutPlan.kt"
-    if ( kotlin_gate red-probe-kotlin "$core_cp" "" "broken" "$red/core/src" >/dev/null 2>&1 ); then
+    if ( kotlin_gate red-probe-kotlin "$core_cp" "broken" "$red/core/src" >/dev/null 2>&1 ); then
         record fail red-probe-kotlin "a broken patched source compiled: the gate is blind"
     fi
     if [ -f "$fwjar" ] && [ -f "$fw/core/java/android/content/pm/LauncherActivityInfo.java" ]; then
