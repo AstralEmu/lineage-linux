@@ -32,6 +32,7 @@ channel_arg=
 packages_postmarketos() { # the packages of the image; alpine-base is the floor of them. linux-pam
 	# and the pc-auth package of this repository (apk-repo/pc-auth) carry the PAM module the
 	# sudo of the container asks (L67): one approval per command, never a stored password.
+	printf "alpine-base,postmarketos-base-systemd,postmarketos-keys,bash,shadow,sudo,dbus,dbus-broker,linux-pam,pc-auth"
 }
 packages_graphics() { # L55: the Vulkan stack of the containers. turnip-kgsl rides the project
 	# apk repository below, so it joins the list only when that repository is

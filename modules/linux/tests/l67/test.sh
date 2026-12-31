@@ -93,13 +93,12 @@ check_case() { # <case> <expected exit> [tty] [expected tty]
 	if [ -n "$tty" ]; then L67_TTY="$tty" bash -c '' ; fi  # env below, no shell trickery: see run_case
 	:
 }
-run_case() { # <name> <case> <expected exit code> [tty]
+run_case() { # <case> <expected exit code> [tty]
 	# The helper carries the whole orchestration of the case: it binds, serves, drives the
 	# module and compares, bounded by the response timeout of the module. Neither a sleep
 	# nor a per-case wait lands here (a child's sleep is refused; a fork loop spins).
-	local name=$1 case=$2 want=$3 tty=${4:-}
 	set +e
-	L67_EXPECT_TTY=${tty} python3 $root/modules/linux/tests/l67/broker_once.py \
+	L67_EXPECT_TTY="${tty}" python3 "$root/modules/linux/tests/l67/broker_once.py" \
 		"$work/pam_test" "$work/auth.sock" "$case" "$want" "${tty:-}"
 	local code=$?
 	set -e

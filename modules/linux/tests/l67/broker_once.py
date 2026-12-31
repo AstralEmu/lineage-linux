@@ -57,7 +57,7 @@ env = dict(os.environ)
 env.pop("L67_TTY", None)
 if tty:
     env["L67_TTY"] = tty
-module = subprocess.run([binary, "socket=" + path], env=env, capture_output=True, text=True, timeout=120)
+module = subprocess.run([binary, "socket=" + path], check=False, env=env, capture_output=True, text=True, timeout=120)
 worker.join(timeout=60)
-print("l67 module case %s: module=%d" % (case, module.returncode))
+print(f"l67 module case {case}: module={module.returncode}")
 sys.exit(0 if module.returncode == want else 1)
