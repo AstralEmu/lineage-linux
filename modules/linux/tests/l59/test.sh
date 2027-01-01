@@ -155,4 +155,22 @@ red svg-split-back svg-split-gone 's/^object SvgTransform {/object SvgTransform 
 
 red svg-readme-gone svg-readme '/a sign starts the next number/d' README.md
 
+# The icon slots (L59): each anchor of the slot rule, the overlay and the publication order.
+slots=core/src/org/lineageos/pcwayland/core/IconSlots.kt
+sync=src/org/lineageos/pcwayland/ShortcutSync.kt
+overlay=src/org/lineageos/pcwayland/IconOverlay.kt
+red slot-rule-gone slot-rule 's/fun assign(ids: List<String>, previous/fun assignGone(ids: List<String>, previous/' "${slots}"
+red slot-extras-gone slot-extras 's/putInt(IconSlots.EXTRA_ICON_SLOT, slot)/putInt("x", slot)/' "${sync}"
+red slot-capacity-gone slot-capacity 's/context.resources.getInteger(R.integer.linux_app_icon_slots)/600/' "${sync}"
+red overlay-failed-gone overlay-failed-unpublished 's/if (!iconOverlay.apply(icons)) return/iconOverlay.apply(icons)/' "${sync}"
+red overlay-late overlay-first 's/shortcuts.setDynamicShortcuts(infos)/shortcuts.setDynamicShortcutsNow(infos)/' "${sync}"
+red overlay-target-gone overlay-own-package 's/FabricatedOverlay(OVERLAY_NAME, context.packageName)/FabricatedOverlay(OVERLAY_NAME, "x")/' "${overlay}"
+red overlay-resource-gone overlay-slot-resource 's/IconSlots.resourceName(slot)}"/slotName}"/' "${overlay}"
+red session-fd-gone overlay-session-fd 's/val reader = session.openRead(name)/val reader = openElsewhere(name)/' "${overlay}"
+red session-kept overlay-session-abandoned 's/runCatching { installer.abandonSession(id) }/Unit/' "${overlay}"
+red permission-gone overlay-permission 's/CHANGE_OVERLAY_PACKAGES/CHANGE_OVERLAY_PACKAGE/' AndroidManifest.xml
+red tile-gone tile-fallback 's/fun iconFileFor(shortcut: AppShortcut): File {/fun iconFileForGone(shortcut: AppShortcut): File {/' src/org/lineageos/pcwayland/AppCatalog.kt
+red unit-test-gone slot-unit-test 's/fun anAppKeepsItsSlotWhenOthersComeAndGo()/fun gone()/' core/tests/org/lineageos/pcwayland/core/IconSlotsTest.kt
+red slot-readme-gone slot-readme 's/placeholder slots/slots/' README.md
+
 echo 'l59 tests passed'

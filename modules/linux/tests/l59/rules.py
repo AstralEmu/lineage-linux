@@ -76,7 +76,98 @@ CHECKS = (
         "README.md",
         "a sign starts the next number",
     ),
+    (
+        "slot-rule",
+        "an app keeps its icon slot, a newcomer takes the lowest free one",
+        "core/src/org/lineageos/pcwayland/core/IconSlots.kt",
+        "fun assign(ids: List<String>, previous: Map<String, Int>, capacity: Int): Map<String, Int> {",
+    ),
+    (
+        "slot-extras",
+        "the published shortcut carries its slot, the key the framework reads",
+        "src/org/lineageos/pcwayland/ShortcutSync.kt",
+        "putInt(IconSlots.EXTRA_ICON_SLOT, slot)",
+    ),
+    (
+        "slot-capacity",
+        "the slots given are bounded by the slot resources the APK ships",
+        "src/org/lineageos/pcwayland/ShortcutSync.kt",
+        "context.resources.getInteger(R.integer.linux_app_icon_slots)",
+    ),
+    (
+        "overlay-own-package",
+        "the overlay targets the publisher's own package",
+        "src/org/lineageos/pcwayland/IconOverlay.kt",
+        "FabricatedOverlay(OVERLAY_NAME, context.packageName)",
+    ),
+    (
+        "overlay-slot-resource",
+        "each used slot resource is replaced by the app's icon file",
+        "src/org/lineageos/pcwayland/IconOverlay.kt",
+        'IconSlots.RESOURCE_TYPE}/${IconSlots.resourceName(slot)}"',
+    ),
+    (
+        "overlay-session-fd",
+        "the image descriptor comes from a type the overlay daemon reads: a session staging file",
+        "src/org/lineageos/pcwayland/IconOverlay.kt",
+        "val reader = session.openRead(name)",
+    ),
+    (
+        "overlay-session-abandoned",
+        "the session is abandoned, nothing is installed",
+        "src/org/lineageos/pcwayland/IconOverlay.kt",
+        "runCatching { installer.abandonSession(id) }",
+    ),
+    (
+        "overlay-permission",
+        "the app may commit an overlay",
+        "AndroidManifest.xml",
+        "android.permission.CHANGE_OVERLAY_PACKAGES",
+    ),
+    (
+        "overlay-failed-unpublished",
+        "an overlay that cannot be committed publishes nothing new, never a placeholder entry",
+        "src/org/lineageos/pcwayland/ShortcutSync.kt",
+        "if (!iconOverlay.apply(icons)) return",
+    ),
+    (
+        "tile-fallback",
+        "an app without a drawable icon shows the tile of its name, not a shared glyph",
+        "src/org/lineageos/pcwayland/AppCatalog.kt",
+        "fun iconFileFor(shortcut: AppShortcut): File {",
+    ),
+    (
+        "slot-unit-test",
+        "the slot rule is judged by a unit test of the core",
+        "core/tests/org/lineageos/pcwayland/core/IconSlotsTest.kt",
+        "fun anAppKeepsItsSlotWhenOthersComeAndGo()",
+    ),
+    (
+        "slot-readme",
+        "the pin README states the icon slots",
+        "README.md",
+        "placeholder slots",
+    ),
 )
+
+# Order rules: the first anchor must sit before the second in the file.
+ORDERED = (
+    (
+        "overlay-first",
+        "the overlay that fills the slots is applied before the shortcuts that name them",
+        "src/org/lineageos/pcwayland/ShortcutSync.kt",
+        "iconOverlay.apply(icons)",
+        "shortcuts.setDynamicShortcuts(infos)",
+    ),
+)
+
+
+def read(path):
+    """The text of a file; a file a patch should have added and did not reads as empty: its anchor fails."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
 
 
 def main():
@@ -89,7 +180,7 @@ def main():
         return 2
     failed = 0
     for ident, label, relative, mark in CHECKS:
-        if mark not in (root / relative).read_text(encoding="utf-8"):
+        if mark not in read(root / relative):
             print(f"FAIL {ident}: {label}: {mark!r} is missing from {relative}")
             failed += 1
             continue
@@ -119,7 +210,7 @@ def main():
         ),
     )
     for index, (ident, label, relative, mark) in enumerate(svg_checks):
-        present = mark in (root / relative).read_text(encoding="utf-8")
+        present = mark in read(root / relative)
         wanted = index < 2
         good = present == wanted
         if not good:
@@ -129,7 +220,18 @@ def main():
             continue
         print(f"ok {ident}: {label}")
 
-    print(f"{len(CHECKS) + len(svg_checks)} checks, {failed} failed")
+    for ident, label, relative, first, second in ORDERED:
+        text = read(root / relative)
+        before, after = text.find(first), text.find(second)
+        if before < 0 or after < 0 or before > after:
+            print(
+                f"FAIL {ident}: {label}: {first!r} must come before {second!r} in {relative}"
+            )
+            failed += 1
+            continue
+        print(f"ok {ident}: {label}")
+
+    print(f"{len(CHECKS) + len(svg_checks) + len(ORDERED)} checks, {failed} failed")
     return 1 if failed else 0
 
 

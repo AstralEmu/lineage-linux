@@ -157,6 +157,26 @@ MARKS = (
         "services/core/java/com/android/server/pm/LinuxAppEntryIdentity.java",
         "if (last > 0 && isStamp(rest, last + 1)) {",
     ),
+    (
+        "the entry takes the icon resource of its slot, the one a launcher reads from the activity info",
+        "services/core/java/com/android/server/pm/LauncherAppsService.java",
+        "info.icon = linuxAppIconResource(appInfo, shortcut);",
+    ),
+    (
+        "the slot resource is looked up by name in the publisher package",
+        "services/core/java/com/android/server/pm/LauncherAppsService.java",
+        "resources.getIdentifier(name, LinuxAppIconSlot.RESOURCE_TYPE,",
+    ),
+    (
+        "the slot is the one the publisher wrote in the shortcut extras",
+        "services/core/java/com/android/server/pm/LauncherAppsService.java",
+        "extras.getInt(LinuxAppIconSlot.EXTRA, LinuxAppIconSlot.NONE)",
+    ),
+    (
+        "the slot resource name is one rule for every slot",
+        "services/core/java/com/android/server/pm/LinuxAppIconSlot.java",
+        "static String resourceName(int slot) {",
+    ),
 )
 
 

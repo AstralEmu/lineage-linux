@@ -93,18 +93,25 @@ materialize() {
 # gate then keeps the pristine classpath and a genuinely missing id still fails the kotlin
 # compile), and dies when the res itself no longer compiles (the ROM build fails the same).
 app_r() {
-    local app=$1 outdir=$2
+    local app=$1 outdir=$2 module=${3:-} minsdk=
     local aapt=$tree/out/host/linux-x86/bin/aapt2
     [ -x "$aapt" ] || return 1
     local plat=$tree/prebuilts/sdk/current/public/android.jar
     [ -f "$plat" ] || return 1
     [ -n "$JAVAC" ] || return 1
+    # A module whose manifest names no minSdkVersion (platform_apis: the build supplies it) gets
+    # the one Soong wrote into its merged manifest in the tree out.
+    if ! grep -q 'minSdkVersion' "$app/AndroidManifest.xml" && [ -n "$module" ]; then
+        minsdk=$(grep -rhoE 'minSdkVersion="[0-9]+"' "$tree/out/soong/.intermediates/$module/android_common/manifest_fixer" 2>/dev/null \
+            | head -1 | tr -dc '0-9')
+        [ -n "$minsdk" ] || return 1
+    fi
     rm -rf "$outdir"; mkdir -p "$outdir/gen" "$outdir/cls"
     if ! "$aapt" compile --dir "$app/res" -o "$outdir/res.zip" 2>>"$outdir/aapt.log"; then
         die "the res of $app no longer compiles in aapt2 (the ROM build fails the same way): $(tail -2 "$outdir/aapt.log" | tr '\n' ' ')"
     fi
     if ! "$aapt" link "$outdir/res.zip" -I "$plat" --manifest "$app/AndroidManifest.xml" \
-            --java "$outdir/gen" -o "$outdir/base.apk" 2>>"$outdir/aapt.log"; then
+            ${minsdk:+--min-sdk-version "$minsdk"} --java "$outdir/gen" -o "$outdir/base.apk" 2>>"$outdir/aapt.log"; then
         die "aapt2 link refused the res of $app (the ROM build fails the same way): $(tail -2 "$outdir/aapt.log" | tr '\n' ' ')"
     fi
     local rjava
@@ -201,10 +208,37 @@ if materialize "$cache_root" PcWayland; then
     fi
     if [ "$core_ok" -eq 1 ]; then
         if app_cp=$(classpath_of "$tree" packages/apps/PcWayland/PcWayland/android_common/kotlinc/classpath.rsp); then
+            # The patched res adds ids (the icon slots, integer/linux_app_icon_slots) the pristine
+            # R.jar of the classpath does not carry: regenerate the R the way the ROM build does.
+            if app_r "$work/PcWayland" "$work/classes/R-PcWayland" packages/apps/PcWayland/PcWayland; then
+                app_cp="$R_CLASSES:$app_cp"
+            else
+                record skip "PcWayland-R" "no aapt2, platform jar or javac in the tree: the gate keeps the pristine R.jar"
+            fi
             kotlin_gate PcWayland "$app_cp" "classpath.rsp of the app; core+app sources" "$work/PcWayland/core/src" "$work/PcWayland/src" || true
         else
             record skip PcWayland "no classpath.rsp in the tree out"
         fi
+    fi
+fi
+# ---- gate 1b: the icon slot rule RUNS (junit on the host): compiling is not judging it ----
+if [ "$core_ok" -eq 1 ]; then
+    jlib=$tree/prebuilts/devtools/tools/lib
+    kstd=$tree/external/kotlinc/lib/kotlin-stdlib.jar
+    if [ -n "$tree" ] && [ -f "$jlib/junit-4.12.jar" ] && [ -f "$jlib/hamcrest-core-1.3.jar" ] && [ -f "$kstd" ]; then
+        jcp=$jlib/junit-4.12.jar:$jlib/hamcrest-core-1.3.jar
+        slots_out=$work/classes/IconSlotsTest
+        mkdir -p "$slots_out"
+        if "$KOTLINC" -nowarn -cp "$jcp" -d "$slots_out" "$work/PcWayland/core/src" \
+                "$work/PcWayland/core/tests/org/lineageos/pcwayland/core/IconSlotsTest.kt" >"$work/IconSlotsTest.log" 2>&1 \
+            && java -cp "$slots_out:$jcp:$kstd" org.junit.runner.JUnitCore org.lineageos.pcwayland.core.IconSlotsTest \
+                >>"$work/IconSlotsTest.log" 2>&1; then
+            record ok IconSlotsTest "$(grep -m1 '^OK' "$work/IconSlotsTest.log")"
+        else
+            record fail IconSlotsTest "$(grep -m3 -E 'error:|Failures|AssertionError|expected' "$work/IconSlotsTest.log" | tr '\n' ' ')"
+        fi
+    else
+        record skip IconSlotsTest "no junit or kotlin stdlib in the synced tree of this host"
     fi
 fi
 # ---- gate 2: PcTerminal (every host; compose plugin when the rsp carries compose) ----
@@ -245,7 +279,7 @@ if materialize "$cache_root" PcTerminal; then
 fi
 # ---- tree-gated gates: the patched frameworks files ----
 fw=$work/frameworks
-fw_files="core/java/android/content/pm/LauncherActivityInfo.java core/java/android/content/pm/LauncherActivityInfoInternal.java core/java/com/android/internal/policy/DesktopModeCompatPolicy.java services/core/java/com/android/server/pm/LauncherAppsService.java services/core/java/com/android/server/pm/PcWaylandLaunchers.java services/core/java/com/android/server/wm/ActivityTaskManagerService.java"
+fw_files="core/java/android/content/pm/LauncherActivityInfo.java core/java/android/content/pm/LauncherActivityInfoInternal.java core/java/com/android/internal/policy/DesktopModeCompatPolicy.java services/core/java/com/android/server/pm/LauncherAppsService.java services/core/java/com/android/server/pm/PcWaylandLaunchers.java services/core/java/com/android/server/pm/LinuxAppIconSlot.java services/core/java/com/android/server/wm/ActivityTaskManagerService.java"
 if [ -n "$tree" ]; then
     for f in $fw_files; do
         if [ -f "$tree/frameworks/base/$f" ]; then mkdir -p "$fw/$(dirname "$f")"; cp "$tree/frameworks/base/$f" "$fw/$f"; fi

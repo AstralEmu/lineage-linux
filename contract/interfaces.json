@@ -832,6 +832,11 @@
       "pattern": "pcwayland\\.category\\.LINUX_APP"
     },
     {
+      "id": "frameworks-launcher-icon-slot",
+      "file": "frameworks/base/services/core/java/com/android/server/pm/LauncherAppsService.java",
+      "pattern": "linuxAppIconResource"
+    },
+    {
       "id": "frameworks-internal-shortcut-icon",
       "file": "frameworks/base/core/java/android/content/pm/LauncherActivityInfoInternal.java",
       "pattern": "getShortcutIcon"
