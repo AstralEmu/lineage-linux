@@ -185,8 +185,15 @@ for patch in "$root"/modules/linux/patches/PcTerminal/*.patch; do
 	git -C "$work/tree" apply "$patch" || die "$(basename "$patch") does not apply to the pin"
 done
 mapfile -t core < <(cd "$work/tree/containerd" && find src -name '*.c' ! -name main.c | sort)
+# The flags of the pin's own Makefile (-O1 -g -Wall -Wextra -Werror -std=gnu11) plus -U_FORTIFY_SOURCE.
+# Ubuntu's gcc adds -D_FORTIFY_SOURCE=3 to every optimised build; glibc then marks fchmodat, read,
+# sethostname and the buffer of realpath, and the best-effort calls of the pin (inroot.c, server.c,
+# session.c, sysops_linux.c, util.c, devices.c, hostdev.c) stop the build under -Werror, with and
+# without our patches (the pin alone fails on the same calls). The binary is a test build that
+# never ships and the device builds the daemon with Soong (clang, bionic), so the hardening macro
+# of the host libc is switched off here; every warning of -Wall -Wextra stays an error.
 (cd "$work/tree/containerd" && mkdir -p build \
-	&& cc -O1 -g -Wall -Wextra -Werror -std=gnu11 -Isrc -o build/pc-containerd src/main.c "${core[@]}" -lzstd) \
+	&& cc -O1 -g -Wall -Wextra -Werror -std=gnu11 -U_FORTIFY_SOURCE -Isrc -o build/pc-containerd src/main.c "${core[@]}" -lzstd) \
 	|| die "the patched daemon does not build"
 daemon_log=$work/daemon-tests.log
 (cd "$work/tree/containerd" && python3 -m unittest -v tests.test_daemon tests.test_auth) > "$daemon_log" 2>&1 \
