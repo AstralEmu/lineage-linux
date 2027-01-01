@@ -298,6 +298,34 @@ class ResolutionTest(unittest.TestCase):
         ):
             apkrepo.mesa_snapshot(git, tmp)
 
+    def test_mesa_snapshot_refuses_a_commit_time_that_is_not_a_number(self):
+        answers = {"rev-parse": b"a" * 40 + b"\n", "log": b"yesterday\n"}
+
+        def git(args, cwd=None):
+            return answers.get(args[0], b"")
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            self.assertRaisesRegex(apkrepo.ResolveError, "commit time"),
+        ):
+            apkrepo.mesa_snapshot(git, tmp)
+
+    def test_run_git_names_the_failed_command(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            self.assertRaisesRegex(
+                apkrepo.ResolveError, "git rev-parse no-such-rev failed"
+            ),
+        ):
+            apkrepo.run_git(["rev-parse", "no-such-rev"], cwd=tmp)
+        with (
+            patch.object(
+                apkrepo.subprocess, "run", side_effect=FileNotFoundError("git")
+            ),
+            self.assertRaisesRegex(apkrepo.ResolveError, "git init x failed: git"),
+        ):
+            apkrepo.run_git(["init", "x"])
+
     def test_patch_list_is_parsed_and_validated(self):
         digest = "a" * 64
         text = f"# comment\n\n{digest}  patches/linux/x.patch\n{digest}  a.py\n"
