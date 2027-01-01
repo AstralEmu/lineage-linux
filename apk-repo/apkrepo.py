@@ -36,6 +36,8 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
+import time
 import urllib.parse
 import urllib.request
 import zlib
@@ -54,8 +56,14 @@ STEAMRT_VERSION = re.compile(r"\d+\.\d+\.\d{8}\.\d+")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 COMMIT_HEX = re.compile(r"[0-9a-f]{40}")
 LAUNCHER_TARBALL = re.compile(r"steam_(\d+(?:\.\d+)+)\.tar\.gz")
-MESA_ARCHIVE = "https://archive.mesa3d.org"
-MESA_TARBALL = re.compile(r"mesa-(\d+\.\d+(?:\.\d+)?)\.tar\.xz")
+MESA_GIT = "https://gitlab.freedesktop.org/mesa/mesa.git"
+MESA_BRANCH = "main"
+MESA_VERSION_FILE = re.compile(r"(\d+\.\d+\.\d+)(?:-[A-Za-z0-9.]+)?")
+BANNERS_RAW = "https://raw.githubusercontent.com/The412Banner/Banners-Turnip/HEAD/"
+BANNERS_LIST = "banners-patches.list"
+BANNERS_PATH = re.compile(
+    r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.(?:patch|py)"
+)
 
 
 class ResolveError(Exception):
@@ -428,37 +436,141 @@ def resolve_steam(fetcher, srcdest):
     return {"pkgver": pkgver, "block": render_block([("pkgver", pkgver)])}
 
 
-def mesa_version(listing):
-    """The newest Mesa release the tarball archive lists: the API of
-    gitlab.freedesktop.org answers 403 to non-browser clients, so the resolver
-    reads the archive index itself. Only the release names count: the pattern
-    never matches a -rcN tarball and the newest one wins, so the reading also
-    holds if the archive stops listing in one order."""
-    versions = MESA_TARBALL.findall(_text(listing))
-    if not versions:
-        raise ResolveError("no Mesa release in the archive listing")
-    return max(
-        versions, key=lambda version: tuple(int(part) for part in version.split("."))
-    )
+def run_git(args, cwd=None):
+    """Run git and return its standard output (bytes); a failure raises."""
+    try:
+        done = subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        detail = getattr(error, "stderr", b"") or b""
+        raise ResolveError(
+            "git {} failed: {}".format(
+                " ".join(args[:2]), detail.decode("utf-8", "replace").strip() or error
+            )
+        ) from error
+    return done.stdout
 
 
-def resolve_turnip(fetcher, srcdest):
-    """The source of turnip-kgsl (L55): the newest Mesa release tarball."""
-    pkgver = mesa_version(_text(fetcher.get(MESA_ARCHIVE)))
-    tarball = f"mesa-{pkgver}.tar.xz"
-    url = f"{MESA_ARCHIVE}/{tarball}"
-    sha512 = ensure_source(fetcher, srcdest, url, tarball)
+def mesa_snapshot(git, srcdest):
+    """Fetch the tip of Mesa main and make srcdest/mesa-<pkgver>.tar.gz of it.
+
+    pkgver is the base version of the VERSION file plus _git and the UTC
+    commit time to the minute, so a later commit always sorts after an earlier
+    one. The gitlab releases API answers 403 to non-browser clients, so the
+    resolver asks the git server itself (one commit, no history).
+    """
+    with tempfile.TemporaryDirectory(dir=srcdest) as tmp:
+        git(["init", "-q", tmp])
+        git(
+            ["fetch", "-q", "--depth=1", MESA_GIT, "refs/heads/" + MESA_BRANCH], cwd=tmp
+        )
+        commit = git(["rev-parse", "FETCH_HEAD"], cwd=tmp).decode("utf-8").strip()
+        if not COMMIT_HEX.fullmatch(commit):
+            raise ResolveError(
+                f"Mesa {MESA_BRANCH} did not resolve to a commit: {commit!r}"
+            )
+        stamp = (
+            git(["log", "-1", "--format=%ct", commit], cwd=tmp).decode("utf-8").strip()
+        )
+        if not stamp.isdigit():
+            raise ResolveError(f"no commit time for Mesa {commit}")
+        version = git(["show", commit + ":VERSION"], cwd=tmp).decode("utf-8").strip()
+        match = MESA_VERSION_FILE.fullmatch(version)
+        if not match:
+            raise ResolveError(f"unexpected Mesa VERSION file: {version!r}")
+        pkgver = "{}_git{}".format(
+            match.group(1), time.strftime("%Y%m%d%H%M", time.gmtime(int(stamp)))
+        )
+        alias = f"mesa-{pkgver}.tar.gz"
+        part = Path(srcdest) / (alias + ".part")
+        git(
+            [
+                "archive",
+                "--format=tar.gz",
+                f"--prefix=mesa-{pkgver}/",
+                "-o",
+                str(part),
+                commit,
+            ],
+            cwd=tmp,
+        )
+        os.replace(part, Path(srcdest) / alias)
+    return {"commit": commit, "pkgver": pkgver, "alias": alias}
+
+
+def parse_patch_list(text):
+    """The reviewed allow list of Banners-Turnip files: "<sha256>  <path>" lines.
+
+    Returns (sha256, path, alias) tuples. The path stays inside the upstream
+    repository and names a .patch or a .py file; nothing else is fetched.
+    """
+    entries = []
+    seen = set()
+    for raw in _text(text).splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) != 2 or not SHA256_HEX.fullmatch(fields[0]):
+            raise ResolveError(f"malformed patch list line: {raw!r}")
+        digest, path = fields
+        if not BANNERS_PATH.fullmatch(path) or ".." in path.split("/"):
+            raise ResolveError(f"unacceptable patch path: {path!r}")
+        if path in seen:
+            raise ResolveError(f"patch listed twice: {path}")
+        seen.add(path)
+        entries.append((digest, path, "banners-" + path.replace("/", "-")))
+    return entries
+
+
+def resolve_turnip(fetcher, srcdest, patch_list, git=run_git):
+    """The source of turnip-kgsl (L55): Mesa main and the reviewed Banners-Turnip patches.
+
+    A patch file whose SHA-256 is not the reviewed one is never used: it is
+    removed, named on stderr and left out of the package, and the build goes on
+    with the others (the upstream author may have changed it; it needs a new
+    review before its hash is entered in the list).
+    """
+    Path(srcdest).mkdir(parents=True, exist_ok=True)
+    snapshot = mesa_snapshot(git, srcdest)
+    sha512, _ = _hash_file(Path(srcdest) / snapshot["alias"])
+    accepted = []
+    for digest, path, alias in parse_patch_list(
+        Path(patch_list).read_text(encoding="utf-8")
+    ):
+        url = BANNERS_RAW + path
+        try:
+            patch_sha512 = ensure_source(fetcher, srcdest, url, alias, digest)
+        except (ResolveError, OSError) as error:
+            print(f"warning: {path} left out of turnip-kgsl: {error}", file=sys.stderr)
+            (Path(srcdest) / alias).unlink(missing_ok=True)
+            continue
+        accepted.append((alias, url, patch_sha512))
     block = render_block(
         [
-            ("pkgver", pkgver),
-            ("_mesa_url", url),
+            ("pkgver", snapshot["pkgver"]),
+            ("_mesa_commit", snapshot["commit"]),
+            (
+                "_mesa_url",
+                "https://gitlab.freedesktop.org/mesa/mesa/-/archive/{0}/mesa-{0}.tar.gz".format(
+                    snapshot["commit"]
+                ),
+            ),
             ("_mesa_sha512", sha512),
+            ("_banner_patches", " ".join(alias for alias, _, _ in accepted)),
+            (
+                "_banner_source",
+                "\n".join(f"{alias}::{url}" for alias, url, _ in accepted),
+            ),
+            (
+                "_banner_sums",
+                "\n".join(f"{digest}  {alias}" for alias, _, digest in accepted),
+            ),
         ]
     )
-    return {"pkgver": pkgver, "block": block}
+    return {"pkgver": snapshot["pkgver"], "block": block}
 
 
-def resolve_all(recipes, srcdest, fetcher):
+def resolve_all(recipes, srcdest, fetcher, git=run_git):
     recipes = Path(recipes)
     Path(srcdest).mkdir(parents=True, exist_ok=True)
     versions = {}
@@ -472,7 +584,9 @@ def resolve_all(recipes, srcdest, fetcher):
     steam = resolve_steam(fetcher, srcdest)
     apply_apkbuild(recipes / "steam" / "APKBUILD", steam["block"])
     versions["steam"] = steam["pkgver"]
-    turnip = resolve_turnip(fetcher, srcdest)
+    turnip = resolve_turnip(
+        fetcher, srcdest, recipes / "turnip-kgsl" / BANNERS_LIST, git
+    )
     apply_apkbuild(recipes / "turnip-kgsl" / "APKBUILD", turnip["block"])
     versions["turnip-kgsl"] = turnip["pkgver"]
     return versions

@@ -23,7 +23,7 @@ keys=$4
 # The tools the turnip-kgsl recipe (L55) and the pc-auth recipe (L67) build with:
 # abuild runs with -d, which installs no makedepends, so the build inputs are
 # preinstalled here.
-apk add --no-cache --quiet alpine-sdk sudo python3 meson ninja bison flex py3-mako py3-yaml py3-packaging libdrm-dev zlib-dev glslang linux-pam-dev
+apk add --no-cache --quiet alpine-sdk sudo python3 meson ninja bison flex py3-mako py3-yaml py3-packaging libdrm-dev zlib-dev glslang expat-dev wayland-dev wayland-protocols libxcb-dev libx11-dev libxshmfence-dev libxext-dev libxfixes-dev libxrandr-dev linux-pam-dev git patch
 
 for key in linux-android.rsa linux-android.rsa.pub; do
 	if [ ! -s "$keys/$key" ]; then

@@ -22,6 +22,10 @@
 #     image build installs vulkan-loader and vulkan-tools and, when the extra
 #     apk repository is enabled, the driver.
 #
+# The driver is Mesa main resolved at build time (git server, no release pin)
+# with the reviewed files of the public Banners-Turnip repository (SHA-256
+# allow list); S5 and S6 hold the anchors of that recipe and resolver.
+#
 # Fetches the pinned PcTerminal and the pinned platform policy
 # (contract/interfaces.json), applies the module patch set and the platform
 # patch set in file-name order and checks the anchors above; every anchor is
@@ -83,6 +87,8 @@ stage() { # copies of the build inputs: every check and mutation reads a staged
     cp "$root/apk-repo/build.sh" "$dir/apk-repo/build.sh" 2>/dev/null || :
     cp "$root/apk-repo/apkrepo.py" "$dir/apk-repo/apkrepo.py" 2>/dev/null || :
     cp "$root/apk-repo/turnip-kgsl/APKBUILD" "$dir/apk-repo/turnip-kgsl/APKBUILD" 2>/dev/null || :
+    cp "$root/apk-repo/turnip-kgsl/banners-patches.list" "$dir/apk-repo/turnip-kgsl/banners-patches.list" 2>/dev/null || :
+    cp "$root/apk-repo/turnip-kgsl/turnip-zink.sh" "$dir/apk-repo/turnip-kgsl/turnip-zink.sh" 2>/dev/null || :
     cp "$root/image/build-image.sh" "$dir/image/build-image.sh" 2>/dev/null || :
     cp "$root/tests/test_apk_repo.py" "$dir/test_apk_repo.py" 2>/dev/null || :
 }
@@ -122,16 +128,22 @@ checks() { # <terminal pinned checkout> <sepolicy pinned checkout> <staged input
         printf "FAIL S4 the apk repository does not build the driver\n"
         failed=1
     fi
-    if grep -Eq -- '-Dfreedreno-kmds=kgsl' "$apk/turnip-kgsl/APKBUILD" \
+    if grep -Eq -- '-Dfreedreno-kmds=msm,kgsl' "$apk/turnip-kgsl/APKBUILD" \
         && grep -qF 'freedreno_icd.kgsl.json' "$apk/turnip-kgsl/APKBUILD" \
-        && grep -qF 'depends="vulkan-loader"' "$apk/turnip-kgsl/APKBUILD"; then
-        printf "%s\n" "ok S5 the recipe builds the KGSL backend with the proven ICD"
+        && grep -qF 'depends="vulkan-loader mesa-dri-gallium"' "$apk/turnip-kgsl/APKBUILD" \
+        && grep -qF 'patches/linux/kgsl-drm-node.patch' "$apk/turnip-kgsl/banners-patches.list" \
+        && grep -qF 'MESA_LOADER_DRIVER_OVERRIDE=zink' "$apk/turnip-kgsl/turnip-zink.sh" \
+        && sh -n "$apk/turnip-kgsl/APKBUILD"; then
+        printf "%s\n" "ok S5 the recipe builds Mesa main with the KGSL backend, the reviewed patch list, the proven ICD and the Zink profile"
     else
         printf "FAIL S5 the driver recipe is not the KGSL build\n"
         failed=1
     fi
-    grep -Fq 'def resolve_turnip' "$apk/apkrepo.py" \
-        || { printf "FAIL S6 the repository resolver does not roll the driver\n"; failed=1; }
+    if ! { grep -Fq 'def resolve_turnip' "$apk/apkrepo.py" \
+        && grep -Fq 'def mesa_snapshot' "$apk/apkrepo.py"; }; then
+        printf "FAIL S6 the repository resolver does not roll the driver\n"
+        failed=1
+    fi
     if grep -Fq 'packages_graphics' "$staged/image/build-image.sh" \
         && grep -Fq 'vulkan-loader,vulkan-tools' "$staged/image/build-image.sh" \
         && grep -Fq 'turnip-kgsl' "$staged/image/build-image.sh"; then
@@ -186,7 +198,9 @@ red no-vulkan-list S2 containerd/src/basepkgs.c '/vulkan-loader vulkan-tools tur
 red no-driver-name S2 containerd/src/basepkgs.c '/vulkan-loader vulkan-tools turnip-kgsl/s/ turnip-kgsl//'
 red no-gpu-policy S3 platform-patches/pc_containerd.te '/allow pc_containerd gpu_device:chr_file { getattr open read write map ioctl };/d'
 red no-build-entry S4 apk-repo/build.sh '/turnip-kgsl pc-auth; do/s/ turnip-kgsl//'
-red no-apk-driver S5 apk-repo/turnip-kgsl/APKBUILD '/-Dfreedreno-kmds=kgsl/d'
+red no-apk-driver S5 apk-repo/turnip-kgsl/APKBUILD '/-Dfreedreno-kmds=msm,kgsl/d'
+red no-patch-list S5 apk-repo/turnip-kgsl/banners-patches.list '/kgsl-drm-node.patch/d'
+red no-zink-profile S5 apk-repo/turnip-kgsl/turnip-zink.sh '/MESA_LOADER_DRIVER_OVERRIDE=zink/d'
 red no-resolver S6 apk-repo/apkrepo.py '/def resolve_turnip/ { s/def resolve_turnip/def resolve_xturnip/; }'
 red no-image-vulkan S7 image/build-image.sh '/packages_graphics/d'
 red no-recipe-test S8 test_apk_repo.py '/"steam", "turnip-kgsl"/s/, "turnip-kgsl"//'
