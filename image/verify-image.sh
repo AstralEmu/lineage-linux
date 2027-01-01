@@ -82,6 +82,69 @@ case $rootpw in
 	*) die "root's shadow carries a usable password; the container keeps it locked" ;;
 esac
 ok sudo-auth
+
+# ---- pkexec answered by the device credential (L69) ---------------------------------------
+grep -qx "polkit" "$world" || die "polkit is not in the apk world (L69)"
+ok polkit-package
+pamconf=$work/root/etc/pam.d/polkit-1
+[ -f "$pamconf" ] || die "the PAM stack of polkit-1 is missing (etc/pam.d/polkit-1)"
+[ -f "$work/root/usr/lib/pam.d/polkit-1" ] ||
+	die "the vendor polkit-1 stack is gone: usr/lib/pam.d/polkit-1 must stay in place (L69)"
+cmp -s "$pamconf" "$work/root/etc/pam.d/sudo" \
+	|| die "the PAM stack of polkit-1 is not exactly the pam-sudo stack (L69)"
+if grep -Eq 'pam_unix|include|substack' "$pamconf"; then
+	die "the PAM stack of polkit-1 leaks a vendor module (pam_unix/include/substack)"
+fi
+ok polkit-pam
+rules_dir=$work/root/etc/polkit-1/rules.d
+rulefile=$rules_dir/00-pc-auth.rules
+[ -f "$rulefile" ] || die "the pc-auth rules are missing (etc/polkit-1/rules.d/00-pc-auth.rules)"
+first_rule=$(find "$rules_dir" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | head -n 1)
+[ "$first_rule" = 00-pc-auth.rules ] ||
+	die "00-pc-auth.rules does not sort first in etc/polkit-1/rules.d"
+pcgid=$(awk -F: '$1 == "polkitd" { print $3 }' "$work/root/etc/group")
+[ -n "$pcgid" ] || die "the image has no polkitd group (L69)"
+line=$(tar --numeric-owner -tvJf "$img/rootfs.tar.xz" 2>/dev/null | grep -F './etc/polkit-1/rules.d/00-pc-auth.rules' | head -n 1)
+[ -n "$line" ] || die "00-pc-auth.rules is absent from the archive"
+gid=$(printf '%s\n' "$line" | awk '{ split($2, a, "/"); print a[2] }')
+mode=$(printf '%s\n' "$line" | awk '{ print substr($1, 2, 9) }')
+[ "$gid" = "$pcgid" ] || die "00-pc-auth.rules is not owned by the polkitd group (gid $gid, want $pcgid)"
+[ "$mode" = "rw-r-----" ] || die "00-pc-auth.rules is not 0640 (mode $mode)"
+ok polkit-rules
+python3 - "$work/root" "$rulefile" <<'PY'
+import glob, sys, xml.etree.ElementTree as ET
+root, rulefile = sys.argv[1], sys.argv[2]
+rules = open(rulefile, encoding="utf-8").read()
+missed = set()
+for path in sorted(glob.glob(root + "/usr/share/polkit-1/actions/*.policy")):
+    for action in ET.parse(path).getroot().iter("action"):
+        action_id = action.get("id")
+        for defaults in action.iter("defaults"):
+            for value in defaults:
+                if value.text and value.text.strip().endswith("_keep") \
+                        and action_id not in rules:
+                    missed.add(action_id)
+if missed:
+    print("uncovered *_keep actions: " + ", ".join(sorted(missed)), file=sys.stderr)
+    sys.exit(1)
+PY
+grep -Fq '"org.freedesktop.policykit.exec": 1' "$rulefile" ||
+	die "the rules do not force a fresh auth on org.freedesktop.policykit.exec"
+ok polkit-keep
+while IFS= read -r answerer; do
+	[ "$answerer" = "$rulefile" ] ||
+		die "another polkit rules file answers org.freedesktop.policykit.exec: ${answerer#"$work/root/"} (L69)"
+done < <(grep -rFl 'org.freedesktop.policykit.exec' "$rules_dir" "$work/root/usr/share/polkit-1/rules.d")
+ok polkit-rules-single
+enabled_socket=$(find "$work/root/etc/systemd/system" "$work/root/usr/lib/systemd/system" \
+	-name 'polkit-agent-helper.socket' -type l 2>/dev/null)
+[ -z "$enabled_socket" ] || die "polkit-agent-helper.socket is enabled (L69)"
+ok polkit-agent-socket
+if [ -x "$work/root/usr/bin/pkttyagent" ]; then
+	ok pkttyagent
+else
+	printf "verify-image: pkttyagent is not in the image (console pkexec needs an agent)\n" >&2
+fi
 grep -Eq 'ID_LIKE="?alpine' "$work/root/etc/os-release" || die "the os-release is not Alpine based"
 [ -f "$work/root/etc/machine-id" ] || die "etc/machine-id is missing (systemd firstboot needs it)"
 ok os-release
