@@ -250,17 +250,43 @@ fixture_root() { # <root> a well-formed image tree with the authenticated sudo; 
 		"$r/etc/systemd/system/multi-user.target.wants/apk-first-filter.service"
 	ln -sf ../../../usr/lib/systemd/system/apk-first-filter.path \
 		"$r/etc/systemd/system/multi-user.target.wants/apk-first-filter.path"
+	# L69: pkexec is answered by the device credential too, and the delivered verify-image.sh
+	# refuses an image without it. Static stand-ins of what gen_steps.polkit_config writes (the
+	# real step runs inside alpine in tests/l69, which also mutates every one of these pieces):
+	# polkit in the world, the polkit-1 stack byte-equal to the sudo stack, the vendor stack left
+	# in place, the rules file first in the directory with its *_keep action covered and
+	# policykit.exec forced fresh, and the polkitd group that owns it (0640) in the archive.
+	mkdir -p "$r/usr/lib/pam.d" "$r/etc/polkit-1/rules.d" "$r/usr/share/polkit-1/rules.d" \
+		"$r/usr/share/polkit-1/actions"
+	printf 'polkit\n' >> "$r/etc/apk/world"
+	cp "$r/etc/pam.d/sudo" "$r/etc/pam.d/polkit-1"
+	printf '%s\n' '#%PAM-1.0' 'auth required pam_unix.so' 'account required pam_unix.so' \
+		'password required pam_unix.so' 'session required pam_unix.so' > "$r/usr/lib/pam.d/polkit-1"
+	printf 'root:x:0:\npolkitd:x:115:\n' > "$r/etc/group"
+	printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<policyconfig>' '  <action id="org.pc.dev.keep">' \
+		'    <description>fixture</description>' '    <message>fixture</message>' '    <defaults>' \
+		'      <allow_any>auth_admin_keep</allow_any>' '      <allow_inactive>auth_admin_keep</allow_inactive>' \
+		'      <allow_active>auth_admin_keep</allow_active>' '    </defaults>' '  </action>' \
+		'</policyconfig>' > "$r/usr/share/polkit-1/actions/org.pc.dev.policy"
+	printf '%s\n' 'polkit.addAdminRule(function(action, subject) {' '  return ["unix-group:sudo"];' '});' \
+		'polkit.addRule(function(action, subject) {' \
+		'  var fresh = {"org.freedesktop.policykit.exec": 1, "org.pc.dev.keep": 1};' \
+		'  if (fresh[action.id]) { return polkit.Result.AUTH_ADMIN; }' '});' \
+		> "$r/etc/polkit-1/rules.d/00-pc-auth.rules"
+	chmod 0640 "$r/etc/polkit-1/rules.d/00-pc-auth.rules"
 }
 
-pack() { # <root> <image dir>
+pack() { # <root> <image dir>: every file owned by root:polkitd (gid 115, the fixture's etc/group)
 	mkdir -p "$2"
-	tar -C "$1" -c . | xz -T0 > "$2/rootfs.tar.xz"
+	tar --owner=0 --group=115 --numeric-owner -C "$1" -c . | xz -T0 > "$2/rootfs.tar.xz"
 	(cd "$2" && sha256sum rootfs.tar.xz > SHA256SUMS)
 }
-expect_refused() { # <name> <dir>
+expect_refused() { # <name> <dir> <fragment of the refusal>: it must be refused for THIS defect
 	if bash "$root/image/verify-image.sh" "$2" > "$work/red.log" 2>&1; then
 		die "verify-image.sh accepted the broken image: $1"
 	fi
+	grep -Fq -- "$3" "$work/red.log" \
+		|| { cat "$work/red.log" >&2; die "verify-image.sh refused '$1' for another reason (wanted: $3)"; }
 	printf 'l67 verify-image: %s refused
 ' "$1"
 }
@@ -273,23 +299,23 @@ printf 'l67 verify-image: the authenticated image accepted
 nopass="$work/img-nopass"; cp -a "$rootfx" "$nopass"
 printf '%s
 ' '%sudo ALL=(ALL) NOPASSWD: ALL' > "$nopass/etc/sudoers.d/50-pc-auth"
-pack "$nopass" "$nopass.img"; expect_refused "the passwordless sudoers" "$nopass.img"
+pack "$nopass" "$nopass.img"; expect_refused "the passwordless sudoers" "$nopass.img" "is not the authenticated one (L67)"
 
 nover="$work/img-no-timestamp"; cp -a "$rootfx" "$nover"
 sed -i '/timestamp_timeout/d' "$nover/etc/sudoers.d/50-pc-auth"
-pack "$nover" "$nover.img"; expect_refused "sudo caching" "$nover.img"
+pack "$nover" "$nover.img"; expect_refused "sudo caching" "$nover.img" "sudo caches the authorisation"
 
 notries="$work/img-tries"; cp -a "$rootfx" "$notries"
 sed -i '/passwd_tries/d' "$notries/etc/sudoers.d/50-pc-auth"
-pack "$notries" "$notries.img"; expect_refused "a sudo that retries the prompt" "$notries.img"
+pack "$notries" "$notries.img"; expect_refused "a sudo that retries the prompt" "$notries.img" "sudo retries the prompt"
 
 nomod="$work/img-no-module"; cp -a "$rootfx" "$nomod"
 rm "$nomod/usr/lib/security/pam_pc_auth.so"
-pack "$nomod" "$nomod.img"; expect_refused "the missing PAM module" "$nomod.img"
+pack "$nomod" "$nomod.img"; expect_refused "the missing PAM module" "$nomod.img" "pc-auth PAM module is missing"
 
 suff="$work/img-sufficient"; cp -a "$rootfx" "$suff"
 sed -i 's/auth required/auth sufficient/' "$suff/etc/pam.d/sudo"
-pack "$suff" "$suff.img"; expect_refused "a sufficient (skippable) module" "$suff.img"
+pack "$suff" "$suff.img"; expect_refused "a sufficient (skippable) module" "$suff.img" "does not require pam_pc_auth.so"
 
 rootpw="$work/img-rootpw"; cp -a "$rootfx" "$rootpw"
 printf 'root:!:0:::::' > "$rootpw/etc/shadow"
@@ -297,7 +323,7 @@ python3 - "$rootpw/etc/shadow" <<'PY'
 import sys
 open(sys.argv[1], "w").write("root:" + chr(36) + "6" + "\\$" + "x\\$" + "y::0:::::\n")
 PY
-pack "$rootpw" "$rootpw.img"; expect_refused "a usable root password" "$rootpw.img"
+pack "$rootpw" "$rootpw.img"; expect_refused "a usable root password" "$rootpw.img" "usable password"
 
 printf 'l67: all green
 '
