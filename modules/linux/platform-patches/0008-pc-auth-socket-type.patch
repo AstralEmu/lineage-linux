@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of system/sepolicy, applied by tools/platform_patches.py
+# at integration and undone before every repo sync.
+#
+# L67: the sudo authorisation socket of pc-containerd (/dev/socket/pc-auth, served to the
+# containers' PAM module) gets its own socket type, pc_auth_socket, declared beside the
+# control socket's type with the same attributes and one grant: the daemon's own
+# append/getattr/read/write of its socket file. The file_contexts line rides the daemon
+# directory of the PcTerminal patch set (0025). No grant for the connect: the containers'
+# programs run in the pc_containerd domain, which the existing self rules cover; any further
+# allow rule waits for the quoted enforcing avc of a sudo on the console (review item 7).
+diff --git a/private/pc_containerd.te b/private/pc_containerd.te
+index 0296ebd..c134c4b 100644
+--- a/private/pc_containerd.te
++++ b/private/pc_containerd.te
+@@ -17,6 +17,7 @@
+ type pc_containerd, domain, coredomain;
+ type pc_containerd_exec, system_file_type, exec_type, file_type;
+ type pc_containerd_socket, file_type, coredomain_socket, mlstrustedobject;
++type pc_auth_socket, file_type, coredomain_socket, mlstrustedobject;
+ type pc_linux_data_file, file_type, data_file_type, core_data_file_type;
+ type pc_wayland_data_file, file_type, data_file_type, core_data_file_type, mlstrustedobject;
+ init_daemon_domain(pc_containerd)
+@@ -42,6 +43,13 @@ allow system_app pc_containerd:fd use;
+ 
+ # The daemon's listening socket (server.c) and its own stream sockets.
+ allow pc_containerd pc_containerd_socket:sock_file { append getattr read write };
++
++# The sudo authorisation socket (L67): its own type, not the control socket's, so a grant on
++# the control socket never reaches the one container processes connect to, and the reverse.
++# The daemon serves it; the containers' PAM module (pam_pc_auth.so) runs in this same domain
++# and reaches it through the self rule below. No other allow rule rides this type: the
++# enforcing avc of a sudo on the console is quoted before any further grant.
++allow pc_containerd pc_auth_socket:sock_file { append getattr read write };
+ allow pc_containerd self:unix_stream_socket create_stream_socket_perms;
+ 
+ # /data/linux: the container trees, the marker files and the package list

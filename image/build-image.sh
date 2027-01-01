@@ -29,8 +29,10 @@ say() { printf "build-image: %s\n" "$*"; }
 # ---- defaults ----------------------------------------------------------------------------
 out_dir=$root/out/pc-image
 channel_arg=
-packages_postmarketos() { # the packages of the image; alpine-base is the floor of them
-	printf "alpine-base,postmarketos-base-systemd,postmarketos-keys,bash,shadow,sudo,dbus,dbus-broker"
+packages_postmarketos() { # the packages of the image; alpine-base is the floor of them. linux-pam
+	# and the pc-auth package of this repository (apk-repo/pc-auth) carry the PAM module the
+	# sudo of the container asks (L67): one approval per command, never a stored password.
+	printf "alpine-base,postmarketos-base-systemd,postmarketos-keys,bash,shadow,sudo,dbus,dbus-broker,linux-pam,pc-auth"
 }
 packages_graphics() { # L55: the Vulkan stack of the containers. turnip-kgsl rides the project
 	# apk repository below, so it joins the list only when that repository is
@@ -201,7 +203,18 @@ mkdir -p "$share"
 } > "$share/repositories"
 printf "d /run/pc-wayland 0777 root root -\nd /run/pc-x11 0777 root root -\n" \
 	> "$share/tmpfiles-pc.conf"
-printf '%s\n' '%sudo ALL=(ALL) NOPASSWD: ALL' > "$share/sudoers-pc"
+{
+	printf '%s\n' '%sudo ALL=(ALL) ALL'
+	printf '%s\n' 'Defaults timestamp_timeout=0'
+	printf '%s\n' 'Defaults passwd_tries=1'
+} > "$share/sudoers-pc"
+{
+	printf '%s\n' '#%PAM-1.0'
+	printf '%s\n' 'auth required pam_pc_auth.so'
+	printf '%s\n' 'account required pam_permit.so'
+	printf '%s\n' 'password required pam_deny.so'
+	printf '%s\n' 'session required pam_permit.so'
+} > "$share/pam-sudo"
 cp "$cache/pmos.pub" "$share/pmos.pub"
 [ "$apk_repo_policy" = enabled ] && cp "$cache/apk-repo.pub" "$share/apk-repo.pub"
 if [ -n "$flatpak_remote_url" ]; then

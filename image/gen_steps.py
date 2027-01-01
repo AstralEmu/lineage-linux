@@ -49,9 +49,12 @@ def main():
         "ln -sf /usr/lib/systemd/systemd /build/sbin/init"
         "; mkdir -p /build/usr/lib/tmpfiles.d"
         "; " + w + "tmpfiles-pc.conf -O /build/usr/lib/tmpfiles.d/30-pc-containerd.conf"
-        "; mkdir -p /build/etc/sudoers.d"
-        "; " + w + "sudoers-pc -O /build/etc/sudoers.d/50-pc-no-passwd"
-        "; chmod 440 /build/etc/sudoers.d/50-pc-no-passwd"
+        # L67: the sudoers of the container user grants nothing by itself; the PAM stack of
+        # sudo requires pam_pc_auth through the pc-auth socket, one approval per command.
+        "; mkdir -p /build/etc/sudoers.d /build/etc/pam.d"
+        "; " + w + "sudoers-pc -O /build/etc/sudoers.d/50-pc-auth"
+        "; chmod 440 /build/etc/sudoers.d/50-pc-auth"
+        "; " + w + "pam-sudo -O /build/etc/pam.d/sudo"
         "; [ -f /build/etc/machine-id ] || : > /build/etc/machine-id"
         "; apk --root /build update > /hostshare/apk-update.log 2>&1;"
     )
