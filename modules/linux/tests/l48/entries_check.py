@@ -135,22 +135,27 @@ MARKS = (
     (
         "the entry class carries the icon identity",
         "services/core/java/com/android/server/pm/LauncherAppsService.java",
-        "info.name = linuxAppClassName(shortcut.getId(), linuxAppIconStamp(shortcut));",
+        "LINUX_APPS_ID_MARKER, shortcut.getId(), linuxAppIconStamp(iconBitmap));",
     ),
     (
-        "the icon identity is the stored bitmap name",
+        "the icon identity digests the decoded pixels, not the shortcut bitmap path",
         "services/core/java/com/android/server/pm/LauncherAppsService.java",
-        "return path.substring(path.lastIndexOf('/') + 1);",
+        "bitmap.copyPixelsToBuffer(pixels);",
+    ),
+    (
+        "an entry without a readable icon is not listed",
+        "services/core/java/com/android/server/pm/LauncherAppsService.java",
+        "// Never an entry with a fallback icon: no readable icon, no entry.",
     ),
     (
         "the entry id is free of the icon identity",
         "services/core/java/com/android/server/pm/LauncherAppsService.java",
-        "final int second = rest.indexOf(LINUX_APPS_ID_MARKER);",
+        "? LinuxAppEntryIdentity.shortcutId(info.name, LINUX_APPS_LAUNCH_ACTIVITY,",
     ),
     (
-        "the entry id ignores a second marker",
-        "services/core/java/com/android/server/pm/LauncherAppsService.java",
-        "return second < 0 ? rest : rest.substring(0, second);",
+        "the entry id ignores the icon stamp behind the last marker",
+        "services/core/java/com/android/server/pm/LinuxAppEntryIdentity.java",
+        "if (last > 0 && isStamp(rest, last + 1)) {",
     ),
 )
 

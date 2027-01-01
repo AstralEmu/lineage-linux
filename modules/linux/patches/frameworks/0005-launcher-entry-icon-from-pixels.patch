@@ -1,0 +1,225 @@
+# L59: the entry icon identity digests the decoded pixels (0004 read the bitmap
+# path of the launcher copy, which the shortcut service removes: the stamp was
+# always null). The same icon keeps the component, a changed icon renames it, an
+# entry with no readable icon is not listed (never a fallback icon).
+diff --git a/services/core/java/com/android/server/pm/LauncherAppsService.java b/services/core/java/com/android/server/pm/LauncherAppsService.java
+index 20ca9f75c..34e6a9942 100644
+--- a/services/core/java/com/android/server/pm/LauncherAppsService.java
++++ b/services/core/java/com/android/server/pm/LauncherAppsService.java
+@@ -142,6 +142,7 @@ import java.io.IOException;
+ import java.io.InputStream;
+ import java.io.OutputStream;
+ import java.io.PrintWriter;
++import java.nio.ByteBuffer;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+ import java.nio.file.Paths;
+@@ -705,44 +706,23 @@ public class LauncherAppsService extends SystemService {
+         }
+ 
+         /** The shortcut id of a synthesized Linux app entry, null for anything else;
+-         * the plain starts of the entries ask the same rule (PcWaylandLaunchers, L48). */
++         * the plain starts of the entries ask the same rule (PcWaylandLaunchers, L48). The
++         * icon stamp behind the last marker is not part of the id (L59). */
+         static String linuxAppShortcutId(ActivityInfo info) {
+-            if (!isLinuxAppActivity(info)) {
+-                return null;
+-            }
+-            // Behind the first marker: the shortcut id. A second marker (the icon
+-            // identity of the entry, 0004) ends it: the id an entry carries never
+-            // changes when its icon re-stores, so starts and icons reach the same
+-            // shortcut.
+-            final String rest = info.name.substring(LINUX_APPS_LAUNCH_ACTIVITY.length() + 1);
+-            final int second = rest.indexOf(LINUX_APPS_ID_MARKER);
+-            return second < 0 ? rest : rest.substring(0, second);
+-        }
+-
+-        /** The class name the shortcut [id] is synthesized under; the icon identity
+-         * [iconStamp] rides the name too (the stored bitmap file of the shortcut),
+-         * so a changed, deleted or late-stored bitmap renames the entry and any
+-         * launcher icon cache, which keys the entry by the component, re-decodes
+-         * it instead of keeping the first fallback it drew (L59). */
+-        private static String linuxAppClassName(String shortcutId, String iconStamp) {
+-            return LINUX_APPS_LAUNCH_ACTIVITY + LINUX_APPS_ID_MARKER + shortcutId
+-                    + (iconStamp == null ? "" : LINUX_APPS_ID_MARKER + iconStamp);
+-        }
+-
+-        /** The identity of the icon an entry shows: the stored bitmap file of the
+-         * shortcut (its file name alone), or null while the shortcut has none. The
+-         * launcher icon caches key an entry by its component and never re-decode an
+-         * unchanged one, so the identity rides the component: the bitmap the
+-         * shortcut service re-stores under a new file name (a re-published icon, or
+-         * one that arrives after the first listing, the save being asynchronous)
+-         * names a component no cache has seen, and the publisher's icon always
+-         * reaches the list. L59. */
+-        private static String linuxAppIconStamp(ShortcutInfo shortcut) {
+-            final String path = shortcut.getBitmapPath();
+-            if (path == null || path.isEmpty()) {
+-                return null;
+-            }
+-            return path.substring(path.lastIndexOf('/') + 1);
++            return isLinuxAppActivity(info)
++                    ? LinuxAppEntryIdentity.shortcutId(info.name, LINUX_APPS_LAUNCH_ACTIVITY,
++                            LINUX_APPS_ID_MARKER)
++                    : null;
++        }
++
++        /** The identity of the decoded icon an entry shows (L59). The launcher copy of a
++         * shortcut carries no bitmap path (CLONE_REMOVE_FOR_LAUNCHER drops it), so the
++         * stamp digests the pixels the service decoded itself. */
++        private static String linuxAppIconStamp(Bitmap bitmap) {
++            final ByteBuffer pixels = ByteBuffer.allocate(bitmap.getByteCount());
++            bitmap.copyPixelsToBuffer(pixels);
++            return LinuxAppEntryIdentity.iconStamp(pixels.array(), bitmap.getWidth(),
++                    bitmap.getHeight());
+         }
+ 
+         /** True when the activity is a holder the manifest declares for the shortcuts. */
+@@ -782,8 +762,9 @@ public class LauncherAppsService extends SystemService {
+             }
+         }
+ 
+-        /** The icon a Linux app entry shows: the PNG the shortcut publisher stored. */
+-        private Icon linuxAppIcon(ShortcutInfo shortcut, UserHandle user,
++        /** The icon a Linux app entry shows: the PNG the shortcut publisher stored, null
++         * while it is not readable (the entry is then not listed, never with a fallback). */
++        private Bitmap linuxAppIcon(ShortcutInfo shortcut, UserHandle user,
+                 String callingPackage) {
+             final int userId = user.getIdentifier();
+             final ParcelFileDescriptor pfd;
+@@ -799,9 +780,7 @@ public class LauncherAppsService extends SystemService {
+                 return null;
+             }
+             try (pfd) {
+-                final Bitmap bitmap = BitmapFactory.decodeFileDescriptor(
+-                        pfd.getFileDescriptor());
+-                return bitmap == null ? null : Icon.createWithBitmap(bitmap);
++                return BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor());
+             } catch (IOException | RuntimeException exception) {
+                 Slog.w(TAG, "The icon of shortcut " + shortcut.getId()
+                         + " cannot decode: " + exception);
+@@ -865,9 +844,17 @@ public class LauncherAppsService extends SystemService {
+                         || !shortcut.getCategories().contains(LINUX_APPS_CATEGORY)) {
+                     continue;
+                 }
++                // Never an entry with a fallback icon: no readable icon, no entry.
++                final Bitmap iconBitmap = linuxAppIcon(shortcut, user, callingPackage);
++                if (iconBitmap == null) {
++                    continue;
++                }
+                 final ActivityInfo info = new ActivityInfo();
+                 info.packageName = LINUX_APPS_PACKAGE;
+-                info.name = linuxAppClassName(shortcut.getId(), linuxAppIconStamp(shortcut));
++                // The icon identity rides the class: a launcher icon cache keys an entry by
++                // its component, so only a changed icon renames it (L59).
++                info.name = LinuxAppEntryIdentity.className(LINUX_APPS_LAUNCH_ACTIVITY,
++                        LINUX_APPS_ID_MARKER, shortcut.getId(), linuxAppIconStamp(iconBitmap));
+                 info.exported = true;
+                 info.enabled = true;
+                 info.nonLocalizedLabel = shortcut.getShortLabel().toString();
+@@ -878,7 +865,7 @@ public class LauncherAppsService extends SystemService {
+                                 : new IncrementalStatesInfo(false /* isLoading */,
+                                         0 /* progress */, 0 /* loadingCompletedTime */),
+                         user, supportsMultiInstance(mIPM, component, userId),
+-                        linuxAppIcon(shortcut, user, callingPackage)));
++                        Icon.createWithBitmap(iconBitmap)));
+             }
+             return new ParceledListSlice<>(entries); // never a holder
+         }
+diff --git a/services/core/java/com/android/server/pm/LinuxAppEntryIdentity.java b/services/core/java/com/android/server/pm/LinuxAppEntryIdentity.java
+new file mode 100644
+index 000000000..bc672f904
+--- /dev/null
++++ b/services/core/java/com/android/server/pm/LinuxAppEntryIdentity.java
+@@ -0,0 +1,91 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++
++package com.android.server.pm;
++
++import java.nio.ByteBuffer;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
++
++/**
++ * The identity of a Linux app launcher entry (L59), with no Android type so it runs
++ * on any JDK. A launcher icon cache keys an entry by its component and never
++ * re-decodes an unchanged one, so the component carries the identity of the icon:
++ * a digest of the pixels the service decoded. The launcher copy of a shortcut has
++ * no bitmap path (the shortcut service removes it), so nothing but the decoded icon
++ * can name it. The same icon gives the same class (a re-publish keeps the home
++ * screen placement), another icon gives another class.
++ */
++final class LinuxAppEntryIdentity {
++    private static final int STAMP_BYTES = 8;
++    private static final char[] HEX = "0123456789abcdef".toCharArray();
++
++    private LinuxAppEntryIdentity() {
++    }
++
++    /** The stamp of the decoded icon, null when there are no pixels (no icon, no entry). */
++    static String iconStamp(byte[] pixels, int width, int height) {
++        if (pixels == null || pixels.length == 0) {
++            return null;
++        }
++        final MessageDigest digest;
++        try {
++            digest = MessageDigest.getInstance("SHA-256");
++        } catch (NoSuchAlgorithmException exception) {
++            throw new IllegalStateException(exception);
++        }
++        digest.update(ByteBuffer.allocate(2 * Integer.BYTES).putInt(width).putInt(height).array());
++        digest.update(pixels);
++        final byte[] sum = digest.digest();
++        final StringBuilder stamp = new StringBuilder(2 * STAMP_BYTES);
++        for (int i = 0; i < STAMP_BYTES; i++) {
++            stamp.append(HEX[(sum[i] >> 4) & 0xf]).append(HEX[sum[i] & 0xf]);
++        }
++        return stamp.toString();
++    }
++
++    /** The class name of the entry of shortcut [id], the [stamp] last when there is one. */
++    static String className(String holder, char marker, String id, String stamp) {
++        return holder + marker + id + (stamp == null ? "" : String.valueOf(marker) + stamp);
++    }
++
++    /** The shortcut id an entry class names, null for anything that is not an entry. */
++    static String shortcutId(String name, String holder, char marker) {
++        if (name == null || !name.startsWith(holder + marker)) {
++            return null;
++        }
++        final String rest = name.substring(holder.length() + 1);
++        // The stamp is lower-case hex behind the last marker; an id may hold markers.
++        final int last = rest.lastIndexOf(marker);
++        if (last > 0 && isStamp(rest, last + 1)) {
++            return rest.substring(0, last);
++        }
++        return rest.isEmpty() ? null : rest;
++    }
++
++    private static boolean isStamp(String rest, int from) {
++        if (rest.length() - from != 2 * STAMP_BYTES) {
++            return false;
++        }
++        for (int i = from; i < rest.length(); i++) {
++            if (Character.digit(rest.charAt(i), 16) < 0 || Character.isUpperCase(rest.charAt(i))) {
++                return false;
++            }
++        }
++        return true;
++    }
++}

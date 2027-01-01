@@ -295,6 +295,29 @@ repository because Alpine's `mesa-vulkan-freedreno` 26.3.2 (v3.25, read from the
 2026-12-27) is built with `-Dfreedreno-kmds=msm,virtio` and carries no KGSL backend: the
 flags the device run of L1 proved are the recipe's.
 
+### pkexec answered by the device credential (L69)
+
+The image installs `polkit` explicitly, and `pkexec` asks the same person as `sudo` (L67):
+`/etc/pam.d/polkit-1` is exactly the `pam-sudo` stack (`auth required pam_pc_auth.so`,
+`password required pam_deny.so`, a required `session` line), so one Android prompt stands for
+one `pkexec`, and no Linux password window exists. The vendor `usr/lib/pam.d/polkit-1`
+(`pam_unix`) stays in place: libpam reads `/etc/pam.d` first, and the suite proves it.
+`/etc/polkit-1/rules.d/00-pc-auth.rules` (`root:polkitd`, 0640) names the `sudo` group as the
+administrators (`addAdminRule`) and answers `AUTH_ADMIN` for `org.freedesktop.policykit.exec`
+and for every action whose installed policy default is `auth_admin_keep` or `auth_self_keep`
+(the list is read from `usr/share/polkit-1/actions/*.policy` at build time): no cached approval,
+never `YES`. The rules of the packages are untouched; the file sorts first because the first
+matching rule wins and `/etc/polkit-1/rules.d` is read before `/usr/share/polkit-1/rules.d`.
+`image/verify-image.sh` asserts the exact stack, no `pam_unix`/`include`, the file, its owner,
+its mode and its sorting position, the coverage of every `*_keep` action, that no other rules
+file answers `policykit.exec`, and that `polkit-agent-helper.socket` is not enabled. It also
+reports whether `pkttyagent` is in the image (Alpine's polkit 128 ships `/usr/bin/pkttyagent`).
+`bash modules/linux/tests/l69/test.sh` runs the real `gen_steps.py` step and the verify mutations,
+then a live polkitd in `alpine:3.25` (the polkit of the pmOS v26.12 pairing) with a fixture
+user: the computed results, the ordering against a later `YES`, libpam precedence and one broker
+request per `pkexec`. Not covered: prompts from graphical applications (a separate design, never
+by dropping `not_visible`) and the device itself: console checks stay on the ticket.
+
 ## The container shipped in the ROM (L37)
 
 The ROM embeds the image. `.github/workflows/image.yml` assembles it on every channel roll
