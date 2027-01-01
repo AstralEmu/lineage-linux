@@ -94,6 +94,12 @@ jobs:
         run: L58_CACHE="$RUNNER_TEMP/l58-pins" bash modules/linux/tests/l58/test.sh
       - name: the double tap of a finger (L68)
         run: L68_CACHE="$RUNNER_TEMP/l68-pins" bash modules/linux/tests/l68/test.sh
+      # The suite starts the real daemon (built from the pin with the patches), so it needs the
+      # zstd headers the daemon links against.
+      - name: the sudo of the containers and the sockets init hands the daemon (L67)
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libzstd-dev
+          L67_CACHE="$RUNNER_TEMP/l67-pins" bash modules/linux/tests/l67/test.sh
       # The platform policy needs a newer checkpolicy than the runner's distro release ships, so the
       # test runs in the moving ubuntu:rolling image.
       - name: the enforcing SELinux policy and the targeted exemptions (L18)
