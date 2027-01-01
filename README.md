@@ -292,8 +292,20 @@ profile installs `vulkan-loader`, `vulkan-tools` and the `turnip-kgsl` driver pa
 the project apk repository (0017 and above; the image adds the two distro packages and the
 driver when that repository is enabled). The driver is a package of the project apk
 repository because Alpine's `mesa-vulkan-freedreno` 26.3.2 (v3.25, read from the package
-2026-12-27) is built with `-Dfreedreno-kmds=msm,virtio` and carries no KGSL backend: the
-flags the device run of L1 proved are the recipe's.
+2026-12-27) is built with `-Dfreedreno-kmds=msm,virtio` and carries no KGSL backend. The recipe
+(`apk-repo/turnip-kgsl/APKBUILD`) builds the tip of Mesa's main branch, resolved at build
+time by `apk-repo/apkrepo.py` (no version pinned; the package version is the base version plus
+`_git` and the commit time), with the full upstream GPU table (A6xx, A7xx, A8xx) and
+`-Dfreedreno-kmds=msm,kgsl` (msm stays so that libdrm and the window system integration are
+built). The only patch source is the public Banners-Turnip repository, through the reviewed
+allow list `apk-repo/turnip-kgsl/banners-patches.list`: each file is fetched at build time,
+refused if its SHA-256 is not the reviewed one, and none of its shell scripts runs. The list
+holds the per-patch table of the GPUs touched and the kept or dropped verdict (one patch kept,
+`kgsl-drm-node.patch`; the others force values on every device, are unverified, or rewrite the
+A8xx table). OpenGL goes through Zink: `/etc/profile.d/turnip-zink.sh` sets
+`MESA_LOADER_DRIVER_OVERRIDE=zink` when the host exposes `/dev/kgsl-3d0`. The package
+installs `/usr/share/doc/turnip-kgsl/build-report.txt` (Mesa commit, patches applied or
+skipped). Not proven: the build on CI and any run on a device.
 
 ### pkexec answered by the device credential (L69)
 

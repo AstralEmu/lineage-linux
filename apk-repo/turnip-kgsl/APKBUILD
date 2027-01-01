@@ -2,19 +2,33 @@
 # turnip-kgsl: Mesa's Turnip Vulkan driver for the Adreno GPU, built with the
 # KGSL kernel-mode driver, for the containers of the ROM (L55).
 #
-# What rolls: the newest Mesa release tarball the archive.mesa3d.org index
-# lists (its pattern reads release names only, so a release candidate is
-# skipped); apkrepo.py resolve writes the "resolved" block below at build
-# time, and nothing of upstream is pinned here.
+# What rolls: the tip of Mesa's main branch, read from the git server at build
+# time; apkrepo.py resolve writes the "resolved" block below (version, commit,
+# source hash, patches) and nothing of upstream is pinned here. The Turnip
+# tree is the upstream one, with every GPU of its table (A6xx, A7xx, A8xx).
+#
+# Patches: the public Banners-Turnip repository is the only patch source, and
+# only the files of banners-patches.list (each reviewed, each verified by its
+# SHA-256 when fetched, the list carries the per-patch table of the GPUs
+# touched and the kept or dropped verdict). Files that are named in that list
+# and fail to apply to the Mesa of the day are skipped, recorded in the report
+# installed with the package, and the driver is built without them.
+# Dropped after review, see the list for each reason: barrier_waves_late.py,
+# mr46926_d32s8_narrow.py, force_sysmem_no_autotuner.patch,
+# apply_mtr_gmem_force.py, apply_mtr_pwr_max.py, a8xx_gen8.patch, 8g2_oneui.py.
 #
 # Why the project builds it: the distribution package mesa-vulkan-freedreno
 # of Alpine v3.25 (26.3.2, read from the package 2026-12-27) is built with
 # -Dfreedreno-kmds=msm,virtio and its libvulkan_freedreno.so carries no
 # /dev/kgsl-3d0; the Adreno of the Thor exposes only that node, so the
-# container needs the KGSL backend. The flags are the ones
-# gpu/build-turnip.sh (L1) proved rendering on the device, and the ICD file is
-# the one that run installed (the loader of the container reads
-# /usr/share/vulkan/icd.d).
+# container needs the KGSL backend. msm stays beside kgsl: with kgsl alone
+# meson drops libdrm and the DRM part of the window system integration, and
+# vkCreateSwapchainKHR reaches compiled-out code (Banners-Turnip
+# build_turnip_linux.sh). The ICD file is the one the L1 device run
+# installed (the loader of the container reads /usr/share/vulkan/icd.d).
+#
+# OpenGL: turnip-zink.sh selects Zink (the OpenGL driver of mesa-dri-gallium
+# over Vulkan) when the host exposes /dev/kgsl-3d0.
 #
 # The package lives in https://astralemu.github.io/lineage-linux/apk/aarch64/
 # and the distro image installs it with the Vulkan loader and tools
@@ -22,35 +36,71 @@
 
 # >>> resolved
 pkgver=
+_mesa_commit=
 _mesa_url=
 _mesa_sha512=
+_banner_patches=
+_banner_source=
+_banner_sums=
 # <<< resolved
 
 pkgname=turnip-kgsl
 pkgrel=0
-pkgdesc="Turnip Vulkan driver for Adreno with the KGSL kernel-mode driver"
+pkgdesc="Turnip Vulkan driver for Adreno with the KGSL kernel-mode driver (Mesa main)"
 url="https://www.mesa3d.org"
 arch="aarch64"
 license="MIT"
-depends="vulkan-loader"
-makedepends="meson ninja bison flex py3-mako py3-yaml py3-packaging libdrm-dev zlib-dev glslang"
+depends="vulkan-loader mesa-dri-gallium"
+makedepends="meson ninja git patch bison flex py3-mako py3-yaml py3-packaging libdrm-dev zlib-dev glslang expat-dev wayland-dev wayland-protocols libxcb-dev libx11-dev libxshmfence-dev libxext-dev libxfixes-dev libxrandr-dev"
 options="!check"
 source="freedreno_icd.kgsl.json
-	mesa-$pkgver.tar.xz::$_mesa_url"
+	turnip-zink.sh
+	mesa-$pkgver.tar.gz::$_mesa_url
+	$_banner_source"
 sha512sums="
 b811eeef295933e8ced7620c6a16be471bf010f7af0749db22d9cb45c1e377c814698f0e6e009b114e43be8685a90129474415945dc05ff28e23e35b6c2f9103  freedreno_icd.kgsl.json
-	$_mesa_sha512  mesa-$pkgver.tar.xz
+f7666979deadf7949ac4e973914aa9980377b1e86cfff1c153f11af0fd0bf81fbf8eeb8134a4c9f5536d5b3d7bb2e1a49f664d630314b40cf4506b3827ff2bcc  turnip-zink.sh
+$_mesa_sha512  mesa-$pkgver.tar.gz
+$_banner_sums
 "
 builddir="$srcdir/mesa-$pkgver"
 
+prepare() {
+	cd "$builddir"
+	# A patch that does not apply to this Mesa is undone whole and recorded:
+	# the driver does not depend on any of them to build.
+	git init -q .
+	git add -A
+	git -c user.name=turnip-kgsl -c user.email=build@turnip-kgsl commit -q -m "mesa $_mesa_commit"
+	{
+		echo "mesa commit: $_mesa_commit"
+		echo "mesa version: $pkgver"
+	} > "$srcdir/build-report.txt"
+	for p in $_banner_patches; do
+		case $p in
+		*.patch) cmd="patch -p1 -N --fuzz=3 --no-backup-if-mismatch -i $srcdir/$p" ;;
+		*.py) cmd="python3 -I $srcdir/$p" ;;
+		*) echo "turnip-kgsl: unknown patch kind $p" >&2; return 1 ;;
+		esac
+		if $cmd; then
+			echo "applied: $p" >> "$srcdir/build-report.txt"
+		else
+			echo "SKIPPED (does not apply to this Mesa): $p" | tee -a "$srcdir/build-report.txt" >&2
+			git checkout -q -- .
+			git clean -fdq
+		fi
+	done
+	python3 -c "compile(open('src/freedreno/common/freedreno_devices.py').read(), 'f', 'exec')"
+}
+
 build() {
 	meson setup --prefix=/usr build \
-		-Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl \
-		-Dgallium-drivers= -Dplatforms= -Dbuild-tests=false \
+		-Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm,kgsl \
+		-Dgallium-drivers= -Dplatforms=wayland,x11 -Dbuild-tests=false \
 		-Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
-		-Dopengl=false -Dllvm=disabled -Dgallium-rusticl=false \
-		-Dvideo-codecs= -Dzstd=disabled \
-		-Dvalgrind=disabled -Dshader-cache=disabled -Dtools=
+		-Dopengl=false -Dgbm=disabled -Dllvm=disabled -Dgallium-rusticl=false \
+		-Dvulkan-layers= -Dvideo-codecs= -Dzstd=disabled \
+		-Dvalgrind=disabled -Dxmlconfig=disabled -Dtools=
 	meson compile -C build
 }
 
@@ -64,4 +114,7 @@ package() {
 		"$pkgdir"/usr/share/vulkan/icd.d/*_icd.*.aarch64.json
 	install -D -m 644 "$srcdir/freedreno_icd.kgsl.json" \
 		"$pkgdir/usr/share/vulkan/icd.d/freedreno_icd.kgsl.json"
+	install -D -m 644 "$srcdir/turnip-zink.sh" "$pkgdir/etc/profile.d/turnip-zink.sh"
+	install -D -m 644 "$srcdir/build-report.txt" \
+		"$pkgdir/usr/share/doc/$pkgname/build-report.txt"
 }
