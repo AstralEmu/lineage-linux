@@ -90,6 +90,7 @@ for relative in (
     "services/core/java/com/android/server/pm/PcWaylandLaunchers.java",
     "services/core/java/com/android/server/wm/ActivityTaskManagerService.java",
     "services/core/java/com/android/server/pm/LauncherAppsService.java",
+    "services/core/java/com/android/server/pm/LinuxAppEntryIdentity.java",
     "core/java/android/content/pm/LauncherActivityInfoInternal.java",
     "core/java/android/content/pm/LauncherActivityInfo.java",
 ):
@@ -125,5 +126,17 @@ git -C "${chain}" apply "${root}/modules/linux/patches/frameworks/0001-launcher-
 if git -C "${chain}" apply --check "${work}/stale-0002.patch" >/dev/null 2>&1; then
     die "a stale plain-start patch was accepted"
 fi
+
+# The entry identity rule, run for real: the class the patch adds is compiled with
+# the host JDK and the harness drives it (nominal, edge, error). The launcher
+# copy of a shortcut has no bitmap path, so the stamp comes from the pixels.
+command -v javac >/dev/null || die "javac is missing: the identity harness cannot run"
+idsrc=services/core/java/com/android/server/pm/LinuxAppEntryIdentity.java
+[ -f "${patched}/${idsrc}" ] || die "the patched tree has no ${idsrc}"
+mkdir -p "${work}/identity"
+javac -d "${work}/identity" "${patched}/${idsrc}" "${here}/IdentityHarness.java" \
+    || die "the entry identity does not compile"
+java -cp "${work}/identity" com.android.server.pm.IdentityHarness \
+    || die "the entry identity harness failed"
 
 echo "l48: ok"
