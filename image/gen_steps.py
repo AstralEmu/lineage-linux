@@ -10,6 +10,38 @@ import argparse
 import json
 
 
+def polkit_config(http_base):
+    # L69: pkexec of the container is answered like sudo (L67): the polkit-1 service gets
+    # exactly the pam-sudo stack, and the rules force AUTH_ADMIN on pkexec and on every
+    # action a vendor policy would cache, so one approval stands for one command and
+    # nothing is ever answered YES. The action ids come from the installed vendor policies;
+    # the file is 00- so it sorts first: the first matching rule of the engine wins.
+    w = "wget -q " + http_base.rstrip("/") + "/share/"
+    return (
+        "; mkdir -p /build/etc/polkit-1/rules.d"
+        "; " + w + "pam-sudo -O /build/etc/pam.d/polkit-1"
+        "; ids=$(awk '/^[[:space:]]*<action[ >]/"
+        ' { match($0, /id="[^"]*"/); if (RSTART) id = substr($0, RSTART + 4, RLENGTH - 5) }'
+        ' />(auth_admin|auth_self)_keep</ { if (id != "") { print id; id = "" } }'
+        "' /build/usr/share/polkit-1/actions/*.policy | sort -u)"
+        "; { printf '%s\\n'"
+        " '// L69: pkexec and every *_keep action ask the device credential again, every time.'"
+        " 'polkit.addAdminRule(function(action, subject) { return [\"unix-group:sudo\"]; });'"
+        " ''"
+        " 'polkit.addRule(function(action, subject) {'"
+        " '  var a = {'"
+        " '    \"org.freedesktop.policykit.exec\": 1,'"
+        ' ; for i in $ids; do printf \'    "%s": 1,\\n\' "$i"; done'
+        " ; printf '%s\\n'"
+        " '  };'"
+        " '  if (action.id in a) { return polkit.Result.AUTH_ADMIN; }'"
+        " '})' ; } > /build/etc/polkit-1/rules.d/00-pc-auth.rules"
+        "; chown 0:$(awk -F: '$1 == \"polkitd\" { print $3 }' /build/etc/group)"
+        " /build/etc/polkit-1/rules.d/00-pc-auth.rules"
+        "; chmod 0640 /build/etc/polkit-1/rules.d/00-pc-auth.rules;"
+    )
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", required=True, help="steps.json to write")
@@ -56,7 +88,8 @@ def main():
         "; chmod 440 /build/etc/sudoers.d/50-pc-auth"
         "; " + w + "pam-sudo -O /build/etc/pam.d/sudo"
         "; [ -f /build/etc/machine-id ] || : > /build/etc/machine-id"
-        "; apk --root /build update > /hostshare/apk-update.log 2>&1;"
+        "; apk --root /build update > /hostshare/apk-update.log 2>&1"
+        + polkit_config(args.http_base)
     )
     if args.flatpak_remote_url:
         # the remote is recorded by the flatpak of the rootfs itself, in its chroot: the
@@ -97,4 +130,5 @@ def main():
     print("steps written: " + args.out + " (" + str(len(steps)) + " steps)")
 
 
-main()
+if __name__ == "__main__":
+    main()
