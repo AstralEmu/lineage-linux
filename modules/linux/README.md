@@ -176,7 +176,7 @@ Or from the command line, on a synced tree:
 The module carries its own tests under `tests/`: `tests/kernel/test.sh`
 (kernel fragment and its merge), `tests/l6`, `tests/l7`, `tests/l8`,
 `tests/l9`, `tests/l10`, `tests/l11`, `tests/l13`, `tests/l14`, `tests/l18`,
-`tests/l35`, `tests/l40`, `tests/l48`, `tests/l53`, `tests/l65` (SELinux: the enforcing policy of pc-containerd, its six targeted
+`tests/l35`, `tests/l40`, `tests/l48`, `tests/l53`, `tests/l67` (the sudo of the containers: the PAM module, the image checks and the real daemon built from the pin, started with the sockets the way init hands them over, as `ANDROID_SOCKET_<name>` with every non-alphanumeric character of the name as `_`), `tests/l65` (SELinux: the enforcing policy of pc-containerd, its six targeted
 neverallow exemptions on the platform and the refusal regressions) and the container
 definitions `tests/Containerfile.l*`. Run one from the repository root, for
 example `bash modules/linux/tests/kernel/test.sh`; CI runs the same scripts. The

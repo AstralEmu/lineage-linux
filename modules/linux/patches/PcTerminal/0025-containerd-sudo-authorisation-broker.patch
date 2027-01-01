@@ -875,7 +875,7 @@ index f06fde1..82bf038 100644
  {
  	signal(SIGCHLD, SIG_IGN); /* connection processes reap themselves */
  	for (;;) {
-@@ -181,20 +327,41 @@ static int serve(int listener, struct server *s)
+@@ -181,20 +327,52 @@ static int serve(int listener, struct server *s)
  			continue;
  		if (fd < 0)
  			return 1;
@@ -905,14 +905,25 @@ index f06fde1..82bf038 100644
 -/* init creates and binds /dev/socket/pc-containerd (pc-containerd.rc); listening is the service's job.
 - * init publishes it with every non-alphanumeric character of the name as "_". */
 -static int open_init_socket(void)
++/* init publishes a descriptor as ANDROID_SOCKET_<name> with every non-alphanumeric character of
++ * the name as "_" (system/core/init/service_utils.cpp, Descriptor::Publish): the socket pc-auth
++ * is ANDROID_SOCKET_pc_auth and pc-containerd is ANDROID_SOCKET_pc_containerd. */
++static char init_name_char(char c)
++{
++	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ? c : '_';
++}
++
 +/* init creates and binds /dev/socket/<name> (the .rc line of the service); listening is the
 + * service's job. init publishes it with every non-alphanumeric character of the name as "_". */
 +static int open_init_named(const char *name)
  {
 -	const char *env = getenv("ANDROID_SOCKET_pc_containerd");
 -	int fd = env ? atoi(env) : -1;
-+	char env[64];
-+	snprintf(env, sizeof env, "ANDROID_SOCKET_%s", name);
++	char env[64] = "ANDROID_SOCKET_";
++	size_t n = strlen(env);
++	for (; *name && n + 1 < sizeof env; name++)
++		env[n++] = init_name_char(*name);
++	env[n] = '\0';
 +	const char *value = getenv(env);
 +	int fd = value ? atoi(value) : -1;
  	return fd >= 0 && !listen(fd, 8) ? fd : -1;
@@ -924,7 +935,7 @@ index f06fde1..82bf038 100644
  
  static int open_path_socket(const char *path)
  {
-@@ -276,5 +443,26 @@ int main(int argc, char **argv)
+@@ -276,5 +454,26 @@ int main(int argc, char **argv)
  	}
  	if ((env->external_root || env->sys) && !is_rootless && fork() == 0)
  		watch_media(&s);
@@ -1163,7 +1174,7 @@ new file mode 100644
 index 0000000..b7940d2
 --- /dev/null
 +++ b/containerd/tests/test_auth.py
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,257 @@
 +"""The sudo authorisation against the real broker (PROTOCOL.md, "Sudo authorisation").
 +
 +Spawns pc-containerd with a control socket and a pc-auth socket, serves the sudo channel of
@@ -1365,6 +1376,58 @@ index 0000000..b7940d2
 +        send_json(ctl, {"id": 2, "cmd": "auth_result", "nonce": nonce, "ok": True})
 +        read_json(ctl)
 +        self.assertEqual({"v": 1, "nonce": nonce, "ok": True}, read_json(first))
++
++
++class InitSocketTest(unittest.TestCase):
++    """The sockets of the .rc reach the daemon the way init hands them over: a descriptor
++    published as ANDROID_SOCKET_<name> with every non-alphanumeric character of the name as "_"
++    (system/core/init/service_utils.cpp, Descriptor::Publish). The socket "pc-auth" is
++    ANDROID_SOCKET_pc_auth and "pc-containerd" is ANDROID_SOCKET_pc_containerd, never the
++    hyphenated spelling: a daemon that reads another name finds no socket and exits."""
++
++    def connect_when_listening(self, proc, path):
++        for _ in range(200):
++            self.assertIsNone(proc.poll(), "pc-containerd exited %s" % proc.poll())
++            try:
++                return connect(path)
++            except ConnectionRefusedError:  # bound by init, not yet listening
++                time.sleep(0.02)
++        self.fail("nothing listens on %s" % path)
++
++    def test_the_daemon_serves_both_sockets_init_created(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        root = Path(tmp.name)
++        for d in ("linux", "media/0", "wayland", "cgroup"):
++            (root / d).mkdir(parents=True)
++        bound = []
++        for name in ("sock", "auth"):
++            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++            sock.bind(str(root / name))
++            bound.append(sock)
++        env = dict(os.environ,
++                   ANDROID_SOCKET_pc_containerd=str(bound[0].fileno()),
++                   ANDROID_SOCKET_pc_auth=str(bound[1].fileno()))
++        proc = subprocess.Popen([str(EXE), "--root", str(root), "--rootless"], env=env,
++                                pass_fds=[s.fileno() for s in bound])
++        self.addCleanup(proc.wait)
++        self.addCleanup(proc.kill)
++        for sock in bound:
++            sock.close()
++        ctl = self.connect_when_listening(proc, str(root / "sock"))
++        send_json(ctl, {"id": 1, "cmd": "auth_serve"})
++        self.assertEqual({"id": 1, "ok": True}, read_json(ctl))
++        nonce = "0011223344556677889900aabbccddee"
++        module = self.connect_when_listening(proc, str(root / "auth"))
++        module.sendall(json.dumps({"v": 1, "nonce": nonce, "tty": "pts/3"}).encode() + b"\n")
++        ctl.settimeout(5)
++        data = b""
++        while not data.endswith(b"\n"):
++            data += ctl.recv(4096)
++        self.assertEqual(nonce, json.loads(data)["nonce"])
++        send_json(ctl, {"id": 2, "cmd": "auth_result", "nonce": nonce, "ok": True})
++        read_json(ctl)
++        self.assertEqual({"v": 1, "nonce": nonce, "ok": True}, read_json(module))
 +
 +
 +if __name__ == "__main__":
