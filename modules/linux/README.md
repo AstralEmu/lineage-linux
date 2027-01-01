@@ -58,12 +58,17 @@ Which entries publish is the rule of the publisher
   PcWayland's own app list (the desktop mode's app view) follows the same rule
   as the published plan, so every launcher and the compositor name the same
   set. No package is named: the rule reads the Categories vocabulary and the
-  canonical desktop id. The icon an entry shows follows the shortcut's stored
-  bitmap too (0004-launcher-entry-icon-identity.patch, L59): the entry class
-  carries the bitmap file name (the icon identity), the shared entry id parses
-  it off so starts still reach the same shortcut, and a changed, deleted or
-  late-stored bitmap renames the entry, so no launcher icon cache, which keys
-  an entry by its component, can keep the first generic fallback it drew.
+  canonical desktop id. The icon an entry shows follows the icon the service
+  decoded (0004 and 0005-launcher-entry-icon-from-pixels.patch, L59): the
+  launcher copy of a shortcut has no bitmap path, so the entry class carries a
+  digest of the decoded pixels (the icon identity), the shared entry id parses
+  it off so starts still reach the same shortcut. A re-publish of the same
+  icon keeps the component (the home-screen placement stays), a changed icon
+  renames it, so no launcher icon cache, which keys an entry by its component,
+  keeps the first glyph it drew; an entry whose icon is not readable is not
+  listed at all, never with a fallback. The first list after this patch renames
+  every entry once (unstamped class to stamped class), so a shortcut the user
+  already placed on a home screen is lost once.
  `frameworks` sits at the lineage-24.0 commit the patch was written
   against; before the first publication the manifest entries stand, and the
   source has `product_modules: false` in the contract: its Soong modules are
