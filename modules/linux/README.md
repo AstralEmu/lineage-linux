@@ -58,7 +58,12 @@ Which entries publish is the rule of the publisher
   PcWayland's own app list (the desktop mode's app view) follows the same rule
   as the published plan, so every launcher and the compositor name the same
   set. No package is named: the rule reads the Categories vocabulary and the
-  canonical desktop id.
+  canonical desktop id. The icon an entry shows follows the shortcut's stored
+  bitmap too (0004-launcher-entry-icon-identity.patch, L59): the entry class
+  carries the bitmap file name (the icon identity), the shared entry id parses
+  it off so starts still reach the same shortcut, and a changed, deleted or
+  late-stored bitmap renames the entry, so no launcher icon cache, which keys
+  an entry by its component, can keep the first generic fallback it drew.
  `frameworks` sits at the lineage-24.0 commit the patch was written
   against; before the first publication the manifest entries stand, and the
   source has `product_modules: false` in the contract: its Soong modules are
@@ -122,7 +127,16 @@ Which entries publish is the rule of the publisher
   already cover and the gamepad probe asks the event node instead of
   capabilities/key, and the neverallow guard (neverallow_guard.py) keeps every
   other platform neverallow line the pin's own, the six documented exemptions
-  of 0001 apart.
+  of 0001 apart. The fourth console pass of ROM 8ff98df (2026-12-31 23:28,
+  Enforcing) grants the setns handles of the open shell: open_namespaces
+  (PcTerminal pin containerd/src/sysops_linux.c:518-633) opens
+  /proc/<pid>/ns/<ns> O_RDONLY before every setns, the inodes now carry the
+  nsfs type the genfscon of the second pass created, and the
+  nine { read } records (audit 41-49, six inodes) answer with { open read }
+  on the type: an open(O_RDONLY) needs the pair, the kernel checks read before
+  open so the denied read is the record that appears, and 0001 already granted
+  the same files { open read } while they fell to unlabeled
+  (S51 in tests/l66, 50 checks now).
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).

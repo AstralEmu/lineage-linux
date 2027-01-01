@@ -132,6 +132,26 @@ MARKS = (
         "services/core/java/com/android/server/pm/PcWaylandLaunchers.java",
         "MODE_BACKGROUND_ACTIVITY_START_SYSTEM_DEFINED",
     ),
+    (
+        "the entry class carries the icon identity",
+        "services/core/java/com/android/server/pm/LauncherAppsService.java",
+        "info.name = linuxAppClassName(shortcut.getId(), linuxAppIconStamp(shortcut));",
+    ),
+    (
+        "the icon identity is the stored bitmap name",
+        "services/core/java/com/android/server/pm/LauncherAppsService.java",
+        "return path.substring(path.lastIndexOf('/') + 1);",
+    ),
+    (
+        "the entry id is free of the icon identity",
+        "services/core/java/com/android/server/pm/LauncherAppsService.java",
+        "final int second = rest.indexOf(LINUX_APPS_ID_MARKER);",
+    ),
+    (
+        "the entry id ignores a second marker",
+        "services/core/java/com/android/server/pm/LauncherAppsService.java",
+        "return second < 0 ? rest : rest.substring(0, second);",
+    ),
 )
 
 
