@@ -46,8 +46,60 @@ FMT_SHA = "c" * 40
 VIXL_SHA = "d" * 40
 STEAMRT_VERSION = "4.0.20261110.268882"
 LAUNCHER_VERSION = "1.0.0.87"
-MESA_VERSION = "26.3.2"
-MESA_TARBALL = b"mesa-source-fixture"
+MESA_DATE = "2027-01-01T12:34:56+00:00"
+MESA_PKGVER = "27.0.0_git202701011234"
+BANNERS_FILES = {
+    "patches/linux/kgsl-drm-node.patch": b"drm-node-fixture",
+    "patches/common/mr46551_vpc_typos.py": b"vpc-fixture",
+}
+BANNERS_LIST = "".join(
+    f"{hashlib.sha256(data).hexdigest()}  {path}\n"
+    for path, data in BANNERS_FILES.items()
+)
+_MESA_TMP = None
+
+
+def git_env():
+    return {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "GIT_AUTHOR_DATE": MESA_DATE,
+        "GIT_COMMITTER_DATE": MESA_DATE,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+    }
+
+
+def make_mesa_repo(root, version="27.0.0-devel\n"):
+    """A local git repository standing for the main branch of Mesa."""
+    repo = Path(root) / "mesa"
+    env = git_env()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
+    (repo / "VERSION").write_text(version)
+    (repo / "meson.build").write_text("project('mesa')\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=env)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-q", "-m", "mesa"], check=True, env=env
+    )
+    return repo
+
+
+def setUpModule():
+    global _MESA_TMP
+    _MESA_TMP = tempfile.TemporaryDirectory()
+    repo = make_mesa_repo(_MESA_TMP.name)
+    apkrepo.MESA_GIT = "file://" + str(repo)
+
+
+def tearDownModule():
+    _MESA_TMP.cleanup()
+
+
+def write_banners_list(recipes):
+    (Path(recipes) / "turnip-kgsl" / apkrepo.BANNERS_LIST).write_text(BANNERS_LIST)
 
 
 def sha256(data):
@@ -107,15 +159,6 @@ def fex_responses():
             '<a href="steam_1.0.0.87.tar.gz">x</a>\n'
             '<a href="steam_latest.tar.gz">x</a>\n'
         ),
-        # The release candidates sit on the same index; the resolver pattern
-        # never matches them.
-        apkrepo.MESA_ARCHIVE: (
-            '<a href="mesa-26.2.7.tar.xz">x</a>\n'
-            '<a href="mesa-26.3.0.tar.xz">x</a>\n'
-            '<a href="mesa-26.1.0-rc1.tar.xz">x</a>\n'
-            '<a href="mesa-26.3.2.tar.xz">x</a>\n'
-            '<a href="mesa-23.0.0.tar.xz">x</a>\n'
-        ),
     }
     files = {
         urls["fex"]: FEX_TARBALL,
@@ -123,8 +166,9 @@ def fex_responses():
         urls["vixl"]: VIXL_TARBALL,
         urls["sdk"]: SDK_TARBALL,
         apkrepo.STEAMRT_BASE + "/" + apkrepo.SLR_TARBALL: SLR_TARBALL,
-        apkrepo.MESA_ARCHIVE + "/mesa-26.3.2.tar.xz": MESA_TARBALL,
     }
+    for path, data in BANNERS_FILES.items():
+        files[apkrepo.BANNERS_RAW + path] = data
     return responses, files
 
 
@@ -222,17 +266,116 @@ class ResolutionTest(unittest.TestCase):
         self.assertEqual(lines[3:5], pairs[2][1].splitlines())
         self.assertEqual(lines[5], pairs[3][1])
 
-    def test_mesa_version_is_the_newest_release_of_the_archive_index(self):
-        listing = (
-            '<a href="mesa-26.2.7.tar.xz">x</a>\n'
-            '<a href="mesa-26.3.0.tar.xz">x</a>\n'
-            '<a href="mesa-26.1.0-rc1.tar.xz">x</a>\n'
-            '<a href="mesa-26.1.0-rc2.tar.xz">x</a>\n'
-            '<a href="mesa-26.3.2.tar.xz">x</a>\n'
+    def test_mesa_snapshot_is_the_tip_of_main_of_the_git_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            snap = apkrepo.mesa_snapshot(apkrepo.run_git, tmp)
+            self.assertEqual(snap["pkgver"], MESA_PKGVER)
+            self.assertRegex(snap["commit"], "^[0-9a-f]{40}$")
+            tarball = Path(tmp) / f"mesa-{MESA_PKGVER}.tar.gz"
+            self.assertEqual(snap["alias"], tarball.name)
+            with tarfile.open(tarball) as archive:
+                names = archive.getnames()
+            self.assertIn(f"mesa-{MESA_PKGVER}/VERSION", names)
+            self.assertIn(f"mesa-{MESA_PKGVER}/meson.build", names)
+            self.assertEqual(list(Path(tmp).iterdir()), [tarball])
+
+    def test_mesa_snapshot_refuses_a_version_file_it_cannot_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_mesa_repo(tmp, version="not a version\n")
+            with (
+                patch.object(apkrepo, "MESA_GIT", "file://" + str(repo)),
+                self.assertRaisesRegex(apkrepo.ResolveError, "VERSION"),
+            ):
+                apkrepo.mesa_snapshot(apkrepo.run_git, tmp)
+
+    def test_mesa_snapshot_refuses_an_answer_that_is_not_a_commit(self):
+        def git(args, cwd=None):
+            return b"nothing useful\n"
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            self.assertRaisesRegex(apkrepo.ResolveError, "commit"),
+        ):
+            apkrepo.mesa_snapshot(git, tmp)
+
+    def test_mesa_snapshot_refuses_a_commit_time_that_is_not_a_number(self):
+        answers = {"rev-parse": b"a" * 40 + b"\n", "log": b"yesterday\n"}
+
+        def git(args, cwd=None):
+            return answers.get(args[0], b"")
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            self.assertRaisesRegex(apkrepo.ResolveError, "commit time"),
+        ):
+            apkrepo.mesa_snapshot(git, tmp)
+
+    def test_run_git_names_the_failed_command(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            self.assertRaisesRegex(
+                apkrepo.ResolveError, "git rev-parse no-such-rev failed"
+            ),
+        ):
+            apkrepo.run_git(["rev-parse", "no-such-rev"], cwd=tmp)
+        with (
+            patch.object(
+                apkrepo.subprocess, "run", side_effect=FileNotFoundError("git")
+            ),
+            self.assertRaisesRegex(apkrepo.ResolveError, "git init x failed: git"),
+        ):
+            apkrepo.run_git(["init", "x"])
+
+    def test_patch_list_is_parsed_and_validated(self):
+        digest = "a" * 64
+        text = f"# comment\n\n{digest}  patches/linux/x.patch\n{digest}  a.py\n"
+        self.assertEqual(
+            apkrepo.parse_patch_list(text),
+            [
+                (digest, "patches/linux/x.patch", "banners-patches-linux-x.patch"),
+                (digest, "a.py", "banners-a.py"),
+            ],
         )
-        self.assertEqual(apkrepo.mesa_version(listing), "26.3.2")
-        with self.assertRaisesRegex(apkrepo.ResolveError, "no Mesa release"):
-            apkrepo.mesa_version('<a href="mesa-26.1.0-rc1.tar.xz">x</a>')
+        for bad in (
+            "nothex  a.py",
+            f"{digest}  ../a.py",
+            f"{digest}  /a.py",
+            f"{digest}  a.sh",
+            f"{digest}  a.py extra",
+            f"{digest}  a.py\n{digest}  a.py",
+        ):
+            with self.assertRaises(apkrepo.ResolveError, msg=bad):
+                apkrepo.parse_patch_list(bad)
+
+    def test_turnip_patches_are_verified_and_a_changed_one_is_left_out(self):
+        responses, files = fex_responses()
+        files[apkrepo.BANNERS_RAW + "patches/common/mr46551_vpc_typos.py"] = b"edited"
+        with tempfile.TemporaryDirectory() as tmp:
+            recipes = Path(tmp) / "recipes"
+            shutil.copytree(REPO_DIR / "turnip-kgsl", recipes / "turnip-kgsl")
+            write_banners_list(recipes)
+            fetcher = FixtureFetcher(responses, files)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                result = apkrepo.resolve_turnip(
+                    fetcher,
+                    Path(tmp) / "src",
+                    recipes / "turnip-kgsl" / apkrepo.BANNERS_LIST,
+                )
+            self.assertEqual(result["pkgver"], MESA_PKGVER)
+            block = result["block"]
+            self.assertIn(
+                "_banner_patches=banners-patches-linux-kgsl-drm-node.patch\n", block
+            )
+            self.assertNotIn("mr46551", block)
+            self.assertIn("mr46551_vpc_typos.py", err.getvalue())
+            self.assertIn("SHA-256 mismatch", err.getvalue())
+            self.assertIn(sha512(b"drm-node-fixture"), block)
+            self.assertFalse(
+                (
+                    Path(tmp) / "src" / "banners-patches-common-mr46551_vpc_typos.py"
+                ).exists()
+            )
 
     def test_fex_tag_must_be_a_release_tag(self):
         self.assertEqual(apkrepo.parse_fex_tag("FEX-2612.1"), "2612.1")
@@ -374,6 +517,7 @@ class ResolutionTest(unittest.TestCase):
             recipes = Path(tmp) / "recipes"
             for pkg in ("fex-emu", "steam-runtime-arm64", "steam", "turnip-kgsl"):
                 shutil.copytree(REPO_DIR / pkg, recipes / pkg)
+            write_banners_list(recipes)
             before = {
                 pkg: (recipes / pkg / "APKBUILD").read_text()
                 for pkg in ("fex-emu", "steam-runtime-arm64", "steam", "turnip-kgsl")
@@ -386,7 +530,7 @@ class ResolutionTest(unittest.TestCase):
                     "fex-emu": FEX_VERSION,
                     "steam-runtime-arm64": STEAMRT_VERSION,
                     "steam": "1.0.0.87",
-                    "turnip-kgsl": MESA_VERSION,
+                    "turnip-kgsl": MESA_PKGVER,
                 },
             )
             for pkg, original in before.items():
@@ -614,31 +758,71 @@ class RecipeTest(unittest.TestCase):
         ):
             self.assertIn(needle, text)
 
-    def test_turnip_recipe_builds_the_kgsl_backend(self):
+    def test_turnip_recipe_builds_mesa_main_with_the_kgsl_backend(self):
         text = (REPO_DIR / "turnip-kgsl" / "APKBUILD").read_text()
         for needle in (
             "-Dvulkan-drivers=freedreno",
-            "-Dfreedreno-kmds=kgsl",
-            'depends="vulkan-loader"',
+            "-Dfreedreno-kmds=msm,kgsl",
+            "-Dplatforms=wayland,x11",
+            "-Dxmlconfig=disabled",
+            'depends="vulkan-loader mesa-dri-gallium"',
             "freedreno_icd.kgsl.json",
-            "mesa-$pkgver.tar.xz::$_mesa_url",
+            "turnip-zink.sh",
+            "mesa-$pkgver.tar.gz::$_mesa_url",
             "$_mesa_sha512",
+            "$_banner_source",
+            "$_banner_sums",
+            "$_banner_patches",
         ):
             self.assertIn(needle, text)
         # The distributed kmds of Alpine v3.25 (msm,virtio) carries no KGSL
-        # backend; the recipe is where the flag is turned. One and only one
-        # meson line carries it, in build code (not a comment), and it turns it
-        # on for KGSL.
+        # backend; the recipe is where the flag is turned. msm stays beside it:
+        # with kgsl alone meson drops libdrm and the DRM part of the WSI. One
+        # and only one meson line carries the option, in build code.
         flagged = [
             line
             for line in text.splitlines()
             if not line.lstrip().startswith("#") and "-Dfreedreno-kmds=" in line
         ]
         self.assertEqual(len(flagged), 1, flagged)
-        self.assertIn("-Dfreedreno-kmds=kgsl", flagged[0])
+        self.assertIn("-Dfreedreno-kmds=msm,kgsl", flagged[0])
+        # Nothing of Mesa is pinned in the recipe: no release number, no commit.
+        self.assertNotRegex(
+            text.split(apkrepo.MARK_END)[1], r"\b2[0-9]\.[0-9]+\.[0-9]+\b"
+        )
+        self.assertNotRegex(text, r"\b[0-9a-f]{40}\b")
         icd = (REPO_DIR / "turnip-kgsl" / "freedreno_icd.kgsl.json").read_text()
         self.assertIn('"api_version": "1.4.305"', icd)
         self.assertIn('"library_path": "/usr/lib/libvulkan_freedreno.so"', icd)
+
+    def test_turnip_patch_list_is_a_reviewed_allow_list(self):
+        listed = apkrepo.parse_patch_list(
+            (REPO_DIR / "turnip-kgsl" / apkrepo.BANNERS_LIST).read_text()
+        )
+        self.assertEqual(
+            [path for _, path, _ in listed],
+            ["patches/linux/kgsl-drm-node.patch"],
+        )
+        # Patches that act on every GPU, or on one the list does not name, are
+        # not in the allow list; the table in the recipe header says why.
+        header = (REPO_DIR / "turnip-kgsl" / "APKBUILD").read_text()
+        for dropped in (
+            "barrier_waves_late.py",
+            "mr46926_d32s8_narrow.py",
+            "force_sysmem_no_autotuner.patch",
+            "apply_mtr_gmem_force.py",
+            "apply_mtr_pwr_max.py",
+            "a8xx_gen8.patch",
+            "8g2_oneui.py",
+        ):
+            self.assertIn(dropped, header)
+            for _, path, _ in listed:
+                self.assertNotIn(dropped, path)
+
+    def test_turnip_zink_profile_selects_zink_only_on_an_adreno_host(self):
+        text = (REPO_DIR / "turnip-kgsl" / "turnip-zink.sh").read_text()
+        self.assertIn("[ -c /dev/kgsl-3d0 ]", text)
+        self.assertIn("MESA_LOADER_DRIVER_OVERRIDE=zink", text)
 
     def test_runtime_recipe_installs_unmodified_compatibility_tool(self):
         text = (REPO_DIR / "steam-runtime-arm64" / "APKBUILD").read_text()
@@ -1215,6 +1399,7 @@ class CommandLineTest(unittest.TestCase):
         recipes = self.work / "recipes"
         for pkg in ("fex-emu", "steam-runtime-arm64", "steam", "turnip-kgsl"):
             shutil.copytree(REPO_DIR / pkg, recipes / pkg)
+        write_banners_list(recipes)
         fetcher = FixtureFetcher(responses, files)
         with patch.object(apkrepo, "_fetcher_from_env", return_value=fetcher):
             code, out, _ = self.run_main(
