@@ -19,7 +19,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 has() { grep -Fq -- "$2" "$1" || die "$3: missing '$2' in $1"; }
-lacks() { grep -Fq -- "$2" "$1" && die "$3: '$2' is present" || true; }
+lacks() { if grep -Fq -- "$2" "$1"; then die "$3: '$2' is present"; fi; }
 
 # ---- static: everything the image build writes and asserts ---------------------------------
 has "$root/image/build-image.sh" 'pc-auth,polkit"' "the image packages carry polkit"

@@ -21,9 +21,9 @@ done
 say "polkitd up (debug log at /l69/polkitd.log)"
 
 # --- the fixture user and action ---
-groupadd -o -g 27 sudo 2>/dev/null || true
-useradd -m -G sudo dev 2>/dev/null || true
-usermod -p '!' root 2>/dev/null || true
+groupadd sudo
+useradd -m -G sudo dev
+usermod -p '!' root
 mkdir -p /usr/share/polkit-1/actions
 cat > /usr/share/polkit-1/actions/org.pc.dev.policy <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -63,7 +63,7 @@ probe_out=/l69/probe.log
 probe() {
 	pkcheck --action-id "$1" --process "$pid" 2>&1 | tee -a "$probe_out" | grep -F 'polkit\56result=' | tail -1
 }
-retains() { grep -c 'retains_authorization_after_challenge' "$probe_out" || true; }
+retains() { awk '/retains_authorization_after_challenge/ { n++ } END { print n + 0 }' "$probe_out"; }
 
 # --- the generated rules: exec and the keep action compute auth_admin, no retention ----
 # polkitd re-watches its rules dirs; every transition waits for the reload it implies.
