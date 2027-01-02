@@ -302,8 +302,16 @@ allow list `apk-repo/turnip-kgsl/banners-patches.list`: each file is fetched at 
 refused if its SHA-256 is not the reviewed one, and none of its shell scripts runs. The list
 holds the per-patch table of the GPUs touched and the kept or dropped verdict (one patch kept,
 `kgsl-drm-node.patch`; the others force values on every device, are unverified, or rewrite the
-A8xx table). OpenGL goes through Zink: `/etc/profile.d/turnip-zink.sh` sets
-`MESA_LOADER_DRIVER_OVERRIDE=zink` when the host exposes `/dev/kgsl-3d0`. The package
+A8xx table). OpenGL goes through Zink: the daemon sets
+`MESA_LOADER_DRIVER_OVERRIDE=zink` in the environment of every program it starts (a terminal, an app
+started from the Android launcher, the session helpers) when the host exposes `/dev/kgsl-3d0` and the
+container holds the driver's ICD file (`0028-containerd-opengl-through-zink.patch`); without the driver
+the container keeps its own OpenGL, and a value the program asks for wins. `/etc/profile.d/turnip-zink.sh`
+of the package does the same for login shells. A container made before the apk repository was published
+(its repositories file lists it as a comment) enables it at its next start, installs its signing key and
+`turnip-kgsl`, and puts the repositories back when anything fails
+(`0029-containerd-turnip-for-older-containers.patch`); the key is fetched over https and trusted on first
+use, as the image build does. The package
 installs `/usr/share/doc/turnip-kgsl/build-report.txt` (Mesa commit, patches applied or
 skipped). Not proven: the build on CI and any run on a device.
 
