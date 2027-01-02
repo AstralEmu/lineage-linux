@@ -1212,11 +1212,15 @@ def install(tree, contract, selection, device=None):
     paths = paths_of(selection.module)
     if names:
         found = source_modules(tree, contract, names)
+        apply_patches(tree, contract, selection.patches, names)
+        # The packages are read after the patches: a module a patch adds (a
+        # second app of the source) is part of the patched tree that verify
+        # reads, so it must reach the product file too.
+        found = source_modules(tree, contract, names)
         modules_of = [m for name in names for m in found[name]]
         # A source the product installs nothing from (product_modules: false)
         # contributes no package: the module carries its change as patches.
         packages, _ = installed(modules_of) if modules_of else ([], [])
-        apply_patches(tree, contract, selection.patches, names)
         # A module without a platform-patches directory (the synthetic test
         # fixtures, the other modules) runs nothing: the tool itself refuses
         # an unknown module name on purpose.

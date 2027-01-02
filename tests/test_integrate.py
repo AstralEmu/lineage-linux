@@ -457,6 +457,29 @@ class ApplyTest(Fixture):
         }
         self.assertEqual(before, after)
 
+    def test_a_module_added_by_a_patch_is_installed_and_verified(self):
+        # PcWaylandIcons is born from a patch of the PcWayland set: the product
+        # packages must be read from the patched sources, not the pristine ones.
+        (self.patches / "App/0002-app-extra-module.patch").write_text(
+            "diff --git a/extra/Android.bp b/extra/Android.bp\n"
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            "+++ b/extra/Android.bp\n"
+            "@@ -0,0 +1,5 @@\n"
+            "+android_app {\n"
+            '+    name: "AppExtra",\n'
+            "+    system_ext_specific: true,\n"
+            "+    privileged: true,\n"
+            "+}\n",
+            encoding="utf-8",
+        )
+        code, _, err = self.apply()
+        self.assertEqual((code, err), (0, ""), err)
+        product = (self.tree / integrate.PRODUCT).read_text(encoding="utf-8")
+        self.assertIn("AppExtra", product)
+        code, _, err = self.verify()
+        self.assertEqual((code, err), (0, ""), err)
+
     def test_a_tree_without_repo_state_is_refused(self):
         (self.tree / ".repo").rmdir()
         code, _, err = self.apply()
