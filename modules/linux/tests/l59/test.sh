@@ -173,4 +173,14 @@ red tile-gone tile-fallback 's/fun iconFileFor(shortcut: AppShortcut): File {/fu
 red unit-test-gone slot-unit-test 's/fun anAppKeepsItsSlotWhenOthersComeAndGo()/fun gone()/' core/tests/org/lineageos/pcwayland/core/IconSlotsTest.kt
 red slot-readme-gone slot-readme 's/placeholder slots/slots/' README.md
 
+# The holder has no screen (owner order 2027-01-02): each anchor of the rule.
+holder=src/org/lineageos/pcwayland/AppsActivity.kt
+red holder-no-refresh holder-refreshes 's/ShortcutSync(context).run()/Unit/' "${holder}"
+red holder-stays holder-closes 's/finish()/Unit/' "${holder}"
+red holder-theme-gone holder-no-ui-theme 's/Theme.NoDisplay/Theme.Material/' AndroidManifest.xml
+red holder-list-back holder-no-list 's/^\(.*finish()\)/val list: ListView? = null\n\1/' "${holder}"
+red holder-content-back holder-no-content 's/^\(.*finish()\)/setContentView(0)\n\1/' "${holder}"
+red holder-menu-back holder-no-refresh-button 's/^\(.*finish()\)/fun onCreateOptionsMenu() = Unit\n\1/' "${holder}"
+red holder-string-back holder-no-refresh-string 's|</resources>|<string name="apps_refresh">Refresh</string></resources>|' res/values/strings.xml
+
 echo 'l59 tests passed'

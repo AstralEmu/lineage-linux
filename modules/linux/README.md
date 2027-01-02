@@ -32,7 +32,8 @@ unchanged.
   from the dynamic shortcuts the publisher sends in the
   `org.lineageos.pcwayland.category.LINUX_APP` category, the holder activities
   (`AppsActivity` and the `LinuxApps1..40` aliases) leave the list once an entry
-  exists, and an entry launches through its publisher shortcut. The patch set is
+  exists (`AppsActivity` has no screen of its own: no title bar, no list, no refresh button; opened by anything it
+  refreshes the entries in the background and closes, `0015-pcwayland-apps-holder-without-screen.patch`), and an entry launches through its publisher shortcut. The patch set is
   an ordered chain: `0001` lists and launches the entries for
   `LauncherApps` calls, `0002` takes a plain, explicit start of an entry
   (any launcher, no `LauncherApps` call) over at the activity start service and

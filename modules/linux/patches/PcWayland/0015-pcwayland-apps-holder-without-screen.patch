@@ -1,0 +1,255 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index c35f2af..2827319 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -62,15 +62,14 @@
+         android:persistent="true"
+         android:theme="@style/Theme.PcWayland">
+ 
+-        <!-- The holder of the Linux apps' shortcuts (and the list of them, for other launchers). Our
+-             Launcher3 hides it and shows each Linux app as an app instead. -->
++        <!-- The holder of the Linux apps' shortcuts. It has no screen (no title bar, no list, no refresh
++             button): opened by anything it refreshes the entries in the background and closes. Each
++             Linux app is an app of its own. -->
+         <activity
+             android:name=".AppsActivity"
+             android:exported="true"
++            android:theme="@android:style/Theme.NoDisplay"
+             android:launchMode="singleTask">
+-            <layout
+-                android:defaultWidth="480dp"
+-                android:defaultHeight="640dp" />
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+diff --git a/README.md b/README.md
+index 7bd9772..9281c00 100644
+--- a/README.md
++++ b/README.md
+@@ -276,7 +276,7 @@ ShortcutManager takes a limited number of shortcuts per launcher activity (usual
+ shortcuts are spread over `AppsActivity` and 39 activity-aliases (`LinuxApps1`...`LinuxApps39`): 600 apps.
+ `ShortcutSync` finds the holders by asking the package manager for the package's launcher activities, so
+ holding more takes only more aliases in the manifest. Launcher3 hides all of PcWayland's own launcher activities; other launchers would show them,
+-and `AppsActivity` is still a plain list of the Linux apps. The manifest ships the
++and `AppsActivity` has no screen (no title bar, no list, no refresh button): opened by anything it refreshes the entries in the background and closes. The manifest ships the
+ `LinuxApps<n>` aliases disabled; on every sync `ShortcutSync` walks every holder,
+ keeps the slots the shortcuts sit on enabled and turns the empty ones off, so a
+ launcher that does not hide the holders lists only the slots a Linux app owns.
+diff --git a/res/layout/activity_apps.xml b/res/layout/activity_apps.xml
+deleted file mode 100644
+index 5724336..0000000
+--- a/res/layout/activity_apps.xml
++++ /dev/null
+@@ -1,21 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+-    android:layout_width="match_parent"
+-    android:layout_height="match_parent">
+-
+-    <ListView
+-        android:id="@+id/apps"
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent"
+-        android:divider="@null" />
+-
+-    <TextView
+-        android:id="@+id/empty"
+-        android:layout_width="match_parent"
+-        android:layout_height="wrap_content"
+-        android:layout_gravity="center"
+-        android:gravity="center"
+-        android:padding="32dp"
+-        android:text="@string/apps_empty"
+-        android:textAppearance="?android:attr/textAppearanceMedium" />
+-</FrameLayout>
+diff --git a/res/layout/item_app.xml b/res/layout/item_app.xml
+deleted file mode 100644
+index df7ec08..0000000
+--- a/res/layout/item_app.xml
++++ /dev/null
+@@ -1,35 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+-    android:layout_width="match_parent"
+-    android:layout_height="64dp"
+-    android:gravity="center_vertical"
+-    android:orientation="horizontal"
+-    android:paddingStart="16dp"
+-    android:paddingEnd="16dp">
+-
+-    <ImageView
+-        android:id="@+id/icon"
+-        android:layout_width="40dp"
+-        android:layout_height="40dp"
+-        android:importantForAccessibility="no" />
+-
+-    <LinearLayout
+-        android:layout_width="0dp"
+-        android:layout_height="wrap_content"
+-        android:layout_marginStart="16dp"
+-        android:layout_weight="1"
+-        android:orientation="vertical">
+-
+-        <TextView
+-            android:id="@+id/label"
+-            android:layout_width="match_parent"
+-            android:layout_height="wrap_content"
+-            android:textAppearance="?android:attr/textAppearanceMedium" />
+-
+-        <TextView
+-            android:id="@+id/container"
+-            android:layout_width="match_parent"
+-            android:layout_height="wrap_content"
+-            android:textAppearance="?android:attr/textAppearanceSmall" />
+-    </LinearLayout>
+-</LinearLayout>
+diff --git a/res/values-pt/strings.xml b/res/values-pt/strings.xml
+index b22f13c..6eba91a 100644
+--- a/res/values-pt/strings.xml
++++ b/res/values-pt/strings.xml
+@@ -1,8 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <string name="app_name">Apps do Linux</string>
+-    <string name="apps_refresh">Atualizar</string>
+-    <string name="apps_empty">Nenhum app do Linux ainda. Crie um contêiner no Terminal e instale apps nele.</string>
+     <string name="launch_failed">Não foi possível abrir %1$s. Verifique o contêiner dele no Terminal.</string>
+     <string name="daemon_unreachable">O serviço de contêineres Linux não está respondendo. Reinicie o dispositivo e tente de novo.</string>
+     <string name="windows_unavailable">As janelas do Linux não estão disponíveis agora. Reinicie o dispositivo e tente de novo.</string>
+diff --git a/res/values-zh-rCN/strings.xml b/res/values-zh-rCN/strings.xml
+index f37ae8d..e0550a7 100644
+--- a/res/values-zh-rCN/strings.xml
++++ b/res/values-zh-rCN/strings.xml
+@@ -1,8 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <string name="app_name">Linux 应用</string>
+-    <string name="apps_refresh">刷新</string>
+-    <string name="apps_empty">尚无 Linux 应用。请在“终端”中创建容器并安装应用。</string>
+     <string name="launch_failed">无法打开 %1$s，请在“终端”中检查其容器。</string>
+     <string name="daemon_unreachable">Linux 容器服务无响应，请重启设备后重试。</string>
+     <string name="windows_unavailable">Linux 窗口服务当前不可用，请重启设备后重试。</string>
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index bd65fcc..1fde349 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -1,8 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <string name="app_name">Linux apps</string>
+-    <string name="apps_refresh">Refresh</string>
+-    <string name="apps_empty">No Linux apps yet. Create a container in Terminal and install apps there.</string>
+     <string name="launch_failed">Could not open %1$s. Check its container in Terminal.</string>
+     <string name="daemon_unreachable">The Linux container service is not responding. Restart the device and try again.</string>
+     <string name="windows_unavailable">Linux windows are not available right now. Restart the device and try again.</string>
+diff --git a/src/org/lineageos/pcwayland/AppsActivity.kt b/src/org/lineageos/pcwayland/AppsActivity.kt
+index 2313ac3..67a6eef 100644
+--- a/src/org/lineageos/pcwayland/AppsActivity.kt
++++ b/src/org/lineageos/pcwayland/AppsActivity.kt
+@@ -2,85 +2,19 @@ package org.lineageos.pcwayland
+ 
+ import android.app.Activity
+ import android.os.Bundle
+-import android.view.Menu
+-import android.view.MenuItem
+-import android.view.View
+-import android.view.ViewGroup
+-import android.widget.BaseAdapter
+-import android.widget.ImageView
+-import android.widget.LinearLayout
+-import android.widget.ListView
+-import android.widget.TextView
+-import org.lineageos.pcwayland.core.AppShortcut
+ 
+ /**
+- * The "Linux apps" launcher entry: every graphical app of every container, also reachable as the
+- * entry's shortcuts (long press or right click in the launcher).
++ * The holder of the Linux apps' shortcuts. It has no screen: every Linux desktop app is an app of
++ * its own, so no generic list, title bar or refresh button is ever shown. Opened by anything (a
++ * launcher that lists this entry, an old shortcut, an intent), it refreshes the entries in the
++ * background and closes at once. The automatic refresh (AppWatch) stays the one that keeps them
++ * current.
+  */
+ class AppsActivity : Activity() {
+-    private lateinit var list: ListView
+-    private lateinit var empty: TextView
+-    private var shortcuts: List<AppShortcut> = emptyList()
+-
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+-        setContentView(R.layout.activity_apps)
+-        list = findViewById(R.id.apps)
+-        empty = findViewById(R.id.empty)
+-        list.emptyView = empty
+-        list.adapter = Adapter()
+-        list.setOnItemClickListener { _, _, position, _ -> LaunchActivity.launch(applicationContext, shortcuts[position].id, displayId = display.displayId) }
+-    }
+-
+-    override fun onResume() {
+-        super.onResume()
+-        show()
+-        refresh()
+-    }
+-
+-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+-        menu.add(0, MENU_REFRESH, 0, R.string.apps_refresh).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+-        return true
+-    }
+-
+-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+-        if (item.itemId != MENU_REFRESH) return super.onOptionsItemSelected(item)
+-        refresh()
+-        return true
+-    }
+-
+-    private fun show() {
+-        shortcuts = AppCatalog(this).shortcuts()
+-        (list.adapter as BaseAdapter).notifyDataSetChanged()
+-    }
+-
+-    private fun refresh() {
+-        Thread {
+-            val isReached = ShortcutSync(applicationContext).run()
+-            runOnUiThread {
+-                if (isDestroyed) return@runOnUiThread
+-                empty.setText(if (isReached) R.string.apps_empty else R.string.daemon_unreachable)
+-                show()
+-            }
+-        }.start()
+-    }
+-
+-    private inner class Adapter : BaseAdapter() {
+-        override fun getCount() = shortcuts.size
+-        override fun getItem(position: Int) = shortcuts[position]
+-        override fun getItemId(position: Int) = position.toLong()
+-
+-        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+-            val row = convertView as? LinearLayout ?: layoutInflater.inflate(R.layout.item_app, parent, false) as LinearLayout
+-            val shortcut = shortcuts[position]
+-            row.findViewById<TextView>(R.id.label).text = shortcut.label
+-            row.findViewById<TextView>(R.id.container).text = shortcut.app.container
+-            row.findViewById<ImageView>(R.id.icon).setImageIcon(AppCatalog(this@AppsActivity).iconFor(shortcut))
+-            return row
+-        }
+-    }
+-
+-    companion object {
+-        private const val MENU_REFRESH = 1
++        val context = applicationContext
++        Thread { ShortcutSync(context).run() }.start()
++        finish()
+     }
+ }
+diff --git a/src/org/lineageos/pcwayland/ShortcutSync.kt b/src/org/lineageos/pcwayland/ShortcutSync.kt
+index cf10384..e645b38 100644
+--- a/src/org/lineageos/pcwayland/ShortcutSync.kt
++++ b/src/org/lineageos/pcwayland/ShortcutSync.kt
+@@ -111,7 +111,7 @@ class ShortcutSync(private val context: Context) {
+      * aliases disabled: before the first sync no launcher lists an unowned slot, and every sync
+      * walks every holder, so the slots the shortcuts need stay (or come back) enabled and the
+      * empty ones turn off. ShortcutManager does not list the shortcuts of a disabled activity.
+-     * AppsActivity keeps its state: it opens the containers, it does not hold shortcuts.
++     * AppsActivity keeps its state: it has no screen and does not hold shortcuts.
+      */
+     private fun syncHosts(hosts: List<String>, groups: List<List<AppShortcut>>) {
+         for (i in hosts.indices) {
