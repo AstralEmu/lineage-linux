@@ -801,13 +801,15 @@ class RecipeTest(unittest.TestCase):
         )
         self.assertEqual(
             [path for _, path, _ in listed],
-            ["patches/linux/kgsl-drm-node.patch"],
+            [
+                "patches/linux/kgsl-drm-node.patch",
+                "patches/common/barrier_waves_late.py",
+            ],
         )
         # Patches that act on every GPU, or on one the list does not name, are
         # not in the allow list; the table in the recipe header says why.
         header = (REPO_DIR / "turnip-kgsl" / "APKBUILD").read_text()
         for dropped in (
-            "barrier_waves_late.py",
             "mr46926_d32s8_narrow.py",
             "force_sysmem_no_autotuner.patch",
             "apply_mtr_gmem_force.py",

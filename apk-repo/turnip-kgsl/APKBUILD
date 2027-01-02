@@ -13,9 +13,13 @@
 # touched and the kept or dropped verdict). Files that are named in that list
 # and fail to apply to the Mesa of the day are skipped, recorded in the report
 # installed with the package, and the driver is built without them.
-# Dropped after review, see the list for each reason: barrier_waves_late.py,
+# Dropped after review, see the list for each reason:
 # mr46926_d32s8_narrow.py, force_sysmem_no_autotuner.patch,
 # apply_mtr_gmem_force.py, apply_mtr_pwr_max.py, a8xx_gen8.patch, 8g2_oneui.py.
+# Kept beside kgsl-drm-node.patch: barrier_waves_late.py (neutral, ir3 barrier
+# shaders). Ours: kgsl-pwr-max.patch, the power constraint that the dropped
+# apply_mtr_pwr_max.py forced everywhere, here opt-in per GPU id
+# (TU_KGSL_PWR_MAX=<id,...>), so no device changes unless its id is named.
 #
 # Why the project builds it: the distribution package mesa-vulkan-freedreno
 # of Alpine v3.25 (26.3.2, read from the package 2026-12-27) is built with
@@ -44,6 +48,8 @@ _banner_source=
 _banner_sums=
 # <<< resolved
 
+_local_patches="kgsl-pwr-max.patch"
+
 pkgname=turnip-kgsl
 pkgrel=0
 pkgdesc="Turnip Vulkan driver for Adreno with the KGSL kernel-mode driver (Mesa main)"
@@ -55,11 +61,13 @@ makedepends="meson ninja git patch bison flex py3-mako py3-yaml py3-packaging li
 options="!check"
 source="freedreno_icd.kgsl.json
 	turnip-zink.sh
+	kgsl-pwr-max.patch
 	mesa-$pkgver.tar.gz::$_mesa_url
 	$_banner_source"
 sha512sums="
 b811eeef295933e8ced7620c6a16be471bf010f7af0749db22d9cb45c1e377c814698f0e6e009b114e43be8685a90129474415945dc05ff28e23e35b6c2f9103  freedreno_icd.kgsl.json
 f7666979deadf7949ac4e973914aa9980377b1e86cfff1c153f11af0fd0bf81fbf8eeb8134a4c9f5536d5b3d7bb2e1a49f664d630314b40cf4506b3827ff2bcc  turnip-zink.sh
+03b2c67cd668b2ef89f5f4a278aae4b6f5d75999c21dc643cddecb927e00f9365c74f8d19cc6c7ff0926ff06f9765412739b62c108133fd6ae59da432ef7da46  kgsl-pwr-max.patch
 $_mesa_sha512  mesa-$pkgver.tar.gz
 $_banner_sums
 "
@@ -76,7 +84,7 @@ prepare() {
 		echo "mesa commit: $_mesa_commit"
 		echo "mesa version: $pkgver"
 	} > "$srcdir/build-report.txt"
-	for p in $_banner_patches; do
+	for p in $_local_patches $_banner_patches; do
 		case $p in
 		*.patch) cmd="patch -p1 -N --fuzz=3 --no-backup-if-mismatch -i $srcdir/$p" ;;
 		*.py) cmd="python3 -I $srcdir/$p" ;;

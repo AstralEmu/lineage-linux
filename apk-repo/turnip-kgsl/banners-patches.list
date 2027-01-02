@@ -14,13 +14,24 @@
 #       reports the device node's own major:minor as DRM local and master
 #       device and lets VK_EXT_physical_device_drm advertise when it is known;
 #       no tuning value changes. Applies to Mesa main 156afc33 (dry run).
+#   patches/common/barrier_waves_late.py
+#       GPUs touched: every Adreno, ir3 compiler, only compute shaders with a workgroup barrier
+#       (the case Mesa ends with exit(1)). Read in full (3.9 KB, only edits ir3.c and ir3_ra.c of
+#       the source root, no network, no shell, no other file): it moves the "enough concurrent
+#       waves" question from register allocation, where branchstack is still an upper bound, to
+#       ir3_collect_info(), where it is final, so a shader that fits is no longer refused and one that
+#       does not fit is still refused as before. It changes no tuning value and no device table.
+#       Neutral for all GPUs by reading, not measured here; it exits without change when Mesa asks
+#       later itself, and is skipped and recorded when it does not apply.
 # DROPPED (why):
 #   patches/common/mr46551_vpc_typos.py      A8xx only; Mesa main already has it (run on 156afc33: "upstream has the fix")
-#   patches/common/barrier_waves_late.py     ir3 compiler, every GPU; neutrality claimed by its author, not proven here
 #   patches/mr46926_d32s8_narrow.py          A6xx only but an unmerged MR that re-enables a workaround known to hang A630/A650
-#   patches/force_sysmem_no_autotuner.patch  forces sysmem rendering on every device
-#   patches/apply_mtr_gmem_force.py          forces gmem on every device
-#   patches/apply_mtr_pwr_max.py             forces power limits on every device
+#   patches/force_sysmem_no_autotuner.patch  forces sysmem rendering on every device; no GPU-id gate of its own, and the
+#   patches/apply_mtr_gmem_force.py          forces gmem on every device          tile-mode choice is the driver's per-GPU
+#   autotuner; a gate on the id would need a measurement per GPU that only the Thor (A740) allows: dropped, not guessed
+#   patches/apply_mtr_pwr_max.py             forces power limits on every device; replaced by apk-repo/turnip-kgsl/kgsl-pwr-max.patch
+#       (ours, not fetched): the same power request made through the kernel's own constraint, opt-in with
+#       TU_KGSL_PWR_MAX=<gpu id list> and requested only for a GPU id on that list; the default changes nothing
 #   patches/a8xx_gen8.patch, a8xx_gen8 stack, tu_gen8*.patch, tu8_kgsl_26.patch, a8xx-winnative/*, a8xx-dd/*, a8xx/*, a850.py,
 #   a825_entry.py, a8xx_shared_mem.py, a8xx_no_double_threadsize.py, fix_a8xx_dev_info.py, apply_a8xx_gpus.py, tune_a830.py
 #                                            rewrite the A8xx device table or enable mesh shaders and wave32, which also switch on for A7xx
@@ -31,3 +42,4 @@
 #   patches/quest3.patch, vk_sync_timeline.patch  another device, a kernel feature not present here
 #   the MIO and UNCHARTED entries of patches/common/apply_common.sh  game settings inside a shell script that also runs the dropped scripts
 a6e55445ff85e00cbfaf96eca95a96d628294300e973428e38d7a791bf59c07b  patches/linux/kgsl-drm-node.patch
+8e1213a3e47f0a5451d76be6cb13fb14b2bd20576d8d41481dcb0a7b86679d04  patches/common/barrier_waves_late.py
