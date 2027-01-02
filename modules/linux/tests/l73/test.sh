@@ -90,8 +90,9 @@ cd_src=${ttree}/containerd
 # -U_FORTIFY_SOURCE: a distro gcc adds it to optimised builds and glibc then flags best-effort calls of the pin
 # (fchmodat, read, realpath) with -Werror, with and without our patches (same as l67); every -Wall -Wextra
 # warning stays an error. The test binary never ships: the device builds the daemon with Soong.
+mapfile -t cd_srcs < <(find "${cd_src}/src" -name '*.c' ! -name main.c | sort)
 "${CC:-cc}" -std=gnu11 -O1 -Wall -Wextra -Werror -U_FORTIFY_SOURCE -I"${cd_src}/src" -I"${cd_src}/tests" -o "${work}/qt_theme_test" \
-    "${here}/qt_theme_test.c" $(find "${cd_src}/src" -name '*.c' ! -name main.c | sort) -lzstd \
+    "${here}/qt_theme_test.c" "${cd_srcs[@]}" -lzstd \
     || die "pc-containerd does not compile with the Qt theme test"
 "${work}/qt_theme_test" || die "qt_theme_test failed: Qt does not get the kde platform theme with plasma-integration"
 grep -Fq 'plasma-integration' "${root}/image/build-image.sh" || die "the image does not install plasma-integration"
