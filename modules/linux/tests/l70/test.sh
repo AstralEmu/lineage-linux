@@ -58,7 +58,8 @@ printf '  %s\n' "${out}"
 
 # The locale patch carries resource files only, and only translations: no English value
 # of values/ changes, no code.
-last=$(printf '%s\n' "${setdir}"/*.patch | sort | tail -n 1)
+# The locale patch is found by its name: a patch added after it is no translation.
+last=$(printf '%s\n' "${setdir}"/*-strings-every-locale.patch)
 names=$(sed -n 's/^+++ b\///p' "${last}" | sort -u)
 [ -n "${names}" ] || die "the last patch of the set adds no file"
 python3 -I - "${last##*/}" "${names}" <<'PY' || die "the locale patch carries a file that is not a translation"
@@ -105,7 +106,7 @@ red() { # <label> <expected text> <mutation command...>: the check must go red f
     printf '  red %s\n' "${label}"
 }
 no_locale() { rm -r "$1/res/values-de"; }
-no_key() { sed -i '/name="apps_refresh"/d' "$1/res/values-fr/strings.xml"; }
+no_key() { sed -i '/name="launch_failed"/d' "$1/res/values-fr/strings.xml"; }
 extra_key() { sed -i 's|</resources>|    <string name="l70_extra">x</string>\n</resources>|' "$1/res/values-ja/strings.xml"; }
 blank_value() { sed -i 's|\(name="app_info_open">\)[^<]*|\1|' "$1/res/values-ru/strings.xml"; }
 bad_placeholder() { sed -i 's|%1\$s|%s|' "$1/res/values-it/strings.xml"; }
@@ -114,7 +115,7 @@ lineage_locale() { rm -r "$1/res/values-cy"; }
 not_well_formed() { sed -i '$d' "$1/res/values-es/strings.xml"; }
 red missing-locale "values-de: strings.xml is missing" no_locale
 red lineage-only-locale "values-cy: strings.xml is missing" lineage_locale
-red missing-key "values-fr: missing key apps_refresh" no_key
+red missing-key "values-fr: missing key launch_failed" no_key
 red unknown-key "values-ja: unknown or brand key l70_extra" extra_key
 red empty-value "values-ru: app_info_open is empty" blank_value
 red placeholder-renamed "values-it: uninstall_title placeholders differ" bad_placeholder

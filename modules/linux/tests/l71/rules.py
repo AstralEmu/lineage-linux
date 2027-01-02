@@ -93,7 +93,10 @@ def check(checkout: Path, privileged: set[str]) -> list[str]:
             f"{checkout.name}: no privileged android_app found (the rule reads none)"
         ]
     installed = {
-        field(b, "name"): (field(b, "src"), b) for b in PREBUILT.findall(blueprint)
+        name: (src, b)
+        for b in PREBUILT.findall(blueprint)
+        if (name := field(b, "name")) is not None
+        and (src := field(b, "src")) is not None
     }
     for block in apps:
         name = required_field(block, "name")
