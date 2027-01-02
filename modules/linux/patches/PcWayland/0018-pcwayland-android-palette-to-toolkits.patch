@@ -1,0 +1,570 @@
+diff --git a/BRIDGE.md b/BRIDGE.md
+--- a/BRIDGE.md
++++ b/BRIDGE.md
+@@ -130,7 +130,12 @@
+ `{"type":"portal.settings","color_scheme":1,"accent":"#6750a4","contrast":0}`
+ 
+ - `color_scheme`: 1 dark mode, 2 light. `contrast`: 1 when Android's contrast is high, else 0.
+-- `accent`: `#rrggbb`, Monet's `system_accent1_500` (pc-portal serves it as `(ddd)`).
++- `accent`: `#rrggbb`, Monet's `system_accent1_500` (pc-portal serves it as `(ddd)`; when `palette` is there, its `primary` wins).
++- `palette` (optional): `role:#rrggbb role:#rrggbb ...`, the role colors of the running theme for the current mode, read by
++  name from the framework (`android:color/system_<role>_<light|dark>`, `PortalPalette.ROLES`), so any wallpaper, accent or
++  device gives its own. pc-portal writes them as the GTK 3 and GTK 4/libadwaita `gtk.css` (a marked block: the person's own
++  CSS stays), `~/.local/share/color-schemes/Android.colors` and the groups of `~/.config/kdeglobals` (`x11/pc-portal/theme.cc`),
++  and only when the content changed. A palette missing a role pc-portal needs is not applied.
+ 
+ ### Client to Android: requests
+ 
+diff --git a/core/src/org/lineageos/pcwayland/core/Portal.kt b/core/src/org/lineageos/pcwayland/core/Portal.kt
+--- a/core/src/org/lineageos/pcwayland/core/Portal.kt
++++ b/core/src/org/lineageos/pcwayland/core/Portal.kt
+@@ -101,9 +101,14 @@
+ 
+ /**
+  * Android's look as the Settings portal serves it (org.freedesktop.appearance): dark mode, the accent
+- * ("#rrggbb", Monet's system_accent1_500) and high contrast.
++ * ("#rrggbb", Monet's system_accent1_500), high contrast and the [palette] of the running theme's role colors.
+  */
+-data class PortalAppearance(val isDark: Boolean, val accent: String?, val isHighContrast: Boolean) {
++data class PortalAppearance(
++    val isDark: Boolean,
++    val accent: String?,
++    val isHighContrast: Boolean,
++    val palette: String? = null,
++) {
+     companion object {
+         /** UiModeManager.getContrast's level for "high" (standard 0, medium 0.5). */
+         private const val HIGH_CONTRAST_LEVEL = 1f
+@@ -112,6 +117,32 @@
+     }
+ }
+ 
++/**
++ * The running theme's role colors (Material 3, as the framework names them: android:color/system_<role>_<light|dark>),
++ * sent as "role:#rrggbb role:#rrggbb ..." for the current mode. Every color is read from the system by name, so any
++ * wallpaper, accent or device gives its own palette; pc-portal turns it into the GTK and Qt/KDE theme files.
++ */
++object PortalPalette {
++    /** The roles pc-portal's theme files read (x11/pc-portal/theme.h kRequiredRoles) and a few more. */
++    val ROLES = listOf(
++        "primary", "on_primary", "primary_container", "on_primary_container",
++        "secondary", "on_secondary", "secondary_container", "on_secondary_container",
++        "tertiary", "on_tertiary", "tertiary_container", "on_tertiary_container",
++        "error", "on_error", "error_container", "on_error_container",
++        "background", "on_background", "surface", "on_surface", "surface_variant", "on_surface_variant",
++        "outline", "outline_variant", "inverse_surface", "inverse_on_surface", "inverse_primary",
++        "surface_bright", "surface_dim", "surface_container_lowest", "surface_container_low",
++        "surface_container", "surface_container_high", "surface_container_highest",
++    )
++
++    /** The framework's resource name of [role] in the light or the dark theme. */
++    fun resourceName(role: String, isDark: Boolean) = "system_${role}_${if (isDark) "dark" else "light"}"
++
++    /** The palette text from [read] (a role's "#rrggbb", null when this Android has no such role); null when empty. */
++    fun encode(read: (String) -> String?): String? =
++        ROLES.mapNotNull { role -> read(role)?.let { "$role:$it" } }.joinToString(" ").ifEmpty { null }
++}
++
+ object PortalReplies {
+     /** color-scheme: 1 prefers dark, 2 prefers light. contrast: 0 normal, 1 high. */
+     private const val PREFER_DARK = 1L
+@@ -127,6 +158,7 @@
+         listOfNotNull(
+             "color_scheme" to if (appearance.isDark) PREFER_DARK else PREFER_LIGHT,
+             appearance.accent?.let { "accent" to it },
++            appearance.palette?.let { "palette" to it },
+             "contrast" to if (appearance.isHighContrast) 1L else 0L,
+         ).toMap(),
+     )
+diff --git a/core/tests/org/lineageos/pcwayland/core/PortalPaletteTest.kt b/core/tests/org/lineageos/pcwayland/core/PortalPaletteTest.kt
+new file mode 100644
+--- /dev/null
++++ b/core/tests/org/lineageos/pcwayland/core/PortalPaletteTest.kt
+@@ -0,0 +1,40 @@
++package org.lineageos.pcwayland.core
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++class PortalPaletteTest {
++    @Test
++    fun rolesAreReadByFrameworkNameForTheCurrentMode() {
++        assertEquals("system_on_primary_dark", PortalPalette.resourceName("on_primary", true))
++        assertEquals("system_surface_container_light", PortalPalette.resourceName("surface_container", false))
++    }
++
++    @Test
++    fun encodesWhatTheSystemAnswersAndSkipsWhatItLacks() {
++        val seen = mutableListOf<String>()
++        val text = PortalPalette.encode { role ->
++            seen += role
++            "#0a0b0c".takeIf { role != "surface_dim" }
++        }
++        assertEquals(PortalPalette.ROLES, seen)
++        val items = text!!.split(" ")
++        assertEquals(PortalPalette.ROLES.size - 1, items.size)
++        assertEquals("primary:#0a0b0c", items.first())
++        assertEquals(false, items.any { it.startsWith("surface_dim:") })
++    }
++
++    @Test
++    fun nothingFromTheSystemIsNoPalette() {
++        assertNull(PortalPalette.encode { null })
++    }
++
++    @Test
++    fun theBridgeMessageCarriesThePaletteOnlyWhenThereIsOne() {
++        val with = PortalReplies.settings(PortalAppearance(true, "#112233", false, "primary:#112233"))
++        assertEquals("primary:#112233", with.string("palette"))
++        val without = PortalReplies.settings(PortalAppearance(true, "#112233", false))
++        assertNull(without.string("palette"))
++    }
++}
+diff --git a/src/org/lineageos/pcwayland/LinuxPortal.kt b/src/org/lineageos/pcwayland/LinuxPortal.kt
+--- a/src/org/lineageos/pcwayland/LinuxPortal.kt
++++ b/src/org/lineageos/pcwayland/LinuxPortal.kt
+@@ -19,6 +19,7 @@
+ import org.lineageos.pcwayland.core.Portal
+ import org.lineageos.pcwayland.core.PortalAppearance
+ import org.lineageos.pcwayland.core.PortalFiles
++import org.lineageos.pcwayland.core.PortalPalette
+ import org.lineageos.pcwayland.core.PortalReplies
+ import org.lineageos.pcwayland.core.PortalRequest
+ import java.io.File
+@@ -222,11 +223,21 @@
+         wakeLocks.put(peer to request.id, lock)?.release()
+     }
+ 
+-    private fun readAppearance(): PortalAppearance = PortalAppearance(
+-        app.resources.configuration.isNightModeActive,
+-        AndroidSettings.hexOf(app.getColor(android.R.color.system_accent1_500)),
+-        PortalAppearance.isHighContrast(app.getSystemService(UiModeManager::class.java).contrast),
+-    )
++    private fun readAppearance(): PortalAppearance {
++        val isDark = app.resources.configuration.isNightModeActive
++        return PortalAppearance(
++            isDark,
++            AndroidSettings.hexOf(app.getColor(android.R.color.system_accent1_500)),
++            PortalAppearance.isHighContrast(app.getSystemService(UiModeManager::class.java).contrast),
++            readPalette(isDark),
++        )
++    }
++
++    // Every role by its framework name: a role this Android lacks is left out, none is ever written here.
++    private fun readPalette(isDark: Boolean): String? = PortalPalette.encode { role ->
++        val id = app.resources.getIdentifier(PortalPalette.resourceName(role, isDark), "color", "android")
++        id.takeIf { it != 0 }?.let { AndroidSettings.hexOf(app.getColor(it)) }
++    }
+ 
+     private fun sendAppearance() {
+         val next = readAppearance()
+diff --git a/x11/pc-portal/settings.cc b/x11/pc-portal/settings.cc
+--- a/x11/pc-portal/settings.cc
++++ b/x11/pc-portal/settings.cc
+@@ -1,9 +1,11 @@
+ // org.freedesktop.impl.portal.Settings: Android's look as org.freedesktop.appearance (color-scheme,
+ // accent-color, contrast), sent by Android on hello and whenever it changes ("portal.settings").
++#include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ 
+ #include "portal.h"
++#include "theme.h"
+ 
+ namespace pcportal {
+ namespace {
+@@ -130,6 +132,20 @@
+     return a;
+ }
+ 
++// The palette's primary is the exact accent, and the files the toolkits read (GTK 3, GTK 4 and libadwaita,
++// KDE and Qt) follow the palette: apps started after the change draw it, and the portal's signals below
++// move the ones already running. A palette that cannot be written leaves the look as it was.
++void applyPalette(const Palette& palette, Appearance& appearance) {
++    auto primary = palette.find("primary");
++    if (primary != palette.end()) {
++        appearance.accent = {primary->second.r / 255.0, primary->second.g / 255.0, primary->second.b / 255.0};
++        appearance.hasAccent = true;
++    }
++    const char* home = std::getenv("HOME");
++    ApplyResult result = applyTheme(home ? home : "", palette);
++    if (!result.ok) std::fprintf(stderr, "pc-portal: the Android theme was not applied: %s\n", result.error.c_str());
++}
++
+ bool isSame(const Appearance& a, const Appearance& b, const Key& key) {
+     static const std::map<std::string, bool (*)(const Appearance&, const Appearance&)> kCompare = {
+         {"color-scheme", [](const Appearance& x, const Appearance& y) { return x.colorScheme == y.colorScheme; }},
+@@ -161,6 +177,8 @@
+         Appearance next = appearanceOf(fields);
+         next.hasAccent = next.hasAccent || settings.appearance.hasAccent;
+         if (!parseAccent(textOf(fields, "accent"), next.accent)) next.accent = settings.appearance.accent;
++        Palette palette;
++        if (parsePalette(textOf(fields, "palette"), palette)) applyPalette(palette, next);
+         Appearance previous = settings.appearance;
+         settings.appearance = next;
+         for (const Key& key : kKeys)
+diff --git a/x11/pc-portal/theme.cc b/x11/pc-portal/theme.cc
+new file mode 100644
+--- /dev/null
++++ b/x11/pc-portal/theme.cc
+@@ -0,0 +1,295 @@
++#include "theme.h"
++
++#include <sys/stat.h>
++
++#include <algorithm>
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++#include <fstream>
++#include <sstream>
++#include <utility>
++#include <vector>
++
++namespace pcportal {
++namespace {
++
++using Row = std::pair<const char*, const char*>;  // a name in the toolkit, the role that gives it
++
++bool isHexDigit(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
++
++bool isRoleName(const std::string& name) {
++    return !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
++        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
++    });
++}
++
++std::string rgbOf(const Rgb8& c) {
++    char text[24];
++    std::snprintf(text, sizeof text, "%d,%d,%d", c.r, c.g, c.b);
++    return text;
++}
++
++std::string defineColors(const Palette& p, const std::vector<Row>& rows) {
++    std::string out;
++    for (const Row& row : rows) out += std::string("@define-color ") + row.first + " " + hexOf(p.at(row.second)) + ";\n";
++    return out;
++}
++
++// The Material shapes a CSS toolkit can draw: pill buttons, 12 dp fields and cards, 28 dp dialogs.
++const char kShapes[] =
++    "button { border-radius: 999px; }\n"
++    "entry, spinbutton, combobox button, .card { border-radius: 12px; }\n"
++    "popover > contents, popover > .background, menu { border-radius: 16px; }\n"
++    "window.dialog, window.messagedialog, .dialog-action-area { border-radius: 28px; }\n";
++
++std::string marked(const std::string& body) { return std::string(kBlockBegin) + "\n" + body + kBlockEnd + "\n"; }
++
++const std::vector<Row> kGtk4Rows = {
++    {"accent_bg_color", "primary"},          {"accent_fg_color", "on_primary"},
++    {"accent_color", "primary"},             {"destructive_bg_color", "error"},
++    {"destructive_fg_color", "on_error"},    {"destructive_color", "error"},
++    {"window_bg_color", "surface"},          {"window_fg_color", "on_surface"},
++    {"view_bg_color", "surface_container_low"}, {"view_fg_color", "on_surface"},
++    {"headerbar_bg_color", "surface"},       {"headerbar_fg_color", "on_surface"},
++    {"headerbar_border_color", "outline_variant"}, {"card_bg_color", "surface_container"},
++    {"card_fg_color", "on_surface"},         {"popover_bg_color", "surface_container_high"},
++    {"popover_fg_color", "on_surface"},      {"dialog_bg_color", "surface_container_high"},
++    {"dialog_fg_color", "on_surface"},       {"sidebar_bg_color", "surface_container_low"},
++    {"sidebar_fg_color", "on_surface"},      {"secondary_sidebar_bg_color", "surface_container"},
++    {"secondary_sidebar_fg_color", "on_surface"},
++};
++
++const std::vector<Row> kGtk3Rows = {
++    {"theme_bg_color", "surface"},           {"theme_fg_color", "on_surface"},
++    {"theme_base_color", "surface_container_low"}, {"theme_text_color", "on_surface"},
++    {"theme_selected_bg_color", "primary"},  {"theme_selected_fg_color", "on_primary"},
++    {"theme_unfocused_bg_color", "surface"}, {"theme_unfocused_fg_color", "on_surface_variant"},
++    {"theme_unfocused_base_color", "surface_container_low"}, {"theme_unfocused_text_color", "on_surface"},
++    {"theme_unfocused_selected_bg_color", "primary"}, {"theme_unfocused_selected_fg_color", "on_primary"},
++    {"insensitive_bg_color", "surface_container"}, {"insensitive_fg_color", "on_surface_variant"},
++    {"insensitive_base_color", "surface_container_low"}, {"theme_unfocused_insensitive_color", "on_surface_variant"},
++    {"borders", "outline_variant"},          {"unfocused_borders", "outline_variant"},
++    {"warning_color", "tertiary"},           {"error_color", "error"},
++    {"success_color", "secondary"},          {"link_color", "primary"},
++    {"content_view_bg", "surface_container_low"}, {"tooltip_bg_color", "inverse_surface"},
++    {"tooltip_fg_color", "inverse_on_surface"},
++};
++
++// KColorScheme: a group, and the key to role rows it takes.
++struct Group {
++    const char* name;
++    std::vector<Row> rows;
++};
++
++std::vector<Row> surfaceRows(const char* back, const char* alt, const char* fore, const char* inactive,
++                             const char* focus) {
++    return {{"BackgroundNormal", back},  {"BackgroundAlternate", alt},       {"ForegroundNormal", fore},
++            {"ForegroundInactive", inactive}, {"ForegroundActive", focus},   {"ForegroundLink", "primary"},
++            {"ForegroundVisited", "tertiary"}, {"ForegroundNegative", "error"}, {"ForegroundNeutral", "tertiary"},
++            {"ForegroundPositive", "secondary"}, {"DecorationFocus", focus},  {"DecorationHover", focus}};
++}
++
++std::vector<Group> kdeGroups() {
++    return {
++        {"Colors:View", surfaceRows("surface_container_low", "surface_container", "on_surface", "on_surface_variant", "primary")},
++        {"Colors:Window", surfaceRows("surface", "surface_container", "on_surface", "on_surface_variant", "primary")},
++        {"Colors:Button", surfaceRows("secondary_container", "surface_container_high", "on_secondary_container", "on_surface_variant", "primary")},
++        {"Colors:Selection", surfaceRows("primary", "primary_container", "on_primary", "on_primary_container", "on_primary")},
++        {"Colors:Tooltip", surfaceRows("inverse_surface", "inverse_surface", "inverse_on_surface", "inverse_on_surface", "primary_container")},
++        {"Colors:Complementary", surfaceRows("inverse_surface", "inverse_surface", "inverse_on_surface", "inverse_on_surface", "primary_container")},
++        {"Colors:Header", surfaceRows("surface_container_high", "surface_container", "on_surface", "on_surface_variant", "primary")},
++    };
++}
++
++// The Breeze effects on disabled and inactive text, tinted by the theme's own outline role.
++std::string effectGroup(const char* name, bool disabled, const Palette& p) {
++    std::string out = std::string("[ColorEffects:") + name + "]\n";
++    out += "Color=" + rgbOf(p.at("outline")) + "\n";
++    out += std::string("ColorAmount=") + (disabled ? "0" : "-0.9") + "\nColorEffect=" + (disabled ? "0" : "3") + "\n";
++    out += std::string("ContrastAmount=") + (disabled ? "0.65" : "0.1") + "\nContrastEffect=" + (disabled ? "1" : "2") + "\n";
++    out += std::string("IntensityAmount=") + (disabled ? "0.1" : "0") + "\nIntensityEffect=" + (disabled ? "2" : "0") + "\n";
++    return out;
++}
++
++struct IniGroup {
++    std::string name;  // "" for the lines before the first group
++    std::vector<std::string> lines;
++};
++
++std::vector<IniGroup> parseIni(const std::string& text) {
++    std::vector<IniGroup> groups{{"", {}}};
++    std::istringstream in(text);
++    std::string line;
++    while (std::getline(in, line)) {
++        if (line.size() > 2 && line.front() == '[' && line.back() == ']') {
++            groups.push_back({line.substr(1, line.size() - 2), {}});
++            continue;
++        }
++        if (!line.empty()) groups.back().lines.push_back(line);
++    }
++    return groups;
++}
++
++std::string keyOf(const std::string& line) { return line.substr(0, line.find('=')); }
++
++std::string readFile(const std::string& path) {
++    std::ifstream in(path, std::ios::binary);
++    std::stringstream out;
++    out << in.rdbuf();
++    return out.str();
++}
++
++bool makeDirs(const std::string& path, std::string& error) {
++    for (size_t at = 1; at <= path.size(); at++) {
++        if (at != path.size() && path[at] != '/') continue;
++        std::string part = path.substr(0, at);
++        if (mkdir(part.c_str(), 0755) != 0 && errno != EEXIST) {
++            error = "cannot create " + part + ": " + std::strerror(errno);
++            return false;
++        }
++    }
++    return true;
++}
++
++// Writes "path" through a rename when its content differs. changed is set only by a write.
++bool writeIfChanged(const std::string& path, const std::string& content, bool& changed, std::string& error) {
++    struct stat info {};
++    if (stat(path.c_str(), &info) == 0 && readFile(path) == content) return true;
++    if (!makeDirs(path.substr(0, path.rfind('/')), error)) return false;
++    std::string temporary = path + ".pc-portal-new";
++    {
++        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
++        out << content;
++        out.flush();
++        if (!out) {
++            error = "cannot write " + temporary;
++            return false;
++        }
++    }
++    if (rename(temporary.c_str(), path.c_str()) != 0) {
++        error = "cannot replace " + path + ": " + std::strerror(errno);
++        std::remove(temporary.c_str());
++        return false;
++    }
++    changed = true;
++    return true;
++}
++
++}  // namespace
++
++bool parsePalette(const std::string& text, Palette& out) {
++    out.clear();
++    std::istringstream in(text);
++    std::string item;
++    while (in >> item) {
++        size_t colon = item.find(':');
++        if (colon == std::string::npos) continue;
++        std::string role = item.substr(0, colon), hex = item.substr(colon + 1);
++        if (!isRoleName(role) || hex.size() != 7 || hex[0] != '#') continue;
++        if (!std::all_of(hex.begin() + 1, hex.end(), isHexDigit)) continue;
++        auto part = [&hex](size_t at) { return int(std::strtoul(hex.substr(at, 2).c_str(), nullptr, 16)); };
++        out[role] = {part(1), part(3), part(5)};
++    }
++    return !out.empty();
++}
++
++bool isComplete(const Palette& palette) {
++    return std::all_of(std::begin(kRequiredRoles), std::end(kRequiredRoles),
++                       [&palette](const char* role) { return palette.count(role) == 1; });
++}
++
++std::string hexOf(const Rgb8& c) {
++    char text[16];
++    std::snprintf(text, sizeof text, "#%02x%02x%02x", c.r, c.g, c.b);
++    return text;
++}
++
++std::string gtk4Css(const Palette& palette) { return marked(defineColors(palette, kGtk4Rows) + kShapes); }
++
++std::string gtk3Css(const Palette& palette) { return marked(defineColors(palette, kGtk3Rows) + kShapes); }
++
++std::string kdeColorScheme(const Palette& palette) {
++    std::string out = "[General]\nName=" + std::string(kSchemeName) + "\nColorScheme=" + kSchemeName + "\n";
++    for (const Group& group : kdeGroups()) {
++        out += std::string("\n[") + group.name + "]\n";
++        for (const Row& row : group.rows) out += std::string(row.first) + "=" + rgbOf(palette.at(row.second)) + "\n";
++    }
++    out += "\n" + effectGroup("Disabled", true, palette) + "\n" + effectGroup("Inactive", false, palette);
++    out += std::string("\n[WM]\nactiveBackground=") + rgbOf(palette.at("surface_container_high")) +
++           "\nactiveForeground=" + rgbOf(palette.at("on_surface")) +
++           "\ninactiveBackground=" + rgbOf(palette.at("surface_container")) +
++           "\ninactiveForeground=" + rgbOf(palette.at("on_surface_variant")) + "\n";
++    return out;
++}
++
++std::string mergeBlock(const std::string& existing, const std::string& block) {
++    size_t begin = existing.find(kBlockBegin);
++    size_t end = begin == std::string::npos ? begin : existing.find(kBlockEnd, begin);
++    if (end != std::string::npos) {
++        end += std::strlen(kBlockEnd);
++        if (end < existing.size() && existing[end] == '\n') end++;
++        return existing.substr(0, begin) + block + existing.substr(end);
++    }
++    if (existing.empty()) return block;
++    return existing + (existing.back() == '\n' ? "\n" : "\n\n") + block;
++}
++
++std::string mergeIni(const std::string& existing, const std::string& ours) {
++    std::vector<IniGroup> mine = parseIni(ours), groups = parseIni(existing);
++    for (const IniGroup& group : mine) {
++        if (group.name.empty()) continue;
++        auto same = [&group](const IniGroup& g) { return g.name == group.name; };
++        auto found = std::find_if(groups.begin(), groups.end(), same);
++        if (found == groups.end()) {
++            groups.push_back(group);
++        } else if (group.name != "General") {
++            found->lines = group.lines;
++        } else {
++            for (const std::string& line : group.lines) {
++                auto key = std::find_if(found->lines.begin(), found->lines.end(),
++                                        [&line](const std::string& l) { return keyOf(l) == keyOf(line); });
++                if (key == found->lines.end()) found->lines.push_back(line);
++                else *key = line;
++            }
++        }
++    }
++    std::string out;
++    for (const IniGroup& group : groups) {
++        if (group.name.empty() && group.lines.empty()) continue;
++        if (!out.empty()) out += "\n";
++        if (!group.name.empty()) out += "[" + group.name + "]\n";
++        for (const std::string& line : group.lines) out += line + "\n";
++    }
++    return out;
++}
++
++ApplyResult applyTheme(const std::string& home, const Palette& palette) {
++    ApplyResult result;
++    if (home.empty() || home[0] != '/') {
++        result.error = "no absolute home";
++        return result;
++    }
++    for (const char* role : kRequiredRoles) {
++        if (palette.count(role)) continue;
++        result.error = std::string("the palette has no ") + role;
++        return result;
++    }
++    struct Target {
++        std::string path;
++        std::string content;
++    };
++    std::string scheme = std::string(kSchemeName);
++    std::vector<Target> targets = {
++        {home + "/.config/gtk-4.0/gtk.css", mergeBlock(readFile(home + "/.config/gtk-4.0/gtk.css"), gtk4Css(palette))},
++        {home + "/.config/gtk-3.0/gtk.css", mergeBlock(readFile(home + "/.config/gtk-3.0/gtk.css"), gtk3Css(palette))},
++        {home + "/.local/share/color-schemes/" + scheme + ".colors", kdeColorScheme(palette)},
++        {home + "/.config/kdeglobals", mergeIni(readFile(home + "/.config/kdeglobals"), kdeColorScheme(palette))},
++    };
++    for (const Target& target : targets)
++        if (!writeIfChanged(target.path, target.content, result.changed, result.error)) return result;
++    result.ok = true;
++    return result;
++}
++
++}  // namespace pcportal
+diff --git a/x11/pc-portal/theme.h b/x11/pc-portal/theme.h
+new file mode 100644
+--- /dev/null
++++ b/x11/pc-portal/theme.h
+@@ -0,0 +1,59 @@
++// Android's role colors as the files the toolkits read: GTK 4 and libadwaita, GTK 3, and KDE/Qt. Plain logic:
++// no bus, no bridge (settings.cc sends what Android says here). Android sends the roles of its running
++// theme (system_<role>_<light|dark>, the current mode), so any wallpaper, accent or device gives its own files.
++#pragma once
++
++#include <map>
++#include <string>
++
++namespace pcportal {
++
++struct Rgb8 {
++    int r, g, b;  // 0 to 255
++};
++
++// Role name (Material 3, as Android names it: "on_primary", "surface_container_high") to its color.
++using Palette = std::map<std::string, Rgb8>;
++
++// The roles the files below read. A palette without one of them is not applied (the look stays as it was).
++inline constexpr const char* kRequiredRoles[] = {
++    "primary",           "on_primary",         "primary_container",      "on_primary_container",
++    "secondary",         "on_secondary",       "secondary_container",    "on_secondary_container",
++    "tertiary",          "error",              "on_error",               "error_container",
++    "on_error_container", "background",        "on_background",          "surface",
++    "on_surface",        "surface_variant",    "on_surface_variant",     "outline",
++    "outline_variant",   "surface_container_lowest", "surface_container_low", "surface_container",
++    "surface_container_high", "inverse_surface", "inverse_on_surface",
++};
++
++// The marked block of a CSS file that is ours; what the person wrote around it stays.
++inline constexpr char kBlockBegin[] = "/* pc-portal android theme: begin (rewritten on every change) */";
++inline constexpr char kBlockEnd[] = "/* pc-portal android theme: end */";
++inline constexpr char kSchemeName[] = "Android";
++
++// "role:#rrggbb role:#rrggbb ...": the items that are well formed; false when none is.
++bool parsePalette(const std::string& text, Palette& out);
++bool isComplete(const Palette& palette);
++std::string hexOf(const Rgb8& color);  // "#rrggbb"
++
++// The marked block, ready for mergeBlock.
++std::string gtk4Css(const Palette& palette);  // libadwaita's named colors and the Material shapes
++std::string gtk3Css(const Palette& palette);  // Adwaita's GTK 3 names and the same shapes
++// A KColorScheme file (also the groups merged into kdeglobals).
++std::string kdeColorScheme(const Palette& palette);
++
++// "existing" with the marked block replaced by "block", or "block" added at its end.
++std::string mergeBlock(const std::string& existing, const std::string& block);
++// "existing" (an INI) with the groups of "ours" written over it: a group in both is replaced (for [General] only
++// the keys of "ours"), the groups only in "existing" stay.
++std::string mergeIni(const std::string& existing, const std::string& ours);
++
++struct ApplyResult {
++    bool ok = false;
++    bool changed = false;  // some file was rewritten
++    std::string error;
++};
++// Writes the four files under "home" (atomically, only those whose content changes).
++ApplyResult applyTheme(const std::string& home, const Palette& palette);
++
++}  // namespace pcportal

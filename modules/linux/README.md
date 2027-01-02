@@ -170,6 +170,15 @@ Which entries publish is the rule of the publisher
   open so the denied read is the record that appears, and 0001 already granted
   the same files { open read } while they fell to unlabeled
   (S51 in tests/l66, 50 checks now).
+- `patches/PcWayland/0018-pcwayland-android-palette-to-toolkits.patch` (L73): Linux apps wear Android's theme.
+  PcWayland sends the role colors of the running theme (`android:color/system_<role>_<light|dark>`, read by name, none
+  written in the code) in `portal.settings`; pc-portal writes them as the GTK 3 and GTK 4/libadwaita `gtk.css` (a marked
+  block, the person's own CSS stays), `~/.local/share/color-schemes/Android.colors` and the groups of `~/.config/kdeglobals`,
+  only when the content changes, and serves the exact `primary` as the portal accent. Dark or light keeps following the
+  portal's `color-scheme`. Shapes (pill buttons, 12 dp fields and cards, 28 dp dialogs) come with the GTK CSS; KDE/Qt Breeze
+  has no radius setting, so KDE follows the colors only. Not done and open (needs a device): repainting apps already running
+  (GTK 3 has no file watcher; KDE needs its config-change notification), and Qt reading `kdeglobals`, which needs
+  `QT_QPA_PLATFORMTHEME=kde` with plasma-integration while pc-containerd sets `gtk3` (PcTerminal `runtime.c`).
 - `overlay/BoardConfigExtra.mk`: the board block written to
   `vendor/extra/BoardConfigExtra.mk` (the system_ext sepolicy directory of the
   daemon and the container kernel fragment name).
@@ -203,7 +212,7 @@ Or from the command line, on a synced tree:
 
 The module carries its own tests under `tests/`: `tests/kernel/test.sh`
 (kernel fragment and its merge), `tests/l6`, `tests/l7`, `tests/l8`,
-`tests/l9`, `tests/l10`, `tests/l11`, `tests/l13`, `tests/l14`, `tests/l18`,
+`tests/l9`, `tests/l10`, `tests/l11`, `tests/l13`, `tests/l14`, `tests/l18`, `tests/l73`,
 `tests/l35`, `tests/l40`, `tests/l48`, `tests/l53`, `tests/l67` (the sudo of the containers: the PAM module, the image checks and the real daemon built from the pin, started with the sockets the way init hands them over, as `ANDROID_SOCKET_<name>` with every non-alphanumeric character of the name as `_`), `tests/l65` (SELinux: the enforcing policy of pc-containerd, its six targeted
 neverallow exemptions on the platform and the refusal regressions) and the container
 definitions `tests/Containerfile.l*`. Run one from the repository root, for
