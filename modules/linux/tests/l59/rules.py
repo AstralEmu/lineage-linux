@@ -150,6 +150,47 @@ CHECKS = (
     ),
 )
 
+# The holder activity has no screen (owner order 2027-01-02): every Linux app is a complete app of its
+# own, and no generic "Linux apps" list, title bar or refresh button is ever shown.
+HOLDER = "src/org/lineageos/pcwayland/AppsActivity.kt"
+HOLDER_PRESENT = (
+    (
+        "holder-refreshes",
+        "opened by anything, the holder refreshes the entries in the background",
+        HOLDER,
+        "ShortcutSync(context).run()",
+    ),
+    (
+        "holder-closes",
+        "the holder closes at once",
+        HOLDER,
+        "finish()",
+    ),
+    (
+        "holder-no-ui-theme",
+        "the holder declares the no-display theme: no window, no title bar",
+        "AndroidManifest.xml",
+        'android:theme="@android:style/Theme.NoDisplay"',
+    ),
+)
+HOLDER_ABSENT = (
+    ("holder-no-list", "the holder has no list", HOLDER, "ListView"),
+    ("holder-no-content", "the holder sets no content view", HOLDER, "setContentView"),
+    (
+        "holder-no-refresh-button",
+        "the holder has no menu, so no refresh button",
+        HOLDER,
+        "onCreateOptionsMenu",
+    ),
+    (
+        "holder-no-refresh-string",
+        "the refresh button label is gone",
+        "res/values/strings.xml",
+        "apps_refresh",
+    ),
+)
+HOLDER_FILES_GONE = ("res/layout/activity_apps.xml", "res/layout/item_app.xml")
+
 # Order rules: the first anchor must sit before the second in the file.
 ORDERED = (
     (
@@ -231,7 +272,37 @@ def main():
             continue
         print(f"ok {ident}: {label}")
 
-    print(f"{len(CHECKS) + len(svg_checks) + len(ORDERED)} checks, {failed} failed")
+    for ident, label, relative, mark in HOLDER_PRESENT:
+        if mark not in read(root / relative):
+            print(f"FAIL {ident}: {label}: {mark!r} is missing from {relative}")
+            failed += 1
+            continue
+        print(f"ok {ident}: {label}")
+    for ident, label, relative, mark in HOLDER_ABSENT:
+        if mark in read(root / relative):
+            print(f"FAIL {ident}: {label}: {mark!r} is still in {relative}")
+            failed += 1
+            continue
+        print(f"ok {ident}: {label}")
+    for relative in HOLDER_FILES_GONE:
+        ident = "holder-layout-gone:" + relative
+        if (root / relative).exists():
+            print(
+                f"FAIL {ident}: the holder's screen layout is gone: {relative} still exists"
+            )
+            failed += 1
+            continue
+        print(f"ok {ident}")
+
+    total = (
+        len(CHECKS)
+        + len(svg_checks)
+        + len(ORDERED)
+        + len(HOLDER_PRESENT)
+        + len(HOLDER_ABSENT)
+        + len(HOLDER_FILES_GONE)
+    )
+    print(f"{total} checks, {failed} failed")
     return 1 if failed else 0
 
 
