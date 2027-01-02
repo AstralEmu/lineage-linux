@@ -64,6 +64,8 @@ jobs:
         run: L13_CACHE="$RUNNER_TEMP/l13-pins" bash modules/linux/tests/l13/test.sh
       - name: the module's own SELinux policy (L13)
         run: bash modules/linux/tests/l13/policy.sh
+      - name: the Linux clients' shared memory reaches the compositor (L13)
+        run: bash modules/linux/tests/l13/shm.sh
       - name: the Adreno importer of the compositor (L14)
         run: bash modules/linux/tests/l14/test.sh
       - name: the container profile (L39)

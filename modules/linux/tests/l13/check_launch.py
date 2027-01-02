@@ -213,6 +213,20 @@ def d7(w, t):
     return missing
 
 
+@check(
+    "D8",
+    "the compositor process is persistent, so the app freezer never freezes a connected client's server",
+)
+def d8(w, t):
+    text, missing = w.need("AndroidManifest.xml")
+    if missing or text is None:
+        return missing
+    application = text.split("<application", 1)[-1].split(">", 1)[0]
+    if 'android:persistent="true"' not in application:
+        return ["the <application> element does not carry android:persistent=true"]
+    return []
+
+
 # The order of the arguments: PcWayland, PcTerminal, and d5/d6 name theirs i(=PcTerminal).
 def main(argv):
     if len(argv) != 3:

@@ -193,4 +193,9 @@ neverallow exemptions on the platform and the refusal regressions) and the conta
 definitions `tests/Containerfile.l*`. Run one from the repository root, for
 example `bash modules/linux/tests/kernel/test.sh`; CI runs the same scripts. The
 launch-chain suite also carries the SELinux test of the compositor grants,
-`tests/l13/policy.sh`.
+`tests/l13/policy.sh`, and `tests/l13/shm.sh` for the shared memory of the graphical clients (L13): the
+platform patch `0009-pc-containerd-client-shm-fds.patch` gives the pc-containerd domain a tmpfs type of its own
+(`pc_containerd_tmpfs`, `tmpfs_domain`), so the memfd a Wayland client sends for its wl_shm pool no longer carries the
+generic tmpfs type the compositor (system_app) was refused, and the compositor is granted that type only; the PcWayland
+patch `0014-pcwayland-compositor-never-frozen.patch` makes the compositor app persistent, so the app freezer (which froze
+it while a client waited in poll) never freezes it, with no notification.
