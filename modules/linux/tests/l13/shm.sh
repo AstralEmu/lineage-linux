@@ -44,8 +44,13 @@ checks() { # <copy>: S1..S5 on the patched private/pc_containerd.te
     has S2 'tmpfs_domain(pc_containerd)' 'the memfds of the domain keep the generic tmpfs type'
     has S3 'allow system_app pc_containerd_tmpfs:file { read write getattr map };' 'the compositor may not use the client pool'
     has S4 'allow pc_containerd pc_containerd_tmpfs:file create_file_perms;' 'the daemon lost its grants on the files it creates on tmpfs'
+    has S6 'allow pc_containerd pc_containerd_tmpfs:file mounton;' 'the daemon cannot bind-mount the container /dev files any more'
     if grep -Eq 'allow system_app tmpfs:|allow system_app [a-z_]*tmpfs:file \*|permissive' <<< "$rules"; then
         printf 'FAIL S5 a generic tmpfs grant or a permissive statement crept in\n'
+        failed=1
+    fi
+    if grep -Eq 'allow system_app pc_containerd:fifo_file|allow pc_containerd system_app:fifo_file [^;]*(write|getattr)' <<< "$rules"; then
+        printf 'FAIL S7 a fifo_file rule between system_app and pc_containerd has no denial behind it\n'
         failed=1
     fi
     [ "$failed" = 0 ] || return 1
@@ -54,12 +59,14 @@ checks() { # <copy>: S1..S5 on the patched private/pc_containerd.te
     printf 'ok S3 the compositor uses the client pool and nothing generic\n'
     printf 'ok S4 the daemon keeps its grants on the tmpfs files it creates\n'
     printf 'ok S5 no generic tmpfs grant, no permissive statement\n'
-    printf '5 checks, 0 failed\n'
+    printf 'ok S6 the daemon keeps mounton on the files it bind-mounts\n'
+    printf 'ok S7 no fifo_file rule without a denial\n'
+    printf '7 checks, 0 failed\n'
 }
 
 prepare "$work/patched"
 out=$(checks "$work/patched") || { printf '%s\n' "$out" >&2; die "a check fails on the patched platform policy"; }
-grep -Fxq '5 checks, 0 failed' <<< "$out" || die "unexpected summary: $out"
+grep -Fxq '7 checks, 0 failed' <<< "$out" || die "unexpected summary: $out"
 printf '%s\n' "$out"
 printf 'pin: platform sepolicy %s\n' "$sepolicy_pin"
 
@@ -78,4 +85,6 @@ red no-transition S2 '/^tmpfs_domain(pc_containerd)$/d'
 red no-compositor-grant S3 '/^allow system_app pc_containerd_tmpfs:file { read write getattr map };$/d'
 red no-daemon-grant S4 '/^allow pc_containerd pc_containerd_tmpfs:file create_file_perms;$/d'
 red generic-grant S5 '$ a\allow system_app tmpfs:file { read write };'
+red no-mounton S6 '/^allow pc_containerd pc_containerd_tmpfs:file mounton;$/d'
+red fifo-rule S7 '$ a\allow system_app pc_containerd:fifo_file { read write getattr };'
 printf 'l13 shm tests passed\n'
