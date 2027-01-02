@@ -1,13 +1,10 @@
-From: Ethiquema
-Subject: [PATCH] pcterminal: Qt programs load the kde platform theme, plasma-integration is a base package (L73)
-
-Qt reads Android's colors from kdeglobals (written by PcWayland's pc-portal) only through the
-"kde" platform theme of plasma-integration. pc-containerd forced "gtk3", so Qt and KDE apps
-ignored the palette. The environment default is now kde (a request's own value still wins);
-plasma-integration joins the optional base packages of the distributions whose package name is
-known (postmarketos, alpine, archlinux, cachyos), so a missing package never fails the install.
-
----
+# SPDX-License-Identifier: Apache-2.0
+# L73: Qt reads Android's colors from kdeglobals (written by PcWayland's pc-portal) only through the
+# "kde" platform theme of plasma-integration. pc-containerd forced "gtk3", so Qt and KDE apps ignored
+# the palette. The environment default is now kde (a request's own value still wins); plasma-integration
+# joins the optional base packages of the distributions whose package name is known (postmarketos,
+# alpine, archlinux, cachyos), so a missing package never fails the install.
+diff --git a/containerd/src/runtime.c b/containerd/src/runtime.c
 --- a/containerd/src/runtime.c
 +++ b/containerd/src/runtime.c
 @@ -99,7 +99,7 @@
@@ -28,6 +25,7 @@ known (postmarketos, alpine, archlinux, cachyos), so a missing package never fai
  	};
  	int failed = 0;
  	for (size_t i = 0; i < sizeof DEFAULTS / sizeof *DEFAULTS; i++)
+diff --git a/containerd/src/basepkgs.c b/containerd/src/basepkgs.c
 --- a/containerd/src/basepkgs.c
 +++ b/containerd/src/basepkgs.c
 @@ -55,7 +55,7 @@
@@ -57,6 +55,7 @@ known (postmarketos, alpine, archlinux, cachyos), so a missing package never fai
  };
  
  static const struct base_profile ZYPPER = {
+diff --git a/containerd/tests/test_runtime.c b/containerd/tests/test_runtime.c
 --- a/containerd/tests/test_runtime.c
 +++ b/containerd/tests/test_runtime.c
 @@ -34,7 +34,7 @@
@@ -68,6 +67,7 @@ known (postmarketos, alpine, archlinux, cachyos), so a missing package never fai
  	CHECK_STR(e.vars[22], "TERM=xterm-256color");
  	CHECK(e.vars[23] == NULL);
  	const char *bad[] = { "A=B" }, *v[] = { "x" };
+diff --git a/README.md b/README.md
 --- a/README.md
 +++ b/README.md
 @@ -257,8 +257,9 @@
