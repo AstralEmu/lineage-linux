@@ -1,0 +1,303 @@
+# SPDX-License-Identifier: Apache-2.0
+# OpenGL through Zink for every program of a container (L55): when the host shares
+# /dev/kgsl-3d0 and the container holds the ICD file of the turnip-kgsl driver, the
+# daemon puts MESA_LOADER_DRIVER_OVERRIDE=zink in the environment of every program it
+# starts (exec, including an app started from the Android launcher, and the session
+# helpers). A request value wins; a container without the Vulkan driver keeps its
+# own OpenGL driver.
+
+diff --git a/containerd/src/gpu.h b/containerd/src/gpu.h
+new file mode 100644
+--- /dev/null
++++ b/containerd/src/gpu.h
+@@ -0,0 +1,14 @@
++/*
++ * The GPU of a container (L55): the Adreno the host shares as /dev/kgsl-3d0 and the Turnip Vulkan driver
++ * of the turnip-kgsl package. Nothing here names a device: the host node and the driver ICD file decide.
++ */
++#pragma once
++
++/* The KGSL node of the host is there: dev is the daemon /dev (sys_env.dev). */
++int has_gpu_node(const char *dev);
++/* The container rootfs carries the Turnip ICD file the Vulkan loader reads. */
++int has_gpu_icd(int root_fd);
++/* The OpenGL driver for MESA_LOADER_DRIVER_OVERRIDE in the programs of a container: "zink" (OpenGL over the
++ * Vulkan driver) when the host shares the GPU and the container has its Vulkan driver, else "" (the
++ * distribution own driver stays: a container without the Vulkan driver would lose OpenGL). */
++const char *find_gpu_driver(const char *dev, int root_fd);
+diff --git a/containerd/src/gpu.c b/containerd/src/gpu.c
+new file mode 100644
+--- /dev/null
++++ b/containerd/src/gpu.c
+@@ -0,0 +1,34 @@
++#define _GNU_SOURCE
++#include "gpu.h"
++
++#include <fcntl.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "inroot.h"
++
++#define GPU_NODE "kgsl-3d0"
++#define GPU_ICD "usr/share/vulkan/icd.d/freedreno_icd.kgsl.json"
++
++int has_gpu_node(const char *dev)
++{
++	char path[256];
++	struct stat st;
++	if (!dev || snprintf(path, sizeof path, "%s/" GPU_NODE, dev) >= (int)sizeof path)
++		return 0;
++	return !stat(path, &st) && S_ISCHR(st.st_mode);
++}
++
++int has_gpu_icd(int root_fd)
++{
++	int fd = root_fd < 0 ? -1 : open_in_root(root_fd, GPU_ICD, O_PATH | O_CLOEXEC, 0);
++	if (fd >= 0)
++		close(fd);
++	return fd >= 0;
++}
++
++const char *find_gpu_driver(const char *dev, int root_fd)
++{
++	return has_gpu_node(dev) && has_gpu_icd(root_fd) ? "zink" : "";
++}
+diff --git a/containerd/src/runtime.h b/containerd/src/runtime.h
+--- a/containerd/src/runtime.h
++++ b/containerd/src/runtime.h
+@@ -15,6 +15,7 @@
+ 	const char *lang;  /* Android's language as settings.c's build_lang gives it; NULL: C.UTF-8 */
+ 	int cursor_size;   /* Android's pointer size; 0: 24 */
+ 	const char *storage; /* where Android's storage is in the container (PC_STORAGE); NULL or "": the home */
++	const char *gpu_driver; /* MESA_LOADER_DRIVER_OVERRIDE (gpu.h find_gpu_driver); NULL or "": not set */
+ };
+ 
+ struct exec_env {
+diff --git a/containerd/src/runtime.c b/containerd/src/runtime.c
+--- a/containerd/src/runtime.c
++++ b/containerd/src/runtime.c
+@@ -116,6 +116,9 @@
+ 		failed |= set_var(&b, DEFAULTS[i][0], DEFAULTS[i][1]);
+ 	if (in->use_pty)
+ 		failed |= set_var(&b, "TERM", "xterm-256color");
++	/* Before the request's values: a program asking for another OpenGL driver keeps it. */
++	if (in->gpu_driver && *in->gpu_driver)
++		failed |= set_var(&b, "MESA_LOADER_DRIVER_OVERRIDE", in->gpu_driver);
+ 	for (int i = 0; i < count; i++)
+ 		failed |= set_var(&b, keys[i], values[i]);
+ 	return failed ? -1 : 0;
+diff --git a/containerd/src/server.c b/containerd/src/server.c
+--- a/containerd/src/server.c
++++ b/containerd/src/server.c
+@@ -21,6 +21,7 @@
+ #include "desktop.h"
+ #include "devices.h"
+ #include "switches.h"
++#include "gpu.h"
+ #include "hostdev.h"
+ #include "ids.h"
+ #include "inroot.h"
+@@ -686,6 +687,7 @@
+ 	const char *account;
+ 	unsigned uid;
+ 	int use_pty, rows, cols;
++	const char *gpu_driver; /* gpu.h: "zink" when the container can render through the Turnip driver */
+ 	struct pc_settings settings;
+ 	char lang[48];
+ 	struct exec_env env;
+@@ -763,6 +765,17 @@
+ 	return NULL;
+ }
+ 
++/* The OpenGL driver of the container's programs (gpu.h): every way a program starts goes through this, so an app
++ * started from the Android launcher has it like a terminal. */
++static const char *read_gpu_driver(struct request *q, const struct container *c)
++{
++	int root = open_rootfs(q, c);
++	const char *driver = find_gpu_driver(q->s->env->dev, root);
++	if (root >= 0)
++		close(root);
++	return driver;
++}
++
+ static const char *read_env(struct request *q, struct exec_request *x)
+ {
+ 	const struct json *env = json_find(q->j, "env");
+@@ -776,7 +789,7 @@
+ 		keys[n] = m->key;
+ 		values[n++] = m->str;
+ 	}
+-	struct env_input in = { x->account, x->uid, x->home, x->shell, x->use_pty, x->lang, x->settings.cursor_size, x->storage };
++	struct env_input in = { x->account, x->uid, x->home, x->shell, x->use_pty, x->lang, x->settings.cursor_size, x->storage, x->gpu_driver };
+ 	return build_exec_env(&x->env, &in, keys, values, n) ? fail(q, "bad_request", "env has a name that is not valid") : NULL;
+ }
+ 
+@@ -809,6 +822,7 @@
+ 		return fail(q, "bad_request", "rows and cols go from 1 to 1000");
+ 	read_shell(q, c, x);
+ 	read_exec_settings(q, c, x);
++	x->gpu_driver = read_gpu_driver(q, c);
+ 	snprintf(x->cwd, sizeof x->cwd, "%s", cwd && cwd[0] == '/' ? cwd : x->home);
+ 	error = read_argv(q, x);
+ 	return error ? error : read_env(q, x);
+@@ -823,8 +837,9 @@
+ 	set_account(&x, c, 0);
+ 	read_shell(q, c, &x);
+ 	read_exec_settings(q, c, &x);
+-	struct env_input in = { x.account, x.uid, x.home, x.shell, 0, x.lang, x.settings.cursor_size, x.storage };
+ 	int root = open_rootfs(q, c);
++	struct env_input in = { x.account, x.uid, x.home, x.shell, 0, x.lang, x.settings.cursor_size, x.storage,
++				find_gpu_driver(q->s->env->dev, root) };
+ 	build_cgroup_path(q, c->name, cgroup_dir, sizeof cgroup_dir);
+ 	*t = (struct session_target){ q->s->env, q->s->ops, root, cgroup_dir, find_running_init(q, c->name), c->id_base, x.env.vars, x.home,
+ 				      c->name, &x.settings, c->distro };
+diff --git a/containerd/tests/test_gpu.c b/containerd/tests/test_gpu.c
+new file mode 100644
+--- /dev/null
++++ b/containerd/tests/test_gpu.c
+@@ -0,0 +1,78 @@
++/* The GPU of a container (gpu.h): the host node and the Turnip ICD file decide, no device is named. */
++#define _GNU_SOURCE
++#include "check.h"
++
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++#include "gpu.h"
++
++static char tmp[64];
++
++static void sh(const char *fmt, const char *a, const char *b)
++{
++	char cmd[768];
++	snprintf(cmd, sizeof cmd, fmt, a, b);
++	if (system(cmd))
++		fprintf(stderr, "failed: %s\n", cmd);
++}
++
++static void sees_the_host_node_only_as_a_character_device(void)
++{
++	char dev[96];
++	snprintf(dev, sizeof dev, "%s/dev", tmp);
++	sh("mkdir -p %s%s", dev, "");
++	CHECK(!has_gpu_node(dev)); /* no node */
++	CHECK(!has_gpu_node(NULL));
++	sh("touch %s/kgsl-3d0%s", dev, "");
++	CHECK(!has_gpu_node(dev)); /* a plain file is not the device */
++	sh("rm %s/kgsl-3d0 && ln -s /dev/null %s/kgsl-3d0", dev, dev);
++	CHECK(has_gpu_node(dev)); /* a character device (a link to one stands in for it without root) */
++}
++
++static void sees_the_icd_of_the_driver_in_the_rootfs(void)
++{
++	char root[96];
++	snprintf(root, sizeof root, "%s/rootfs", tmp);
++	sh("mkdir -p %s/usr/share/vulkan/icd.d%s", root, "");
++	int fd = open(root, O_RDONLY | O_DIRECTORY);
++	CHECK(fd >= 0);
++	CHECK(!has_gpu_icd(fd));
++	CHECK(!has_gpu_icd(-1));
++	sh("touch %s/usr/share/vulkan/icd.d/freedreno_icd.kgsl.json%s", root, "");
++	CHECK(has_gpu_icd(fd));
++	close(fd);
++}
++
++/* Zink only when both are there: without the Vulkan driver the container keeps its own OpenGL. */
++static void selects_zink_only_with_the_node_and_the_driver(void)
++{
++	char dev[96], root[96], empty[96], nodev[96];
++	snprintf(dev, sizeof dev, "%s/dev", tmp);
++	snprintf(root, sizeof root, "%s/rootfs", tmp);
++	snprintf(empty, sizeof empty, "%s/empty", tmp);
++	snprintf(nodev, sizeof nodev, "%s/nodev", tmp);
++	sh("mkdir -p %s%s", empty, "");
++	sh("mkdir -p %s%s", nodev, "");
++	int full = open(root, O_RDONLY | O_DIRECTORY), bare = open(empty, O_RDONLY | O_DIRECTORY);
++	CHECK_STR(find_gpu_driver(dev, full), "zink");
++	CHECK_STR(find_gpu_driver(dev, bare), ""); /* node, no driver */
++	CHECK_STR(find_gpu_driver(nodev, full), ""); /* driver, no node (another device) */
++	CHECK_STR(find_gpu_driver(dev, -1), "");
++	close(full);
++	close(bare);
++}
++
++int main(void)
++{
++	snprintf(tmp, sizeof tmp, "/tmp/test-gpu-XXXXXX");
++	if (!mkdtemp(tmp))
++		return 1;
++	RUN(sees_the_host_node_only_as_a_character_device);
++	RUN(sees_the_icd_of_the_driver_in_the_rootfs);
++	RUN(selects_zink_only_with_the_node_and_the_driver);
++	sh("rm -rf %s%s", tmp, "");
++	return CHECK_DONE();
++}
+diff --git a/containerd/tests/test_runtime.c b/containerd/tests/test_runtime.c
+--- a/containerd/tests/test_runtime.c
++++ b/containerd/tests/test_runtime.c
+@@ -15,7 +15,7 @@
+ static void builds_the_environment_with_overrides(void)
+ {
+ 	struct exec_env e;
+-	struct env_input in = { "mateus", 1000, "/home/mateus", "/bin/bash", 1, NULL, 0, NULL };
++	struct env_input in = { "mateus", 1000, "/home/mateus", "/bin/bash", 1, NULL, 0, NULL, NULL };
+ 	const char *keys[] = { "LANG", "DISPLAY" }, *values[] = { "pt_BR.UTF-8", ":2" };
+ 	CHECK(!build_exec_env(&e, &in, keys, values, 2));
+ 	/* The 22 defaults of runtime.c, the request's two and TERM for a pty. */
+@@ -53,7 +53,7 @@
+ static void points_programs_at_the_session(void)
+ {
+ 	struct exec_env e;
+-	struct env_input in = { "mateus", 1000, "/home/mateus", "/bin/bash", 0, NULL, 0, NULL };
++	struct env_input in = { "mateus", 1000, "/home/mateus", "/bin/bash", 0, NULL, 0, NULL, NULL };
+ 	const char *keys[] = { "DISPLAY", "QT_QPA_PLATFORM" }, *values[] = { ":1", "xcb" };
+ 	CHECK(!build_exec_env(&e, &in, NULL, NULL, 0));
+ 	CHECK_STR(e.vars[7], "WAYLAND_DISPLAY=/run/pc-wayland/wayland-0");
+@@ -71,10 +71,29 @@
+ 	CHECK(e.count == 22);
+ }
+ 
++/* OpenGL through Zink (gpu.h): the daemon sets it for every program it starts, and a request value wins. */
++static void selects_the_opengl_driver_for_every_program(void)
++{
++	struct exec_env e;
++	struct env_input in = { "mateus", 1000, "/home/mateus", "/bin/bash", 0, NULL, 0, NULL, "zink" };
++	CHECK(!build_exec_env(&e, &in, NULL, NULL, 0));
++	CHECK(e.count == 23);
++	CHECK_STR(e.vars[22], "MESA_LOADER_DRIVER_OVERRIDE=zink");
++	const char *keys[] = { "MESA_LOADER_DRIVER_OVERRIDE" }, *values[] = { "llvmpipe" };
++	CHECK(!build_exec_env(&e, &in, keys, values, 1));
++	CHECK(e.count == 23);
++	CHECK_STR(e.vars[22], "MESA_LOADER_DRIVER_OVERRIDE=llvmpipe"); /* what the person set is kept */
++	in.gpu_driver = ""; /* no GPU driver in the container: nothing is set */
++	CHECK(!build_exec_env(&e, &in, NULL, NULL, 0));
++	CHECK(e.count == 22);
++}
++
+ int main(void)
+ {
++
+ 	RUN(finds_who_owns_the_storage);
+ 	RUN(builds_the_environment_with_overrides);
+ 	RUN(points_programs_at_the_session);
++	RUN(selects_the_opengl_driver_for_every_program);
+ 	return CHECK_DONE();
+ }
+diff --git a/containerd/PROTOCOL.md b/containerd/PROTOCOL.md
+--- a/containerd/PROTOCOL.md
++++ b/containerd/PROTOCOL.md
+@@ -182,7 +182,9 @@
+ `XDG_CURRENT_DESKTOP=CapivaOS`,
+ `XDG_DATA_DIRS=/usr/local/share:/usr/share:/var/lib/flatpak-user/exports/share:/var/lib/flatpak/exports/share:/run/pc-x11/share`,
+ `XDG_DESKTOP_PORTAL_DIR=/run/pc-x11/share/xdg-desktop-portal/portals` (the bundle's portal backends, see the README's Session),
+-`XCURSOR_SIZE` (the stored `cursor_size`, else 24), `QT_QPA_PLATFORMTHEME=gtk3`. `TZ` is not set: the time zone is
++`XCURSOR_SIZE` (the stored `cursor_size`, else 24), `QT_QPA_PLATFORMTHEME=gtk3`, and `MESA_LOADER_DRIVER_OVERRIDE=zink` (OpenGL
++over the Turnip Vulkan driver) only when the host shares `/dev/kgsl-3d0` and the container holds the driver's ICD file
++`usr/share/vulkan/icd.d/freedreno_icd.kgsl.json`; a value of the request wins. `TZ` is not set: the time zone is
+ `/etc/localtime` (see `settings`). `<uid>` is 1000 for the container's user and 0 for root.
+ 
+ Reply: `{"id":7,"ok":true,"pid":42}` (`pid` inside the container's pid namespace), plus `"fd":true` and
