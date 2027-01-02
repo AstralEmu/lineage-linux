@@ -1,0 +1,19 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -45,9 +45,15 @@
+         android:protectionLevel="signature" />
+ 
++    <!-- The compositor serves the Linux apps' windows for as long as the user is logged in, with or
++         without an Activity of its own on screen. A process the system sees as cached is frozen
++         (am_freeze, wchan do_freezer_trap, console 156ea02, ROM efdbdeb) and a client that connects
++         then waits in poll for ever. A persistent system app is never cached, so it is never frozen
++         and restarts when it dies, and it shows no notification (a foreground service would). -->
+     <application
+         android:name=".WaylandApp"
+         android:label="@string/app_name"
+         android:icon="@mipmap/ic_launcher"
+         android:supportsRtl="true"
+         android:allowBackup="false"
++        android:persistent="true"
+         android:theme="@style/Theme.PcWayland">

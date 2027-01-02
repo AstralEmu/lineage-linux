@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+# Build-time patch of system/sepolicy, applied by tools/platform_patches.py
+# at integration and undone before every repo sync (the machinery of 0001
+# and 0002).
+#
+# L13: the client's shared memory reaches the compositor. The memfd a Wayland
+# client creates for wl_shm took the generic tmpfs type and SELinux dropped the
+# compositor's access; pc_containerd gets a tmpfs type of its own (tmpfs_domain)
+# and the compositor (system_app) is granted that type only. Every rule names
+# the denial it answers in the comments below. No neverallow is edited, no
+# permissive statement, no grant on the generic tmpfs type.
+diff --git a/private/pc_containerd.te b/private/pc_containerd.te
+--- a/private/pc_containerd.te
++++ b/private/pc_containerd.te
+@@ -381,3 +381,32 @@
+ # in the daemon) on the pulse pid file of the container tmpfs; the xperm
+ # grants that one value of the set the other 0x5413 lines already carry.
+ allowxperm pc_containerd tmpfs:file ioctl 0x5413;
++# The shared memory of the graphical clients (L13; console 156ea02, ROM efdbdeb,
++# Enforcing). A Wayland client (Mesa, Qt, GTK, foot) creates the wl_shm pool as a
++# memfd and sends it to the compositor (PcWayland, system_app) over the socket;
++# the memfd took the generic tmpfs type, which no domain may touch, and the
++# compositor's mmap failed at create_pool ("wl_display#1: error 1: invalid
++# arguments for wl_shm@24.create_pool"; avc: denied { read write } for
++# comm=ageos.pcwayland path=/memfd:mesa-shared (deleted) dev=tmpfs
++# scontext=u:r:system_app:s0 tcontext=u:object_r:tmpfs:s0 tclass=file).
++# The domain gets a tmpfs type of its own, the way every app domain has one
++# (te_macros tmpfs_domain: the memfds and new tmpfs files of the domain take it):
++# the compositor is granted that type and nothing generic, no neverallow is edited.
++type pc_containerd_tmpfs, file_type;
++tmpfs_domain(pc_containerd)
++# The files the daemon and the containers' programs made on tmpfs (/run, /dev/shm)
++# before now had the tmpfs grants above: the new type carries the same set, so
++# the lock, rename, read and ioctl lines of those grants keep applying to them.
++allow pc_containerd pc_containerd_tmpfs:file create_file_perms;
++allowxperm pc_containerd pc_containerd_tmpfs:file ioctl 0x5413;
++# The compositor maps and resizes the client's pool: { read write } is the denial
++# above; { getattr } (fstat for the pool size) and { map } (mmap of the pool) are
++# the next steps of the same create_pool call, in tmpfs_domain's own set.
++allow system_app pc_containerd_tmpfs:file { read write getattr map };
++# The other fds of the protocol, read off the protocol and not from a denial yet
++# (drop if the review wants a denial first): the selection pipes of the data
++# offers are anonymous pipes of the client's domain that the compositor reads and
++# writes; the client's own end of the compositor's pipe is the write the domain
++# lacks (read is granted above).
++allow system_app pc_containerd:fifo_file { read write getattr };
++allow pc_containerd system_app:fifo_file { write getattr };
