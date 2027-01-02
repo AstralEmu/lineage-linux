@@ -64,14 +64,23 @@ def privileged_permissions(framework: Path) -> set[str]:
     return {name for name, level in levels.items() if "privileged" in level.split("|")}
 
 
+def required_field(block: str, key: str) -> str:
+    """A string property a blueprint module must carry."""
+    value = field(block, key)
+    if value is None:
+        raise SystemExit(f"FAIL a blueprint module has no {key}")
+    return value
+
+
 def requested(manifest: Path) -> tuple[str, set[str]]:
     root = parse_xml(manifest).children[0]
     names = {
-        node.get(ANDROID + "name")
+        name
         for node in root.children
         if node.tag in ("uses-permission", "uses-permission-sdk-23")
+        and (name := node.get(ANDROID + "name")) is not None
     }
-    return root.get("package"), names
+    return root.get("package") or "", names
 
 
 def check(checkout: Path, privileged: set[str]) -> list[str]:
@@ -87,13 +96,11 @@ def check(checkout: Path, privileged: set[str]) -> list[str]:
         field(b, "name"): (field(b, "src"), b) for b in PREBUILT.findall(blueprint)
     }
     for block in apps:
-        name = field(block, "name")
-        package, want = requested(checkout / field(block, "manifest"))
+        name = required_field(block, "name")
+        package, want = requested(checkout / required_field(block, "manifest"))
         want &= privileged
-        required = re.findall(
-            r'"([^"]+)"',
-            (re.search(r"required:\s*\[(.*?)\]", block, re.DOTALL) or [None, ""])[1],
-        )
+        listing = re.search(r"required:\s*\[(.*?)\]", block, re.DOTALL)
+        required = re.findall(r'"([^"]+)"', listing.group(1) if listing else "")
         files = [
             installed[r]
             for r in required

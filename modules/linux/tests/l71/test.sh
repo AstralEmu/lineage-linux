@@ -51,7 +51,7 @@ done
 git -C "${cache}/frameworks" show HEAD:core/res/AndroidManifest.xml > "${work}/framework-manifest.xml"
 
 for app in PcTerminal PcWayland; do
-    rm -rf "${work}/${app}"
+    rm -rf "${work:?}/${app}"
     cp -a "${cache}/${app}" "${work}/${app}"
     for p in "${root}/modules/linux/patches/${app}"/*.patch; do
         git -C "${work}/${app}" apply "${p}" || die "the patch ${p##*/} no longer applies to its pin"
