@@ -82,6 +82,21 @@ Which entries publish is the rule of the publisher
   that the overlay daemon reads the icon files from a package-installer
   session (apk_tmp_file, system/sepolicy/private/idmap.te) and that a
   fabricated overlay of an app on its own package is accepted.
+- PcWayland speaks every Android locale (`0016-pcwayland-strings-every-locale.patch`, L70):
+  the patch adds `res/values-<locale>/strings.xml` for each locale of
+  `tests/l70/locales.txt` (the `values-<locale>` directories of
+  `frameworks/base/core/res/res`) and `tests/l70/locales-lineage.txt` (the locales only
+  LineageOS translates), so the launcher entry names, the open-with dialog, the
+  uninstall flow and the not-responding dialog no longer fall back to English. The
+  existing `pt` and `zh-rCN` files are kept; a regional variant repeats the text of its
+  language (`pt-rBR` the `pt` file, English regions the source). Brand names would be
+  `translatable="false"` in `values/`; the source has none. The accented and non-Latin
+  characters are `\uXXXX` escapes. The translations are machine written, not reviewed by native
+  speakers. `tests/l70/test.sh` fails on a missing locale, a missing or unknown key, a changed
+  placeholder or an empty value (red on a mutated copy for each), and `aapt2 compile` runs on
+  every resource directory when the host has one (this host has none: the CI job notes it
+  and skips). A Soong build of the directories and a console in a non-English locale are not
+  verified.
  `frameworks` sits at the lineage-24.0 commit the patch was written
   against; before the first publication the manifest entries stand, and the
   source has `product_modules: false` in the contract: its Soong modules are

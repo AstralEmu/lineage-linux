@@ -1,0 +1,15 @@
+# Locales LineageOS translates and AOSP does not: an overlay of a LineageOS string needs them
+# too, or the upstream wording stays on a console set to one of them.
+ast-rES
+ckb
+cy
+eo
+fur-rIT
+fy-rNL
+ga-rIE
+gd
+kab-rDZ
+lb
+nn-rNO
+sc-rIT
+ug

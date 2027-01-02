@@ -90,6 +90,8 @@ jobs:
         run: L65_CACHE="$RUNNER_TEMP/l65-pins" bash modules/linux/tests/l65/test.sh
       - name: real desktop applications only in the launcher list (L59)
         run: L59_CACHE="$RUNNER_TEMP/l59-pins" bash modules/linux/tests/l59/test.sh
+      - name: PcWayland strings in every Android locale (L70)
+        run: L70_CACHE="$RUNNER_TEMP/l70-pins" bash modules/linux/tests/l70/test.sh
       - name: the container gets the Adreno GPU (L55)
         run: L55_CACHE="$RUNNER_TEMP/l55-pins" bash modules/linux/tests/l55/test.sh
       - name: the touch gestures of Termius (L58)
