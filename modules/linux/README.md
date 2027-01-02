@@ -69,6 +69,18 @@ Which entries publish is the rule of the publisher
   listed at all, never with a fallback. The first list after this patch renames
   every entry once (unstamped class to stamped class), so a shortcut the user
   already placed on a home screen is lost once.
+  The icon itself reaches every launcher through a resource id (0006 and
+  PcWayland 0012-pcwayland-icon-slots-overlay.patch, L59): a launcher loads the
+  icon of an entry from the resource id of its activity info and never from a
+  bitmap, so the entry names a slot resource of PcWayland
+  (drawable/linux_app_icon_<n>, the slot rides the extras of the shortcut) and
+  PcWayland fills each used slot with the app's own icon through a fabricated
+  overlay on its own package, committed before the shortcut is published. The
+  framework reads the slot by name; tests/l48/slots_cross.py keeps the key, the
+  resource name and the slot count of both sides equal. Unproven on a device:
+  that the overlay daemon reads the icon files from a package-installer
+  session (apk_tmp_file, system/sepolicy/private/idmap.te) and that a
+  fabricated overlay of an app on its own package is accepted.
  `frameworks` sits at the lineage-24.0 commit the patch was written
   against; before the first publication the manifest entries stand, and the
   source has `product_modules: false` in the contract: its Soong modules are

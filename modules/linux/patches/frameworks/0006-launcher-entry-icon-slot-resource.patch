@@ -1,0 +1,235 @@
+.../com/android/server/pm/LauncherAppsService.java | 31 +++++++++++++
+ .../com/android/server/pm/LinuxAppIconSlot.java    | 53 ++++++++++++++++++++++
+ 2 files changed, 84 insertions(+)
+
+diff --git a/services/core/java/com/android/server/pm/LauncherAppsService.java b/services/core/java/com/android/server/pm/LauncherAppsService.java
+index 34e6a9942..b6f1da238 100644
+--- a/services/core/java/com/android/server/pm/LauncherAppsService.java
++++ b/services/core/java/com/android/server/pm/LauncherAppsService.java
+@@ -81,6 +81,7 @@ import android.content.pm.LauncherUserInfo;
+ import android.content.pm.PackageInfo;
+ import android.content.pm.PackageInstaller.SessionInfo;
+ import android.content.pm.PackageManager;
++import android.content.res.Resources;
+ import android.content.pm.PackageManagerInternal;
+ import android.content.pm.ParceledListSlice;
+ import android.content.pm.ResolveInfo;
+@@ -103,6 +104,7 @@ import android.os.Handler;
+ import android.os.IBinder;
+ import android.os.IInterface;
+ import android.os.ParcelFileDescriptor;
++import android.os.PersistableBundle;
+ import android.os.Process;
+ import android.os.RemoteCallbackList;
+ import android.os.RemoteException;
+@@ -788,6 +790,32 @@ public class LauncherAppsService extends SystemService {
+             }
+         }
+ 
++        /**
++         * The resource id of the icon slot of a Linux app entry: a launcher never reads the
++         * icon of an entry from a bitmap, only from the resource id of its activity info
++         * (L59). 0 when the publisher wrote no slot or ships no such resource.
++         */
++        private int linuxAppIconResource(ApplicationInfo appInfo, ShortcutInfo shortcut) {
++            final PersistableBundle extras = shortcut.getExtras();
++            final String name = LinuxAppIconSlot.resourceName(extras == null
++                    ? LinuxAppIconSlot.NONE
++                    : LinuxAppIconSlot.slotOf(
++                            extras.getInt(LinuxAppIconSlot.EXTRA, LinuxAppIconSlot.NONE)));
++            if (name == null) {
++                return 0;
++            }
++            try {
++                final Resources resources = mContext.getPackageManager()
++                        .getResourcesForApplication(appInfo);
++                return resources.getIdentifier(name, LinuxAppIconSlot.RESOURCE_TYPE,
++                        LINUX_APPS_PACKAGE);
++            } catch (PackageManager.NameNotFoundException | RuntimeException exception) {
++                Slog.w(TAG, "The icon slot " + name + " of the Linux apps cannot resolve: "
++                        + exception);
++                return 0;
++            }
++        }
++
+         /**
+          * Every Linux app PcWayland publishes (a dynamic shortcut of the LINUX_APP
+          * category) becomes a launcher entry of its own, with the app's label and icon.
+@@ -858,6 +886,9 @@ public class LauncherAppsService extends SystemService {
+                 info.exported = true;
+                 info.enabled = true;
+                 info.nonLocalizedLabel = shortcut.getShortLabel().toString();
++                // The icon a launcher loads from the activity info: the slot resource of the
++                // publisher, filled with the icon of this app (L59).
++                info.icon = linuxAppIconResource(appInfo, shortcut);
+                 info.applicationInfo = appInfo;
+                 final ComponentName component = new ComponentName(info.packageName, info.name);
+                 entries.add(new LauncherActivityInfoInternal(info,
+diff --git a/services/core/java/com/android/server/pm/LinuxAppIconSlot.java b/services/core/java/com/android/server/pm/LinuxAppIconSlot.java
+new file mode 100644
+index 000000000..68388e5c2
+--- /dev/null
++++ b/services/core/java/com/android/server/pm/LinuxAppIconSlot.java
+@@ -0,0 +1,53 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package com.android.server.pm;
++
++/**
++ * The icon slot of a Linux app launcher entry (L59), with no Android type so it runs on
++ * any JDK. A launcher loads the icon of an entry from the resource id of its activity
++ * info (IconProvider.loadPackageIcon) and never from a bitmap, so each entry names a
++ * slot resource of the publisher, found by name, and the publisher fills that resource
++ * with the icon of the app through an overlay on its own package. The publisher writes
++ * the slot in the extras of the shortcut of the app; the key and the resource name are
++ * the publisher's (PcWayland IconSlots): modules/linux/tests/l48/slots_cross.py keeps
++ * both sides in step.
++ */
++final class LinuxAppIconSlot {
++    /** The shortcut extras key that carries the slot. */
++    static final String EXTRA = "icon_slot";
++
++    /** The resource type of the slot resources. */
++    static final String RESOURCE_TYPE = "drawable";
++
++    /** What no slot stands for. */
++    static final int NONE = -1;
++
++    private static final String RESOURCE_PREFIX = "linux_app_icon_";
++
++    private LinuxAppIconSlot() {
++    }
++
++    /** The slot a published extras value names: NONE for anything but a non-negative number. */
++    static int slotOf(int value) {
++        return value < 0 ? NONE : value;
++    }
++
++    /** The name of the resource of [slot], null when there is no slot. */
++    static String resourceName(int slot) {
++        return slot < 0 ? null : RESOURCE_PREFIX + slot;
++    }
++}
+
+--- Changes ---
+
+services/core/java/com/android/server/pm/LauncherAppsService.java
+  @@ -81,6 +81,7 @@ import android.content.pm.LauncherUserInfo;
+  +import android.content.res.Resources;
+   import android.content.pm.PackageManagerInternal;
+   import android.content.pm.ParceledListSlice;
+   import android.content.pm.ResolveInfo;
+  @@ -103,6 +104,7 @@ import android.os.Handler;
+  +import android.os.PersistableBundle;
+   import android.os.Process;
+   import android.os.RemoteCallbackList;
+   import android.os.RemoteException;
+  @@ -788,6 +790,32 @@ public class LauncherAppsService extends SystemService {
+  +        /**
+  +         * The resource id of the icon slot of a Linux app entry: a launcher never reads the
+  +         * icon of an entry from a bitmap, only from the resource id of its activity info
+  +         * (L59). 0 when the publisher wrote no slot or ships no such resource.
+  +         */
+  +        private int linuxAppIconResource(ApplicationInfo appInfo, ShortcutInfo shortcut) {
+  +            final PersistableBundle extras = shortcut.getExtras();
+  +            final String name = LinuxAppIconSlot.resourceName(extras == null
+  +                    ? LinuxAppIconSlot.NONE
+  +                    : LinuxAppIconSlot.slotOf(
+  +                            extras.getInt(LinuxAppIconSlot.EXTRA, LinuxAppIconSlot.NONE)));
+  +            if (name == null) {
+  +                return 0;
+  +            }
+  +            try {
+  +                final Resources resources = mContext.getPackageManager()
+  +                        .getResourcesForApplication(appInfo);
+  +                return resources.getIdentifier(name, LinuxAppIconSlot.RESOURCE_TYPE,
+  +                        LINUX_APPS_PACKAGE);
+  +            } catch (PackageManager.NameNotFoundException | RuntimeException exception) {
+  +                Slog.w(TAG, "The icon slot " + name + " of the Linux apps cannot resolve: "
+  +                        + exception);
+  +                return 0;
+  +            }
+  +        }
+  +
+           /**
+            * Every Linux app PcWayland publishes (a dynamic shortcut of the LINUX_APP
+            * category) becomes a launcher entry of its own, with the app's label and icon.
+  @@ -858,6 +886,9 @@ public class LauncherAppsService extends SystemService {
+  +                // The icon a launcher loads from the activity info: the slot resource of the
+  +                // publisher, filled with the icon of this app (L59).
+  +                info.icon = linuxAppIconResource(appInfo, shortcut);
+                   info.applicationInfo = appInfo;
+                   final ComponentName component = new ComponentName(info.packageName, info.name);
+                   entries.add(new LauncherActivityInfoInternal(info,
+  +31 -0
+
+services/core/java/com/android/server/pm/LinuxAppIconSlot.java
+  @@ -0,0 +1,53 @@
+  +/*
+  + * Copyright (C) 2026 The LineageOS Project
+  + *
+  + * Licensed under the Apache License, Version 2.0 (the "License");
+  + * you may not use this file except in compliance with the License.
+  + * You may obtain a copy of the License at
+  + *
+  + *      http://www.apache.org/licenses/LICENSE-2.0
+  + *
+  + * Unless required by applicable law or agreed to in writing, software
+  + * distributed under the License is distributed on an "AS IS" BASIS,
+  + * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  + * See the License for the specific language governing permissions and
+  + * limitations under the License.
+  + */
+  +
+  +package com.android.server.pm;
+  +
+  +/**
+  + * The icon slot of a Linux app launcher entry (L59), with no Android type so it runs on
+  + * any JDK. A launcher loads the icon of an entry from the resource id of its activity
+  + * info (IconProvider.loadPackageIcon) and never from a bitmap, so each entry names a
+  + * slot resource of the publisher, found by name, and the publisher fills that resource
+  + * with the icon of the app through an overlay on its own package. The publisher writes
+  + * the slot in the extras of the shortcut of the app; the key and the resource name are
+  + * the publisher's (PcWayland IconSlots): modules/linux/tests/l48/slots_cross.py keeps
+  + * both sides in step.
+  + */
+  +final class LinuxAppIconSlot {
+  +    /** The shortcut extras key that carries the slot. */
+  +    static final String EXTRA = "icon_slot";
+  +
+  +    /** The resource type of the slot resources. */
+  +    static final String RESOURCE_TYPE = "drawable";
+  +
+  +    /** What no slot stands for. */
+  +    static final int NONE = -1;
+  +
+  +    private static final String RESOURCE_PREFIX = "linux_app_icon_";
+  +
+  +    private LinuxAppIconSlot() {
+  +    }
+  +
+  +    /** The slot a published extras value names: NONE for anything but a non-negative number. */
+  +    static int slotOf(int value) {
+  +        return value < 0 ? NONE : value;
+  +    }
+  +
+  +    /** The name of the resource of [slot], null when there is no slot. */
+  +    static String resourceName(int slot) {
+  +        return slot < 0 ? null : RESOURCE_PREFIX + slot;
+  +    }
+  +}
+  +53 -0

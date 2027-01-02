@@ -91,6 +91,7 @@ for relative in (
     "services/core/java/com/android/server/wm/ActivityTaskManagerService.java",
     "services/core/java/com/android/server/pm/LauncherAppsService.java",
     "services/core/java/com/android/server/pm/LinuxAppEntryIdentity.java",
+    "services/core/java/com/android/server/pm/LinuxAppIconSlot.java",
     "core/java/android/content/pm/LauncherActivityInfoInternal.java",
     "core/java/android/content/pm/LauncherActivityInfo.java",
 ):
@@ -138,5 +139,26 @@ javac -d "${work}/identity" "${patched}/${idsrc}" "${here}/IdentityHarness.java"
     || die "the entry identity does not compile"
 java -cp "${work}/identity" com.android.server.pm.IdentityHarness \
     || die "the entry identity harness failed"
+
+# The icon slot rule, run for real: the entry takes the icon of a slot resource of the
+# publisher, the publisher fills it (L59). Compiled with the host JDK and driven.
+slotsrc=services/core/java/com/android/server/pm/LinuxAppIconSlot.java
+[ -f "${patched}/${slotsrc}" ] || die "the patched tree has no ${slotsrc}"
+mkdir -p "${work}/slot"
+javac -d "${work}/slot" "${patched}/${slotsrc}" "${here}/SlotHarness.java" \
+    || die "the icon slot rule does not compile"
+java -cp "${work}/slot" com.android.server.pm.SlotHarness \
+    || die "the icon slot harness failed"
+
+# The two sides agree: the key the framework reads is the key the publisher writes, the
+# resources the framework names exist in the publisher, and the publisher fills them
+# before it publishes (modules/linux/tests/l48/slots_cross.py).
+pcpatched=${work}/pcwayland-patched
+cp -a "${pcwayland}" "${pcpatched}"
+for p in "${root}"/modules/linux/patches/PcWayland/*.patch; do
+    git -C "${pcpatched}" apply "${p}" || die "the patch ${p##*/} no longer applies to its pin"
+done
+python3 "${here}/slots_cross.py" "${patched}" "${pcpatched}" \
+    || die "the framework and the publisher disagree on the icon slots"
 
 echo "l48: ok"
