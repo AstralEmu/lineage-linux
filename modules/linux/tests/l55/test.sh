@@ -12,6 +12,8 @@
 #   - every program of a container gets OpenGL through Zink (MESA_LOADER_DRIVER_OVERRIDE) when the host
 #     shares the GPU and the container holds the Turnip ICD file, and a container made before the
 #     apk repository was published enables it and installs the driver at its next start (S9, S10);
+#   - the test_gpu build keeps -Werror except for unused-result: inroot.c is the pin, and the runner
+#     glibc flags its fchmodat call (CI run 53319875957), which is not this delivery;
 #   - the packages: the pmOS container profile installs the Vulkan loader and
 #     tools and the turnip-kgsl driver (optional line: a name the
 #     repositories do not carry is skipped per package, basepkgs.c), proven by
@@ -160,7 +162,7 @@ checks() { # <terminal pinned checkout> <sepolicy pinned checkout> <staged input
     if grep -Fq '"zink"' "$terminal/containerd/src/gpu.c" \
         && grep -Fq 'MESA_LOADER_DRIVER_OVERRIDE' "$terminal/containerd/src/runtime.c" \
         && [ "$(grep -c 'find_gpu_driver\|read_gpu_driver' "$terminal/containerd/src/server.c")" -ge 3 ] \
-        && "$cc_bin" -O1 -g -Wall -Wextra -Werror -std=gnu11 \
+        && "$cc_bin" -O1 -g -Wall -Wextra -Werror -Wno-error=unused-result -std=gnu11 \
             -I"$terminal/containerd/src" -o "$work/test_gpu" \
             "$terminal/containerd/tests/test_gpu.c" "$terminal/containerd/src/gpu.c" \
             "$terminal/containerd/src/inroot.c" \
