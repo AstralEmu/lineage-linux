@@ -9,6 +9,11 @@
 #     suite on the patched pin, and the platform policy grants the domain the
 #     device node the containers' programs open, map and ioctl with the
 #     Vulkan driver;
+#   - every program of a container gets OpenGL through Zink (MESA_LOADER_DRIVER_OVERRIDE) when the host
+#     shares the GPU and the container holds the Turnip ICD file, and a container made before the
+#     apk repository was published enables it and installs the driver at its next start (S9, S10);
+#   - the test_gpu build keeps -Werror except for unused-result: inroot.c is the pin, and the runner
+#     glibc flags its fchmodat call (CI run 53319875957), which is not this delivery;
 #   - the packages: the pmOS container profile installs the Vulkan loader and
 #     tools and the turnip-kgsl driver (optional line: a name the
 #     repositories do not carry is skipped per package, basepkgs.c), proven by
@@ -154,8 +159,37 @@ checks() { # <terminal pinned checkout> <sepolicy pinned checkout> <staged input
     fi
     grep -qF '"fex-emu", "steam-runtime-arm64", "steam", "turnip-kgsl"' "$staged/test_apk_repo.py" \
         || { printf "FAIL S8 the repository tests do not cover the driver recipe\n"; failed=1; }
+    if grep -Fq '"zink"' "$terminal/containerd/src/gpu.c" \
+        && grep -Fq 'MESA_LOADER_DRIVER_OVERRIDE' "$terminal/containerd/src/runtime.c" \
+        && [ "$(grep -c 'find_gpu_driver\|read_gpu_driver' "$terminal/containerd/src/server.c")" -ge 3 ] \
+        && "$cc_bin" -O1 -g -Wall -Wextra -Werror -Wno-error=unused-result -std=gnu11 \
+            -I"$terminal/containerd/src" -o "$work/test_gpu" \
+            "$terminal/containerd/tests/test_gpu.c" "$terminal/containerd/src/gpu.c" \
+            "$terminal/containerd/src/inroot.c" \
+        && "$work/test_gpu" \
+        && "$cc_bin" -O1 -g -Wall -Wextra -Werror -std=gnu11 \
+            -I"$terminal/containerd/src" -o "$work/test_runtime" \
+            "$terminal/containerd/tests/test_runtime.c" "$terminal/containerd/src/runtime.c" \
+        && "$work/test_runtime"; then
+        printf "%s\n" "ok S9 every program of a container gets OpenGL through Zink when the host GPU and the Turnip driver are there"
+    else
+        printf "FAIL S9 the programs of a container do not get Zink, or its C suites fail\n"
+        failed=1
+    fi
+    if grep -Fq '{ "gpu-driver"' "$terminal/containerd/src/session.c" \
+        && grep -Fq 'apk add turnip-kgsl' "$terminal/containerd/src/gpudriver.c" \
+        && grep -Fq 'installs_the_gpu_driver_only_when_it_is_missing' "$terminal/containerd/tests/test_session.c" \
+        && "$cc_bin" -O1 -g -Wall -Wextra -Werror -std=gnu11 \
+            -I"$terminal/containerd/src" -o "$work/test_gpudriver" \
+            "$terminal/containerd/tests/test_gpudriver.c" "$terminal/containerd/src/gpudriver.c" \
+        && "$work/test_gpudriver"; then
+        printf "%s\n" "ok S10 a container made before the repository was published enables it and installs the driver at its next start"
+    else
+        printf "FAIL S10 an already provisioned container gets no driver, or its script suite fails\n"
+        failed=1
+    fi
     [ "$failed" = 0 ] || return 1
-    printf "%s\n" "8 checks, 0 failed"
+    printf "%s\n" "10 checks, 0 failed"
 }
 
 prepare "$work/patched" "$checkout" "$root/modules/linux/patches/PcTerminal"
@@ -163,7 +197,7 @@ prepare "$work/sepolicy" "$sepolicy_checkout" "$root/modules/linux/platform-patc
 stage "$work/staged"
 out=$(checks "$work/patched" "$work/sepolicy" "$work/staged") \
     || { printf "%s\n" "$out" >&2; die "a check fails on the patched pins"; }
-grep -Eq "^8 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
+grep -Eq "^10 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
 printf "%s\n" "$out"
 printf "pin: PcTerminal %s, sepolicy %s\n" "$terminal_pin" "$sepolicy_pin"
 
@@ -204,5 +238,9 @@ red no-zink-profile S5 apk-repo/turnip-kgsl/turnip-zink.sh '/MESA_LOADER_DRIVER_
 red no-resolver S6 apk-repo/apkrepo.py '/def resolve_turnip/ { s/def resolve_turnip/def resolve_xturnip/; }'
 red no-image-vulkan S7 image/build-image.sh '/packages_graphics/d'
 red no-recipe-test S8 test_apk_repo.py '/"steam", "turnip-kgsl"/s/, "turnip-kgsl"//'
+red no-zink-env S9 containerd/src/runtime.c '/MESA_LOADER_DRIVER_OVERRIDE/s/MESA_LOADER_DRIVER_OVERRIDE/MESA_X/'
+red no-zink-gate S9 containerd/src/gpu.c 's/has_gpu_node(dev) && has_gpu_icd(root_fd)/has_gpu_node(dev)/'
+red no-gpu-piece S10 containerd/src/session.c '/{ "gpu-driver"/d'
+red no-driver-add S10 containerd/src/gpudriver.c 's/apk add turnip-kgsl/apk add turnip-x/'
 
 printf "%s\n" "l55 tests passed"

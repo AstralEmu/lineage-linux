@@ -1,0 +1,337 @@
+# Turnip for a container made before the apk repository was published (L55): the
+# image of such a container lists the repository as a comment. At a start, when the
+# host shares the GPU and the driver is missing, a root piece enables the
+# repository, installs its signing key and turnip-kgsl, and puts the repositories
+# back when anything fails. Nothing names a device or an address in the daemon.
+
+diff --git a/containerd/src/gpudriver.h b/containerd/src/gpudriver.h
+new file mode 100644
+--- /dev/null
++++ b/containerd/src/gpudriver.h
+@@ -0,0 +1,14 @@
++/*
++ * The Turnip driver for a container made before the apk repository of this project was published (L55).
++ * The image of such a container lists the repository as a comment ("# <url> (not enabled: not-published)"):
++ * once the repository answers, a start of the container enables it and installs turnip-kgsl.
++ */
++#pragma once
++
++#include <stddef.h>
++
++/* The sh script, run as the container root, into out; -1 when it does not fit. It changes nothing when the
++ * repository is not listed as a comment, does not answer, or publishes no key; a failed install puts
++ * /etc/apk/repositories back. Tried once per start; the log is /var/log/pc-gpu-driver.log. PC_GPU_ROOT (empty
++ * by default) prefixes the paths it reads and writes and PC_GPU_BIN (empty) leads its PATH: the host tests set them. */
++int build_gpu_driver_script(char *out, size_t cap);
+diff --git a/containerd/src/gpudriver.c b/containerd/src/gpudriver.c
+new file mode 100644
+--- /dev/null
++++ b/containerd/src/gpudriver.c
+@@ -0,0 +1,50 @@
++#define _GNU_SOURCE
++#include "gpudriver.h"
++
++#include <stdio.h>
++
++/*
++ * The repository line is read from the comment of the image, so no address is written here. The signing key
++ * is named by the index (the file .SIGN.RSA.<name> of APKINDEX.tar.gz) and published beside the packages: in
++ * the repository folder or in its parent (apk-repo.yml). A key fetched over https is trusted on first use, as
++ * the image build trusts it; apk then verifies the index and every package with it, and a failed install puts
++ * the repositories back. Only an https address made of plain path characters is taken from the comment.
++ */
++static const char SCRIPT[] =
++	"mkdir -p \"$PC_GPU_ROOT/var/log\" \"$PC_GPU_ROOT/run\"\n"
++	"exec >\"$PC_GPU_ROOT/var/log/pc-gpu-driver.log\" 2>&1\n"
++	"set -x\n"
++	"export HOME=/root\n"
++	"PATH=${PC_GPU_BIN:+$PC_GPU_BIN:}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
++	"export PATH\n"
++	"exec 9>\"$PC_GPU_ROOT/run/pc-gpu-driver.lock\"\n"
++	"command -v flock >/dev/null 2>&1 && { flock -n 9 || exit 0; }\n"
++	"[ -e \"$PC_GPU_ROOT/run/pc-gpu-driver.tried\" ] && exit 0\n"
++	": > \"$PC_GPU_ROOT/run/pc-gpu-driver.tried\"\n"
++	"repos=$PC_GPU_ROOT/etc/apk/repositories\n"
++	"keys=$PC_GPU_ROOT/etc/apk/keys\n"
++	"work=$(mktemp -d) || exit 1\n"
++	"trap 'rm -rf \"$work\"' EXIT\n"
++	"url=$(sed -n 's|^# \\(https://[A-Za-z0-9._/~-]*/\\) (not enabled: [a-z-]*)$|\\1|p' \"$repos\" | head -n 1)\n"
++	"[ -n \"$url\" ] || exit 0\n"
++	"wget -q -O \"$work/index.tgz\" \"${url}APKINDEX.tar.gz\" || exit 1\n"
++	"name=$(tar -tzf \"$work/index.tgz\" | sed -n 's|^\\.SIGN\\.RSA\\.\\([A-Za-z0-9._-]*\\.pub\\)$|\\1|p' | head -n 1)\n"
++	"[ -n \"$name\" ] || exit 1\n"
++	"for place in \"$url\" \"${url%/*/}/\"; do\n"
++	"\twget -q -O \"$work/key.pub\" \"$place$name\" && [ -s \"$work/key.pub\" ] && break\n"
++	"\trm -f \"$work/key.pub\"\n"
++	"done\n"
++	"[ -s \"$work/key.pub\" ] || exit 1\n"
++	"mkdir -p \"$keys\"\n"
++	"cp \"$repos\" \"$work/repositories.orig\"\n"
++	"had_key=0; [ -e \"$keys/$name\" ] && had_key=1\n"
++	"undo() { cp \"$work/repositories.orig\" \"$repos\"; [ $had_key = 1 ] || rm -f \"$keys/$name\"; }\n"
++	"cp \"$work/key.pub\" \"$keys/$name\" || exit 1\n"
++	"printf '%s\\n' \"$url\" >> \"$repos\"\n"
++	"apk update && apk add turnip-kgsl || { undo; exit 1; }\n";
++
++int build_gpu_driver_script(char *out, size_t cap)
++{
++	int n = snprintf(out, cap, "%s", SCRIPT);
++	return n < 0 || (size_t)n >= cap ? -1 : 0;
++}
+diff --git a/containerd/src/session.c b/containerd/src/session.c
+--- a/containerd/src/session.c
++++ b/containerd/src/session.c
+@@ -15,6 +15,8 @@
+ 
+ #include "audio.h"
+ #include "basepkgs.h"
++#include "gpu.h"
++#include "gpudriver.h"
+ #include "cgroup.h"
+ #include "ids.h"
+ #include "inroot.h"
+@@ -228,6 +230,23 @@
+ 	return !find_base_profile(t->distro) || !has_file(t, BASE_TODO);
+ }
+ 
++/* The Turnip driver (gpudriver.h) for a container made before the project apk repository was published: wanted
++ * when the host shares the GPU, the image lists repositories and the driver is not there yet. */
++static void build_gpu_driver(struct command *c, program_paths paths)
++{
++	char script[SCRIPT_MAX];
++	if (build_gpu_driver_script(script, sizeof script))
++		return;
++	add_arg(c, "%s", paths[0]);
++	add_arg(c, "-c");
++	add_arg(c, "%s", script);
++}
++
++static int has_gpu_driver(const struct session_target *t)
++{
++	return !has_gpu_node(t->env->dev) || has_gpu_icd(t->root_fd) || !has_file(t, "etc/apk/repositories");
++}
++
+ static void build_satellite(struct command *c, program_paths paths)
+ {
+ 	add_arg(c, "%s", paths[0]);
+@@ -374,6 +393,7 @@
+ 	{ "locale", { "localedef" }, { { { "localedef" }, build_locale, 0 } }, NULL, 1, has_wanted_locale },
+ 	{ "pacman-keyring", { "pacman-key" }, { { { "sh", "pacman-key" }, build_pacman_keyring, 0 } }, NULL, 1, has_pacman_keyring },
+ 	{ "base-packages", { "pc-base-packages" }, { { { "sh" }, build_base_packages, 0 } }, NULL, 1, has_base_packages },
++	{ "gpu-driver", { "pc-gpu-driver" }, { { { "sh" }, build_gpu_driver, 0 } }, NULL, 1, has_gpu_driver },
+ 	{ "system-bus", { "pc-system-bus" }, { { { "pc-system-bus" }, build_system_bus, 1 } }, NULL, 1, NULL },
+ 	{ "flatpak-repo", { "flatpak" }, { { { "flatpak" }, build_flatpak_repo, 0 } }, NULL, 1, has_flatpak_repo },
+ 	{ "flatpak-user-remote", { "flatpak" }, { { { "flatpak" }, build_flatpak_user_remote, 0 } }, NULL, 0, has_flatpak_user_remote },
+diff --git a/containerd/tests/test_gpudriver.c b/containerd/tests/test_gpudriver.c
+new file mode 100644
+--- /dev/null
++++ b/containerd/tests/test_gpudriver.c
+@@ -0,0 +1,164 @@
++/* The Turnip driver of a container made before the repository was published (gpudriver.h): the script runs
++ * under sh on a fake root, with stubs for wget and apk, and the asserts read what it left behind. */
++#define _GNU_SOURCE
++#include "check.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "gpudriver.h"
++
++static char tmp[64];
++
++static const char SCENARIO[] =
++	"#!/bin/sh\n"
++	"# scenario: $1 dir, $2 repositories file text, $3 key place (folder|parent|none), $4 apk add exit code\n"
++	"set -eu\n"
++	"d=$1\n"
++	"mkdir -p \"$d/root/etc/apk/keys\" \"$d/bin\" \"$d/fix\"\n"
++	"printf \"%s\\n\" \"$2\" > \"$d/root/etc/apk/repositories\"\n"
++	"u=https://apk.example.test/x/aarch64/\n"
++	"k() { printf \"%s\" \"$1\" | tr \"/:\" \"__\"; }\n"
++	"mkdir \"$d/idx\" && : > \"$d/idx/.SIGN.RSA.test-key.rsa.pub\" && tar -czf \"$d/fix/$(k ${u}APKINDEX.tar.gz)\" -C \"$d/idx\" .SIGN.RSA.test-key.rsa.pub\n"
++	"[ \"$3\" = folder ] && printf KEY > \"$d/fix/$(k ${u}test-key.rsa.pub)\"\n"
++	"[ \"$3\" = parent ] && printf KEY > \"$d/fix/$(k https://apk.example.test/x/test-key.rsa.pub)\"\n"
++	"printf \"%s\\n\" \"#!/bin/sh\" \"f=\\$FIX/\\$(printf %s \\\"\\$4\\\" | tr /: __)\" \"[ -f \\\"\\$f\\\" ] && cp \\\"\\$f\\\" \\\"\\$3\\\"\" > \"$d/bin/wget\"\n"
++	"printf \"%s\\n\" \"#!/bin/sh\" \"echo \\\"\\$*\\\" >> \\\"\\$APK_LOG\\\"\" \"[ \\\"\\$1\\\" = add ] && exit $4\" \"exit 0\" > \"$d/bin/apk\"\n"
++	"chmod +x \"$d/bin/wget\" \"$d/bin/apk\"\n"
++	"cp \"$d/../script.sh\" \"$d/script.sh\"\n"
++	"set +e\n"
++	"PC_GPU_ROOT=$d/root PC_GPU_BIN=$d/bin APK_LOG=$d/apk.log FIX=$d/fix sh \"$d/script.sh\" > /dev/null 2>&1\n"
++	"echo $? > \"$d/rc\"\n";
++
++static int sh(const char *fmt, const char *dir)
++{
++	char cmd[1024];
++	snprintf(cmd, sizeof cmd, fmt, dir, dir);
++	return system(cmd);
++}
++
++static void write_file(const char *path, const char *text)
++{
++	FILE *f = fopen(path, "w");
++	if (f) {
++		fputs(text, f);
++		fclose(f);
++	}
++}
++
++/* Runs the script in a fresh folder; the folder is returned in dir. */
++static void scenario(char *dir, const char *name, const char *repos, const char *key_place, const char *apk_add_rc)
++{
++	char path[512], cmd[1024], script[16384];
++	snprintf(dir, 256, "%s/%s", tmp, name);
++	sh("mkdir -p %s%.0s", dir);
++	CHECK(!build_gpu_driver_script(script, sizeof script));
++	snprintf(path, sizeof path, "%s/script.sh", tmp);
++	write_file(path, script);
++	snprintf(path, sizeof path, "%s/scenario.sh", tmp);
++	write_file(path, SCENARIO);
++	snprintf(cmd, sizeof cmd, "sh %s/scenario.sh %s '%s' %s %s", tmp, dir, repos, key_place, apk_add_rc);
++	CHECK(!system(cmd));
++}
++
++static int rc_of(const char *dir)
++{
++	char path[512], text[16] = "";
++	snprintf(path, sizeof path, "%s/rc", dir);
++	FILE *f = fopen(path, "r");
++	if (!f)
++		return -1;
++	if (!fgets(text, sizeof text, f))
++		text[0] = 0;
++	fclose(f);
++	return atoi(text);
++}
++
++static int contains(const char *dir, const char *file, const char *line)
++{
++	char cmd[1024];
++	snprintf(cmd, sizeof cmd, "test -f %3$s/%2$s && grep -qxF '%1$s' %3$s/%2$s", line, file, dir);
++	return !system(cmd);
++}
++
++#define COMMENT "# https://apk.example.test/x/aarch64/ (not enabled: not-published)"
++#define URL "https://apk.example.test/x/aarch64/"
++
++/* nominal: the repository the image left as a comment is enabled, its key (beside the packages, in the parent
++ * folder) is installed, and the driver is added after an index update. */
++static void enables_the_repository_and_installs_the_driver(void)
++{
++	char dir[256];
++	scenario(dir, "ok", "https://mirror.test/main/\n" COMMENT, "parent", "0");
++	CHECK(rc_of(dir) == 0);
++	CHECK(contains(dir, "root/etc/apk/repositories", URL));
++	CHECK(contains(dir, "root/etc/apk/repositories", COMMENT)); /* the comment stays */
++	CHECK(contains(dir, "root/etc/apk/keys/test-key.rsa.pub", "KEY"));
++	CHECK(contains(dir, "apk.log", "update"));
++	CHECK(contains(dir, "apk.log", "add turnip-kgsl"));
++}
++
++static void finds_the_key_in_the_repository_folder(void)
++{
++	char dir[256];
++	scenario(dir, "folder", COMMENT, "folder", "0");
++	CHECK(rc_of(dir) == 0);
++	CHECK(contains(dir, "root/etc/apk/keys/test-key.rsa.pub", "KEY"));
++}
++
++/* edge: nothing to do when the repository is not a comment (already enabled, or no repository at all). */
++static void changes_nothing_without_a_commented_repository(void)
++{
++	char dir[256];
++	scenario(dir, "none", "https://mirror.test/main/\n" URL, "parent", "0");
++	CHECK(rc_of(dir) == 0);
++	CHECK(!contains(dir, "apk.log", "update"));
++	CHECK(sh("test ! -e %s/root/etc/apk/keys/test-key.rsa.pub%.0s", dir) == 0);
++}
++
++/* error: only a plain https address is taken from the comment. */
++static void ignores_an_address_with_shell_characters(void)
++{
++	char dir[256];
++	scenario(dir, "evil", "# https://apk.example.test/$(touch x)/ (not enabled: not-published)", "parent", "0");
++	CHECK(rc_of(dir) == 0);
++	CHECK(!contains(dir, "apk.log", "update"));
++}
++
++/* error: no key published means no change; a failed install puts the repositories and the keys back. */
++static void puts_everything_back_when_it_cannot_finish(void)
++{
++	char dir[256];
++	scenario(dir, "nokey", COMMENT, "none", "0");
++	CHECK(rc_of(dir) == 1);
++	CHECK(!contains(dir, "root/etc/apk/repositories", URL));
++	scenario(dir, "fail", COMMENT, "parent", "1");
++	CHECK(rc_of(dir) == 1);
++	CHECK(contains(dir, "apk.log", "add turnip-kgsl"));
++	CHECK(!contains(dir, "root/etc/apk/repositories", URL));
++	CHECK(sh("test ! -e %s/root/etc/apk/keys/test-key.rsa.pub%.0s", dir) == 0);
++}
++
++static void script_fits_the_session_buffer(void)
++{
++	char small[64], big[16384];
++	CHECK(build_gpu_driver_script(small, sizeof small) == -1);
++	CHECK(!build_gpu_driver_script(big, sizeof big));
++	CHECK(strlen(big) < 8192); /* SCRIPT_MAX of session.c */
++}
++
++int main(void)
++{
++	snprintf(tmp, sizeof tmp, "/tmp/test-gpudriver-XXXXXX");
++	if (!mkdtemp(tmp))
++		return 1;
++	RUN(enables_the_repository_and_installs_the_driver);
++	RUN(finds_the_key_in_the_repository_folder);
++	RUN(changes_nothing_without_a_commented_repository);
++	RUN(ignores_an_address_with_shell_characters);
++	RUN(puts_everything_back_when_it_cannot_finish);
++	RUN(script_fits_the_session_buffer);
++	sh("rm -rf %s%.0s", tmp);
++	return CHECK_DONE();
++}
+diff --git a/containerd/tests/test_session.c b/containerd/tests/test_session.c
+--- a/containerd/tests/test_session.c
++++ b/containerd/tests/test_session.c
+@@ -188,7 +188,32 @@
+ 	CHECK(start() == 0 && fake.execs == 0); /* not executable */
+ }
+ 
++/* The Turnip driver for a container made before the repository was published (gpudriver.h): started only when the
++ * host shares the GPU, the image lists repositories and the driver is not there yet. */
++static void installs_the_gpu_driver_only_when_it_is_missing(void)
++{
++	static const char *const SH_ONLY[] = { "sh" };
++	char cmd[1024];
++	make_container(SH_ONLY, 1);
++	CHECK(start() == 0); /* the host has no GPU node */
++	snprintf(cmd, sizeof cmd, "mkdir -p %s && ln -sf /dev/null %s/kgsl-3d0", fake_env.dev, fake_env.dev);
++	CHECK(!system(cmd));
++	CHECK(start() == 0); /* the image lists no repositories */
++	snprintf(cmd, sizeof cmd, "printf '# x\\n' > %s/etc/apk/repositories", rootfs);
++	snprintf(cmd, sizeof cmd, "mkdir -p %s/etc/apk && printf '# x\\n' > %s/etc/apk/repositories", rootfs, rootfs);
++	CHECK(!system(cmd));
++	CHECK(start() == 1);
++	CHECK(strstr(fake.exec_log[0], "/usr/bin/sh -c") != NULL);
++	snprintf(cmd, sizeof cmd, "mkdir -p %s/usr/share/vulkan/icd.d && touch %s/usr/share/vulkan/icd.d/freedreno_icd.kgsl.json", rootfs, rootfs);
++	CHECK(!system(cmd));
++	fake.execs = 0;
++	CHECK(start() == 0); /* the driver is there */
++	snprintf(cmd, sizeof cmd, "rm -f %s/kgsl-3d0", fake_env.dev);
++	CHECK(!system(cmd));
++}
++
+ /* PipeWire alone: no session manager or pulse server to start from it. */
++
+ static void starts_pipewire_without_its_helpers(void)
+ {
+ 	make_container(EVERYTHING + 1, 1);
+@@ -235,6 +260,7 @@
+ 	RUN(prefers_the_distros_bus_and_the_bundles_x11);
+ 	RUN(never_starts_dbus_broker);
+ 	RUN(skips_pieces_whose_programs_are_missing);
++	RUN(installs_the_gpu_driver_only_when_it_is_missing);
+ 	RUN(starts_pipewire_without_its_helpers);
+ 	RUN(keeps_going_when_a_piece_fails);
+ 	RUN(writes_readable_files_under_any_umask);
