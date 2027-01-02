@@ -12,7 +12,7 @@
 diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 --- a/private/pc_containerd.te
 +++ b/private/pc_containerd.te
-@@ -381,3 +381,32 @@
+@@ -381,3 +381,30 @@
  # in the daemon) on the pulse pid file of the container tmpfs; the xperm
  # grants that one value of the set the other 0x5413 lines already carry.
  allowxperm pc_containerd tmpfs:file ioctl 0x5413;
@@ -35,13 +35,11 @@ diff --git a/private/pc_containerd.te b/private/pc_containerd.te
 +allow pc_containerd pc_containerd_tmpfs:file create_file_perms;
 +allowxperm pc_containerd pc_containerd_tmpfs:file ioctl 0x5413;
 +# The compositor maps and resizes the client's pool: { read write } is the denial
-+# above; { getattr } (fstat for the pool size) and { map } (mmap of the pool) are
-+# the next steps of the same create_pool call, in tmpfs_domain's own set.
++# above; { getattr } is the fstat of a sealed pool (external/wayland/src/wayland-shm.c:332,
++# seals set by cursor/os-compatibility.c:135) and { map } the mmap of the pool
++# (wayland-shm.c:346), the next steps of the same create_pool call.
 +allow system_app pc_containerd_tmpfs:file { read write getattr map };
-+# The other fds of the protocol, read off the protocol and not from a denial yet
-+# (drop if the review wants a denial first): the selection pipes of the data
-+# offers are anonymous pipes of the client's domain that the compositor reads and
-+# writes; the client's own end of the compositor's pipe is the write the domain
-+# lacks (read is granted above).
-+allow system_app pc_containerd:fifo_file { read write getattr };
-+allow pc_containerd system_app:fifo_file { write getattr };
++# The daemon bind-mounts the container's /dev files (sysops_linux.c:238,263,278,311): the
++# old "allow pc_containerd tmpfs:file mounton" is lost to the type transition for files
++# that now carry pc_containerd_tmpfs, so the new type gets the same mounton.
++allow pc_containerd pc_containerd_tmpfs:file mounton;
