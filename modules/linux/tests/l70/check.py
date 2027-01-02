@@ -62,8 +62,12 @@ def main() -> int:
             value = translated[key]
             if not value.strip():
                 failures.append(f"values-{locale}: {key} is empty")
-            elif sorted(PLACEHOLDER.findall(value)) != sorted(PLACEHOLDER.findall(source[key])):
-                failures.append(f"values-{locale}: {key} placeholders differ from the source")
+            elif sorted(PLACEHOLDER.findall(value)) != sorted(
+                PLACEHOLDER.findall(source[key])
+            ):
+                failures.append(
+                    f"values-{locale}: {key} placeholders differ from the source"
+                )
     for name in sorted(fixed & {k for k in source}):
         failures.append(f"{name} is both translatable and not")
     for line in failures[:40]:
@@ -71,7 +75,9 @@ def main() -> int:
     if failures:
         print(f"{len(failures)} failed", file=sys.stderr)
         return 1
-    print(f"ok {len(wanted)} locales x {len(source)} keys, placeholders equal, none empty")
+    print(
+        f"ok {len(wanted)} locales x {len(source)} keys, placeholders equal, none empty"
+    )
     return 0
 
 
