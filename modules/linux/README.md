@@ -12,7 +12,7 @@ unchanged.
   `.repo/local_manifests/linux.xml`. The tree keeps its own LineageOS Launcher3:
   the module no longer replaces it (L49).
 - `patches/PcWayland`, `patches/PcTerminal`, `patches/zstd`: the patch sets
-  applied to those projects at their pins. `0010-pcwayland-window-below-system-bars`
+  applied to those projects at their pins. `0019-pcwayland-window-below-system-bars`
   (L71, window bars): a Linux window is laid out edge-to-edge, so the status bar and the taskbar
   were drawn over its header; the Activity now pads its content by the bars that are shown
   (`SystemBarInsets`), a hidden bar (a full screen game) leaves the whole panel, on both displays

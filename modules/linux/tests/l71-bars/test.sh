@@ -51,8 +51,9 @@ kotlinc=$TOP/external/kotlinc/bin/kotlinc
 junit=$TOP/prebuilts/devtools/tools/lib/junit-4.12.jar
 hamcrest=$TOP/prebuilts/devtools/tools/lib/hamcrest-core-1.3.jar
 stdlib=$TOP/external/kotlinc/lib/kotlin-stdlib.jar
+have_tree=1
 for tool in "$kotlinc" "$junit" "$hamcrest" "$stdlib"; do
-    [ -e "$tool" ] || die "no synced tree for kotlinc and JUnit: $tool is missing (set ANDROID_BUILD_TOP)"
+    [ -e "$tool" ] || have_tree=0
 done
 run_checks() { # <sources...>: compile with the test and run it
     local out=$work/out-$RANDOM
@@ -61,10 +62,13 @@ run_checks() { # <sources...>: compile with the test and run it
     java -cp "$out:$junit:$hamcrest:$stdlib" org.junit.runner.JUnitCore \
         org.lineageos.pcwayland.core.SystemBarInsetsTest 2>&1
 }
-out=$(run_checks "$core") || die "the bar inset checks failed: $out"
-grep -Fq 'OK (4 tests)' <<<"$out" || die "the bar inset checks did not all pass: $out"
-say 'bar insets: 4 checks on SystemBarInsets'
-
+if [ "$have_tree" = 1 ]; then
+    out=$(run_checks "$core") || die "the bar inset checks failed: $out"
+    grep -Fq 'OK (4 tests)' <<<"$out" || die "the bar inset checks did not all pass: $out"
+    say 'bar insets: 4 checks on SystemBarInsets'
+else
+    say "bar insets: NOT RUN, no synced tree at $TOP (set ANDROID_BUILD_TOP to a synced tree)"
+fi
 # The Activity applies them to the content the client's view sits in, from the insets Android reports.
 have() { grep -Fq -- "$2" "$1" || die "WindowActivity: missing '$2'"; }
 have "$activity" 'setOnApplyWindowInsetsListener'
@@ -76,11 +80,13 @@ say 'wiring: WindowActivity pads its content by the visible bars'
 
 # The checks bite.
 mkdir "$work/red"
+if [ "$have_tree" = 1 ]; then
 sed 's/coerceAtLeast(0)/coerceAtLeast(-1000)/; s/maxOf(/minOf(/' "$core" > "$work/red/SystemBarInsets.kt"
 cmp -s "$core" "$work/red/SystemBarInsets.kt" && die 'the red copy was not changed'
 if red=$(run_checks "$work/red/SystemBarInsets.kt"); then die 'the checks pass with the insets not summed by max'; fi
 grep -Eq 'overlappingInsets|aNegativeInset|aVisibleStatusBar' <<<"$red" || die "the red run failed on another check: $red"
 say 'red: the per-side maximum'
+fi
 cp -a "$work/PcWayland/src" "$work/red/src"
 sed -i '/SystemBarInsets.padding(/d' "$work/red/src/org/lineageos/pcwayland/WindowActivity.kt"
 grep -Fq 'SystemBarInsets.padding(' "$work/red/src/org/lineageos/pcwayland/WindowActivity.kt" && die 'the red activity still pads'
