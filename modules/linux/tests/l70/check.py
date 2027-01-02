@@ -27,7 +27,9 @@ def strings(path: Path) -> tuple[dict[str, str], set[str]]:
     """Translatable strings of a resource file, and the names marked translatable=false."""
     found: dict[str, str] = {}
     fixed: set[str] = set()
-    for node in ET.parse(path).getroot().iter("string"):
+    # The files are the translations of the patch set under test, never untrusted input.
+    # defusedxml would add a dependency to a test helper for nothing.
+    for node in ET.parse(path).getroot().iter("string"):  # nosec B314
         if node.get("translatable") == "false":
             fixed.add(node.get("name", ""))
         else:
