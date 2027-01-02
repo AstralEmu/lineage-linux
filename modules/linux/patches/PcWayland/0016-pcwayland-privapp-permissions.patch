@@ -1,0 +1,36 @@
+diff --git a/Android.bp b/Android.bp
+index ba5e38d..60421cb 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -98,7 +98,15 @@ android_app {
+     system_ext_specific: true,
+     static_libs: ["PcWaylandCore"],
+     jni_libs: ["libpcwayland_jni"],
++    required: ["privapp-permissions-pcwayland.xml"],
+     optimize: {
+         enabled: false,
+     },
+ }
++
++prebuilt_etc {
++    name: "privapp-permissions-pcwayland.xml",
++    src: "etc/privapp-permissions-pcwayland.xml",
++    sub_dir: "permissions",
++    system_ext_specific: true,
++}
+diff --git a/etc/privapp-permissions-pcwayland.xml b/etc/privapp-permissions-pcwayland.xml
+new file mode 100644
+index 0000000..3c689aa
+--- /dev/null
++++ b/etc/privapp-permissions-pcwayland.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Privileged permissions of Linux apps (PcWayland, system_ext priv-app, android.uid.system): the
++     ones its manifest requests whose protectionLevel includes privileged. Without an entry here
++     PermissionService.onSystemReady throws in system_server and the device loops in boot. -->
++<permissions>
++    <privapp-permissions package="org.lineageos.pcwayland">
++        <permission name="android.permission.CHANGE_OVERLAY_PACKAGES" />
++        <permission name="android.permission.SUBSTITUTE_NOTIFICATION_APP_NAME" />
++    </privapp-permissions>
++</permissions>

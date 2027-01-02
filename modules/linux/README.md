@@ -200,3 +200,10 @@ platform patch `0009-pc-containerd-client-shm-fds.patch` gives the pc-containerd
 generic tmpfs type the compositor (system_app) was refused, and the compositor is granted that type only; the PcWayland
 patch `0014-pcwayland-compositor-never-frozen.patch` makes the compositor app persistent, so the app freezer (which froze
 it while a client waited in poll) never freezes it, with no notification.
+
+Every priv-app of the module carries a `privapp-permissions` allowlist that names exactly the privileged permissions
+(protectionLevel including `privileged`) its manifest requests: without an entry, `PermissionService.onSystemReady`
+throws in system_server and the device loops in boot (PcWayland and `CHANGE_OVERLAY_PACKAGES`, console 156ea02). PcTerminal
+ships its own file upstream; the PcWayland patch `0016-pcwayland-privapp-permissions.patch` adds
+`etc/privapp-permissions-pcwayland.xml` (system_ext, the app's `required`). `tests/l70/test.sh` reads each pinned app with
+the patch set applied and the protection levels of the pinned `frameworks/base` manifest, and proves each check bites.
