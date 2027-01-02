@@ -178,7 +178,7 @@ Which entries publish is the rule of the publisher
   portal's `color-scheme`. Shapes (pill buttons, 12 dp fields and cards, 28 dp dialogs) come with the GTK CSS; KDE/Qt Breeze
   has no radius setting, so KDE follows the colors only. Not done and open (needs a device): repainting apps already running
   (GTK 3 has no file watcher; KDE needs its config-change notification), the live repaint of a running Qt/KDE app.
-  Qt and KDE apps read `kdeglobals` through the `kde` platform theme: PcTerminal patch 0028 sets `QT_QPA_PLATFORMTHEME=kde`
+  Qt and KDE apps read `kdeglobals` through the `kde` platform theme: PcTerminal patch 0030 sets `QT_QPA_PLATFORMTHEME=kde`
   and adds plasma-integration to the optional base packages (postmarketos, alpine, archlinux, cachyos) and to the image
   (`image/build-image.sh`); an existing container gets the package when the manager's base-packages action runs again.
 - `overlay/BoardConfigExtra.mk`: the board block written to

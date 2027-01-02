@@ -20,7 +20,7 @@ static const char *var_of(const struct exec_env *e, const char *name)
 static void qt_reads_the_kde_platform_theme(void)
 {
 	struct exec_env e;
-	struct env_input in = { "user", 1000, "/home/user", "/bin/sh", 0, NULL, 0, NULL };
+	struct env_input in = { .user = "user", .uid = 1000, .home = "/home/user", .shell = "/bin/sh" };
 	CHECK(!build_exec_env(&e, &in, NULL, NULL, 0));
 	const char *theme = var_of(&e, "QT_QPA_PLATFORMTHEME");
 	CHECK(theme != NULL);
@@ -31,7 +31,7 @@ static void qt_reads_the_kde_platform_theme(void)
 static void the_request_can_choose_another_theme(void)
 {
 	struct exec_env e;
-	struct env_input in = { "user", 1000, "/home/user", "/bin/sh", 0, NULL, 0, NULL };
+	struct env_input in = { .user = "user", .uid = 1000, .home = "/home/user", .shell = "/bin/sh" };
 	const char *keys[] = { "QT_QPA_PLATFORMTHEME" }, *values[] = { "qt6ct" };
 	CHECK(!build_exec_env(&e, &in, keys, values, 1));
 	const char *theme = var_of(&e, "QT_QPA_PLATFORMTHEME");
