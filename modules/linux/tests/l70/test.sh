@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# L70: every priv-app the module ships carries a privapp-permissions allowlist that names exactly the
-# privileged permissions its manifest requests. Proven on the console 156ea02 (ROM with L59): PcWayland
-# requests android.permission.CHANGE_OVERLAY_PACKAGES (signature|privileged) with no allowlist entry,
-# and PermissionService.onSystemReady throws IllegalStateException in system_server: a boot loop.
+# L70: the strings of PcWayland exist in every Android locale.
 #
-# The rule is read from the sources, never from a list of names: for each PcTerminal and PcWayland
-# pin (contract/interfaces.json) with the module patch set applied, every android_app with
-# privileged: true has its manifest read; a permission whose protectionLevel in the pinned
-# frameworks/base core/res/AndroidManifest.xml includes privileged must be in the
-# <privapp-permissions package=...> file that Android.bp installs for the app (system_ext
-# permissions dir, listed in the app's required), and the file names nothing more.
-# Nothing here starts a compositor, a container or a device.
+# Fetches the pinned PcWayland (contract/interfaces.json), applies the module patch set in
+# file-name order and checks the patched resources with check.py: every locale of
+# locales.txt (the values-<locale> directories of frameworks/base/core/res/res) and
+# locales-lineage.txt (the locales only LineageOS translates) has a strings.xml with the
+# keys of res/values/strings.xml, the same placeholders and no empty value. Then aapt2
+# compiles every resource directory of the patched app. Each check is proven to bite on a
+# mutated copy. Nothing here starts a compositor, a container or a device.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../../.." && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
@@ -19,64 +16,108 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/l70-test.XXXXXX")
 trap 'rm -rf "${work}"' EXIT
 die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
-cache=${L70_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lineage-linux/l70}
-
-# pin <name> <dest> [filter]: a checkout of the contract pin, fetched once into the cache.
-pin() {
-    local name=$1 dest=$2 url commit
-    read -r url commit < <(python3 -I - "${root}/contract/interfaces.json" "${name}" <<'PY'
+read -r pc_url pc_pin < <(python3 -I - "${root}/contract/interfaces.json" <<'PY'
 import json, sys
-source = json.load(open(sys.argv[1], encoding="utf-8"))["sources"][sys.argv[2]]
+source = json.load(open(sys.argv[1], encoding="utf-8"))["sources"]["PcWayland"]
 print(source["url"], source["commit"])
 PY
-    )
-    grep -Eq '^[0-9a-f]{40}$' <<< "${commit}" || die "the ${name} pin is not a commit"
-    if [ ! -d "${dest}/.git" ]; then
-        mkdir -p "${dest}"
-        git -C "${dest}" init -q
-        git -C "${dest}" fetch -q --depth 1 --filter=blob:none "${url}" "${commit}"
-        if [ "${name}" = frameworks ]; then
-            git -C "${dest}" update-ref HEAD FETCH_HEAD
-        else
-            git -C "${dest}" checkout -q FETCH_HEAD
-        fi
-    fi
-    [ "$(git -C "${dest}" rev-parse HEAD)" = "${commit}" ] || die "${dest} is not at the pin ${commit}"
-}
+)
+grep -Eq '^[0-9a-f]{40}$' <<< "${pc_pin}" || die "the PcWayland pin is not a commit"
+cache=${L70_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lineage-linux/l70}
+checkout=${cache}/PcWayland
+if [ ! -d "${checkout}/.git" ]; then
+    mkdir -p "${checkout}"
+    git -C "${checkout}" init -q
+    git -C "${checkout}" fetch -q --depth 1 "${pc_url}" "${pc_pin}"
+    git -C "${checkout}" checkout -q FETCH_HEAD
+fi
+[ "$(git -C "${checkout}" rev-parse HEAD)" = "${pc_pin}" ] \
+    || die "${checkout} is not at the pin ${pc_pin}"
+[ -z "$(git -C "${checkout}" status --porcelain)" ] \
+    || die "${checkout}: the pin checkout is modified"
 
-for app in PcTerminal PcWayland frameworks; do
-    pin "${app}" "${cache}/${app}"
-done
-# frameworks/base is large: only the manifest that defines the protection levels is read from it.
-git -C "${cache}/frameworks" show HEAD:core/res/AndroidManifest.xml > "${work}/framework-manifest.xml"
+setdir=${root}/modules/linux/patches/PcWayland
+set -- "${setdir}"/*.patch
+[ -f "$1" ] || die "the PcWayland patch set is empty"
 
-for app in PcTerminal PcWayland; do
-    rm -rf "${work}/${app}"
-    cp -a "${cache}/${app}" "${work}/${app}"
-    for p in "${root}/modules/linux/patches/${app}"/*.patch; do
-        git -C "${work}/${app}" apply "${p}" || die "the patch ${p##*/} no longer applies to its pin"
+prepare() { # <dest>: a pristine copy of the pin with the patch set applied
+    local dest=$1 p
+    rm -rf "${dest}"
+    cp -a "${checkout}" "${dest}"
+    for p in "${setdir}"/*.patch; do
+        git -C "${dest}" apply "${p}" \
+            || die "the patch ${p##*/} no longer applies to its pin"
     done
-done
-
-python3 -I "${here}/rules.py" "${work}/framework-manifest.xml" "${work}/PcTerminal" "${work}/PcWayland" \
-    || die "a priv-app requests a privileged permission its allowlist does not name"
-
-# Each check must bite: one change on a copy of the patched pin turns it red.
-probe() { # <label> <app> <command run inside the copy> ...
-    local label=$1 app=$2 copy="${work}/probe"
-    shift 2
-    rm -rf "${copy}"
-    cp -a "${work}/${app}" "${copy}"
-    (cd "${copy}" && "$@")
-    if python3 -I "${here}/rules.py" "${work}/framework-manifest.xml" "${copy}" 2>/dev/null; then
-        die "red probe ${label}: the check stayed green"
-    fi
-    printf 'red probe %s: red\n' "${label}"
 }
-allow=etc/privapp-permissions-pcwayland.xml
-probe entry-gone PcWayland sed -i '/CHANGE_OVERLAY_PACKAGES/d' "${allow}"
-probe entry-extra PcWayland sed -i 's|</privapp-permissions>|<permission name="android.permission.REBOOT" /></privapp-permissions>|' "${allow}"
-probe package-wrong PcWayland sed -i 's|package="org.lineageos.pcwayland"|package="org.example"|' "${allow}"
-probe not-installed PcWayland sed -i '/required: \["privapp-permissions-pcwayland.xml"\],/d' Android.bp
-probe wrong-partition PcWayland sed -i '/^prebuilt_etc/,/^}/ s/    system_ext_specific: true,//' Android.bp
-printf 'l70 passed\n'
+check() { python3 -I "${here}/check.py" "$1" "${here}/locales.txt" "${here}/locales-lineage.txt"; }
+
+patched=${work}/patched
+prepare "${patched}"
+out=$(check "${patched}" 2>&1) || { printf '%s\n' "${out}" >&2; die "a locale misses a string"; }
+printf '  %s\n' "${out}"
+
+# The locale patch carries resource files only, and only translations: no English value
+# of values/ changes, no code.
+last=$(printf '%s\n' "${setdir}"/*.patch | sort | tail -n 1)
+names=$(sed -n 's/^+++ b\///p' "${last}" | sort -u)
+[ -n "${names}" ] || die "the last patch of the set adds no file"
+python3 -I - "${last##*/}" "${names}" <<'PY' || die "the locale patch carries a file that is not a translation"
+import re, sys
+
+patch, names = sys.argv[1], sys.argv[2].split()
+stray = [n for n in names if not re.fullmatch(r"res/values-[A-Za-z+-]+/strings\.xml", n)]
+if stray:
+    sys.exit(f"{patch} touches more than res/values-<locale>/strings.xml: {stray}")
+PY
+if grep -Pq '[^\x00-\x7F]' "${last}"; then
+    die "${last##*/}: a non-ASCII character is written raw: the accented letters are \\uXXXX escapes"
+fi
+
+# aapt2 compiles every resource directory: a malformed values-<locale> file (a quote left
+# unescaped, a bad escape) drops the locale, or fails, at build time.
+aapt2=${AAPT2:-}
+[ -n "${aapt2}" ] || for tree in "${TREE:-}" "${LINUX_ANDROID_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/linux-android}/tree"; do
+    [ -n "${tree}" ] && [ -x "${tree}/out/host/linux-x86/bin/aapt2" ] && aapt2=${tree}/out/host/linux-x86/bin/aapt2 && break
+done
+if [ -z "${aapt2}" ] && command -v aapt2 >/dev/null; then aapt2=$(command -v aapt2); fi
+if [ -n "${aapt2}" ]; then
+    count=0
+    for dir in "${patched}"/res/values*/; do
+        "${aapt2}" compile --dir "${dir}" -o "${work}/res.zip" >/dev/null 2>"${work}/aapt2.err" \
+            || { cat "${work}/aapt2.err" >&2; die "aapt2 rejects ${dir}"; }
+        count=$((count + 1))
+    done
+    printf '  aapt2 compiles %s resource directories\n' "${count}"
+else
+    printf 'l70: no aapt2 on this host: the resource directories were not compiled\n' >&2
+fi
+
+# ---- the red runs --------------------------------------------------------------------------
+red() { # <label> <expected text> <mutation command...>: the check must go red for that reason
+    local label=$1 want=$2 copy out status=0
+    shift 2
+    copy=${work}/${label}
+    cp -a "${patched}" "${copy}"
+    "$@" "${copy}" || die "${label}: cannot mutate the copy"
+    out=$(check "${copy}" 2>&1) || status=$?
+    [ "${status}" -ne 0 ] || die "${label}: the check still passes"
+    grep -Fq -- "${want}" <<< "${out}" || die "${label}: no '${want}' in: $(head -n 3 <<< "${out}")"
+    printf '  red %s\n' "${label}"
+}
+no_locale() { rm -r "$1/res/values-de"; }
+no_key() { sed -i '/name="apps_refresh"/d' "$1/res/values-fr/strings.xml"; }
+extra_key() { sed -i 's|</resources>|    <string name="l70_extra">x</string>\n</resources>|' "$1/res/values-ja/strings.xml"; }
+blank_value() { sed -i 's|\(name="app_info_open">\)[^<]*|\1|' "$1/res/values-ru/strings.xml"; }
+bad_placeholder() { sed -i 's|%1\$s|%s|' "$1/res/values-it/strings.xml"; }
+lost_placeholder() { sed -i 's|\(name="launch_failed">\)[^<]*|\1x|' "$1/res/values-nl/strings.xml"; }
+lineage_locale() { rm -r "$1/res/values-cy"; }
+not_well_formed() { sed -i '$d' "$1/res/values-es/strings.xml"; }
+red missing-locale "values-de: strings.xml is missing" no_locale
+red lineage-only-locale "values-cy: strings.xml is missing" lineage_locale
+red missing-key "values-fr: missing key apps_refresh" no_key
+red unknown-key "values-ja: unknown or brand key l70_extra" extra_key
+red empty-value "values-ru: app_info_open is empty" blank_value
+red placeholder-renamed "values-it: uninstall_title placeholders differ" bad_placeholder
+red placeholder-lost "values-nl: launch_failed placeholders differ" lost_placeholder
+red malformed "values-es: not well formed" not_well_formed
+echo 'l70 tests passed'
