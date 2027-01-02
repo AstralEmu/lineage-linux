@@ -63,4 +63,37 @@ if grep -Eq '"#[0-9a-fA-F]{6}"|0x[fF]{2}[0-9a-fA-F]{6}' "${core}"; then
 fi
 grep -Fq 'palette' "${tree}/BRIDGE.md" || die "BRIDGE.md does not document the palette field"
 grep -Fq 'applyTheme' "${portal}/settings.cc" || die "pc-portal's settings handler never applies the theme"
+
+# ---- the Qt/KDE half: pc-containerd gives Qt the "kde" platform theme and the image packages load it -------
+read -r pt_url pt_pin < <(python3 - "${root}/contract/interfaces.json" <<'PY'
+import json, sys
+source = json.load(open(sys.argv[1], encoding="utf-8"))["sources"]["PcTerminal"]
+print(source["url"], source["commit"])
+PY
+)
+grep -Eq '^[0-9a-f]{40}$' <<< "${pt_pin}" || die "the PcTerminal pin is not a commit"
+tpin=${cache}/PcTerminal
+if [ ! -d "${tpin}/.git" ]; then
+    mkdir -p "${tpin}"
+    git -C "${tpin}" init -q
+    git -C "${tpin}" fetch -q --depth 1 "${pt_url}" "${pt_pin}"
+    git -C "${tpin}" checkout -q FETCH_HEAD
+fi
+[ "$(git -C "${tpin}" rev-parse HEAD)" = "${pt_pin}" ] || die "${tpin} is not at the pin ${pt_pin}: remove it"
+[ -z "$(git -C "${tpin}" status --porcelain)" ] || die "${tpin}: the pin checkout is modified"
+ttree=${work}/pcterminal
+cp -a "${tpin}" "${ttree}"
+for patch in "${root}"/modules/linux/patches/PcTerminal/*.patch; do
+    git -C "${ttree}" apply "${patch}" || die "${patch##*/} does not apply at the PcTerminal pin with the patches before it"
+done
+cd_src=${ttree}/containerd
+# -U_FORTIFY_SOURCE: a distro gcc adds it to optimised builds and glibc then flags best-effort calls of the pin
+# (fchmodat, read, realpath) with -Werror, with and without our patches (same as l67); every -Wall -Wextra
+# warning stays an error. The test binary never ships: the device builds the daemon with Soong.
+mapfile -t cd_srcs < <(find "${cd_src}/src" -name '*.c' ! -name main.c | sort)
+"${CC:-cc}" -std=gnu11 -O1 -Wall -Wextra -Werror -U_FORTIFY_SOURCE -I"${cd_src}/src" -I"${cd_src}/tests" -o "${work}/qt_theme_test" \
+    "${here}/qt_theme_test.c" "${cd_srcs[@]}" -lzstd \
+    || die "pc-containerd does not compile with the Qt theme test"
+"${work}/qt_theme_test" || die "qt_theme_test failed: Qt does not get the kde platform theme with plasma-integration"
+grep -Fq 'plasma-integration' "${root}/image/build-image.sh" || die "the image does not install plasma-integration"
 printf 'l73: ok\n'
