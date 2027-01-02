@@ -92,6 +92,8 @@ jobs:
         run: L59_CACHE="$RUNNER_TEMP/l59-pins" bash modules/linux/tests/l59/test.sh
       - name: PcWayland strings in every Android locale (L70)
         run: L70_CACHE="$RUNNER_TEMP/l70-pins" bash modules/linux/tests/l70/test.sh
+      - name: every priv-app names its privileged permissions in an allowlist (L71)
+        run: L71_CACHE="$RUNNER_TEMP/l71-pins" bash modules/linux/tests/l71/test.sh
       - name: the container gets the Adreno GPU (L55)
         run: L55_CACHE="$RUNNER_TEMP/l55-pins" bash modules/linux/tests/l55/test.sh
       - name: the touch gestures of Termius (L58)
