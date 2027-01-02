@@ -216,6 +216,11 @@ if materialize "$cache_root" PcWayland; then
                 record skip "PcWayland-R" "no aapt2, platform jar or javac in the tree: the gate keeps the pristine R.jar"
             fi
             kotlin_gate PcWayland "$app_cp" "classpath.rsp of the app; core+app sources" "$work/PcWayland/core/src" "$work/PcWayland/src" || true
+            # The icons package (L59) is its own module: its sources compile against the same platform classpath.
+            # A failure is recorded by the gate and fails the run at the summary below.
+            if ! kotlin_gate PcWaylandIcons "$app_cp" "classpath.rsp of the app; core+icons sources" "$work/PcWayland/core/src" "$work/PcWayland/icons/src"; then
+                printf 'compile-all: PcWaylandIcons does not compile\n' >&2
+            fi
         else
             record skip PcWayland "no classpath.rsp in the tree out"
         fi
@@ -230,8 +235,9 @@ if [ "$core_ok" -eq 1 ]; then
         slots_out=$work/classes/IconSlotsTest
         mkdir -p "$slots_out"
         if "$KOTLINC" -nowarn -cp "$jcp" -d "$slots_out" "$work/PcWayland/core/src" \
-                "$work/PcWayland/core/tests/org/lineageos/pcwayland/core/IconSlotsTest.kt" >"$work/IconSlotsTest.log" 2>&1 \
-            && java -cp "$slots_out:$jcp:$kstd" org.junit.runner.JUnitCore org.lineageos.pcwayland.core.IconSlotsTest \
+                "$work/PcWayland/core/tests/org/lineageos/pcwayland/core/IconSlotsTest.kt" \
+                "$work/PcWayland/core/tests/org/lineageos/pcwayland/core/IconTransferTest.kt" >"$work/IconSlotsTest.log" 2>&1 \
+            && java -cp "$slots_out:$jcp:$kstd" org.junit.runner.JUnitCore org.lineageos.pcwayland.core.IconSlotsTest org.lineageos.pcwayland.core.IconTransferTest \
                 >>"$work/IconSlotsTest.log" 2>&1; then
             record ok IconSlotsTest "$(grep -m1 '^OK' "$work/IconSlotsTest.log")"
         else

@@ -74,9 +74,14 @@ probe() { # <label> <app> <command run inside the copy> ...
     printf 'red probe %s: red\n' "${label}"
 }
 allow=etc/privapp-permissions-pcwayland.xml
-probe entry-gone PcWayland sed -i '/CHANGE_OVERLAY_PACKAGES/d' "${allow}"
+probe entry-gone PcWayland sed -i '/SUBSTITUTE_NOTIFICATION_APP_NAME/d' "${allow}"
 probe entry-extra PcWayland sed -i 's|</privapp-permissions>|<permission name="android.permission.REBOOT" /></privapp-permissions>|' "${allow}"
 probe package-wrong PcWayland sed -i 's|package="org.lineageos.pcwayland"|package="org.example"|' "${allow}"
 probe not-installed PcWayland sed -i '/required: \["privapp-permissions-pcwayland.xml"\],/d' Android.bp
+icons_allow=etc/privapp-permissions-pcwaylandicons.xml
+probe icons-entry-gone PcWayland sed -i '/CHANGE_OVERLAY_PACKAGES/d' "${icons_allow}"
+probe icons-entry-extra PcWayland sed -i 's|</privapp-permissions>|<permission name="android.permission.REBOOT" /></privapp-permissions>|' "${icons_allow}"
+probe icons-package-wrong PcWayland sed -i 's|package="org.lineageos.pcwaylandicons"|package="org.example"|' "${icons_allow}"
+probe icons-not-installed PcWayland sed -i '/required: \["privapp-permissions-pcwaylandicons.xml"\],/d' Android.bp
 probe wrong-partition PcWayland sed -i '/^prebuilt_etc/,/^}/ s/    system_ext_specific: true,//' Android.bp
 printf 'l71 passed\n'

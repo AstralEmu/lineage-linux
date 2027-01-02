@@ -158,17 +158,40 @@ red svg-readme-gone svg-readme '/a sign starts the next number/d' README.md
 # The icon slots (L59): each anchor of the slot rule, the overlay and the publication order.
 slots=core/src/org/lineageos/pcwayland/core/IconSlots.kt
 sync=src/org/lineageos/pcwayland/ShortcutSync.kt
-overlay=src/org/lineageos/pcwayland/IconOverlay.kt
+client=src/org/lineageos/pcwayland/IconOverlay.kt
+staging=icons/src/org/lineageos/pcwaylandicons/IconStaging.kt
+service=icons/src/org/lineageos/pcwaylandicons/IconService.kt
+icons_manifest=icons/AndroidManifest.xml
 red slot-rule-gone slot-rule 's/fun assign(ids: List<String>, previous/fun assignGone(ids: List<String>, previous/' "${slots}"
 red slot-extras-gone slot-extras 's/putInt(IconSlots.EXTRA_ICON_SLOT, slot)/putInt("x", slot)/' "${sync}"
 red slot-capacity-gone slot-capacity 's/context.resources.getInteger(R.integer.linux_app_icon_slots)/600/' "${sync}"
 red overlay-failed-gone overlay-failed-unpublished 's/if (!iconOverlay.apply(icons)) return/iconOverlay.apply(icons)/' "${sync}"
 red overlay-late overlay-first 's/shortcuts.setDynamicShortcuts(infos)/shortcuts.setDynamicShortcutsNow(infos)/' "${sync}"
-red overlay-target-gone overlay-own-package 's/FabricatedOverlay(OVERLAY_NAME, context.packageName)/FabricatedOverlay(OVERLAY_NAME, "x")/' "${overlay}"
-red overlay-resource-gone overlay-slot-resource 's/IconSlots.resourceName(slot)}"/slotName}"/' "${overlay}"
-red session-fd-gone overlay-session-fd 's/val reader = session.openRead(name)/val reader = openElsewhere(name)/' "${overlay}"
-red session-kept overlay-session-abandoned 's/runCatching { installer.abandonSession(id) }/Unit/' "${overlay}"
-red permission-gone overlay-permission 's/CHANGE_OVERLAY_PACKAGES/CHANGE_OVERLAY_PACKAGE/' AndroidManifest.xml
+red overlay-target-gone overlay-own-package 's/FabricatedOverlay(OVERLAY_NAME, IconTransfer.TARGET_PACKAGE)/FabricatedOverlay(OVERLAY_NAME, "x")/' "${staging}"
+red overlay-resource-gone overlay-slot-resource 's/IconSlots.resourceName(slot)}"/slotName}"/' "${staging}"
+red session-fd-gone overlay-session-fd 's/val reader = session.openRead(name)/val reader = openElsewhere(name)/' "${staging}"
+red session-kept overlay-session-abandoned 's/runCatching { installer.abandonSession(id) }/Unit/' "${staging}"
+red permission-gone overlay-permission 's/CHANGE_OVERLAY_PACKAGES/CHANGE_OVERLAY_PACKAGE/' "${icons_manifest}"
+
+# The icons package (L59, console 156ea02 ROM 0104): the compositor (system_app) may not read the
+# staged file it sent to the overlay service, so a package of its own, in the platform_app domain,
+# stages the file and commits the overlay. The probes take each anchor of that split off alone.
+red icons-module-gone icons-package 's/name: "PcWaylandIcons",/name: "PcWaylandIconsGone",/' Android.bp
+red icons-manifest-gone icons-manifest 's|manifest: "icons/AndroidManifest.xml",|manifest: "AndroidManifest.xml",|' Android.bp
+red icons-resources-back icons-no-compositor-resources 's/resource_dirs: \[\],//' Android.bp
+red icons-package-renamed icons-package-name 's/package="org.lineageos.pcwaylandicons"/package="org.example"/' "${icons_manifest}"
+red icons-permission-normal icons-permission-signature 's/android:protectionLevel="signature"/android:protectionLevel="normal"/' "${icons_manifest}"
+red icons-service-open icons-service-guarded 's/android:permission="org.lineageos.pcwaylandicons.permission.FILL"//' "${icons_manifest}"
+red icons-unvalidated icons-validates 's/IconTransfer.acceptable(/IconTransfer.accepted(/' "${service}"
+red icons-count-ignored icons-count-checked 's/check(descriptors.size == expected)/Unit/' "${staging}"
+red transfer-test-gone transfer-unit-test 's/fun anIconBeyondTheBoundIsRefused()/fun gone()/' core/tests/org/lineageos/pcwayland/core/IconTransferTest.kt
+red client-unbound client-binds 's/context.bindService(/context.startService(/' "${client}"
+red client-permission-gone client-permission 's/org.lineageos.pcwaylandicons.permission.FILL/org.example.FILL/' AndroidManifest.xml
+red client-overlay-back client-no-overlay 's/^class IconOverlay/val stale = FabricatedOverlay("x", "y")\nclass IconOverlay/' "${client}"
+red client-session-back client-no-session 's/^class IconOverlay/val stale = PackageInstaller::class\nclass IconOverlay/' "${client}"
+red client-permission-back client-permission-moved 's|<uses-permission android:name="android.permission.WAKE_LOCK" />|&<uses-permission android:name="android.permission.CHANGE_OVERLAY_PACKAGES" />|' AndroidManifest.xml
+red icons-uid-system icons-own-uid 's|package="org.lineageos.pcwaylandicons"|& android:sharedUserId="android.uid.system"|' "${icons_manifest}"
+red icons-readme-gone icons-readme 's/PcWaylandIcons/PcWaylandIco/g' README.md
 red tile-gone tile-fallback 's/fun iconFileFor(shortcut: AppShortcut): File {/fun iconFileForGone(shortcut: AppShortcut): File {/' src/org/lineageos/pcwayland/AppCatalog.kt
 red unit-test-gone slot-unit-test 's/fun anAppKeepsItsSlotWhenOthersComeAndGo()/fun gone()/' core/tests/org/lineageos/pcwayland/core/IconSlotsTest.kt
 red slot-readme-gone slot-readme 's/placeholder slots/slots/' README.md
@@ -182,5 +205,12 @@ red holder-list-back holder-no-list 's/^\(.*finish()\)/val list: ListView? = nul
 red holder-content-back holder-no-content 's/^\(.*finish()\)/setContentView(0)\n\1/' "${holder}"
 red holder-menu-back holder-no-refresh-button 's/^\(.*finish()\)/fun onCreateOptionsMenu() = Unit\n\1/' "${holder}"
 red holder-string-back holder-no-refresh-string 's|</resources>|<string name="apps_refresh">Refresh</string></resources>|' res/values/strings.xml
+
+# No SELinux change: the split needs no allow rule, so the patch set touches no policy file.
+icons_patch=("${setdir}"/0019-*.patch)
+[ -f "${icons_patch[0]}" ] || die "no PcWayland patch 0019 (the icons package)"
+if grep -hE '^(diff --git|\+\+\+) .*(\.te|file_contexts|seapp_contexts|sepolicy)' "${icons_patch[0]}"; then
+    die "the icons package patch changes SELinux policy: it must need no rule"
+fi
 
 echo 'l59 tests passed'

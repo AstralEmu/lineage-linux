@@ -1,0 +1,605 @@
+diff --git a/Android.bp b/Android.bp
+--- a/Android.bp
++++ b/Android.bp
+@@ -110,3 +110,29 @@
+     sub_dir: "permissions",
+     system_ext_specific: true,
+ }
++
++// The icons of the launcher entries (L59): an own uid, so the platform_app domain, stages the images
++// and commits the overlay the compositor (system_app) cannot. No resources of the compositor: the
++// default res/ would be this package's too.
++android_app {
++    name: "PcWaylandIcons",
++    srcs: ["icons/src/**/*.kt"],
++    resource_dirs: [],
++    manifest: "icons/AndroidManifest.xml",
++    platform_apis: true,
++    certificate: "platform",
++    privileged: true,
++    system_ext_specific: true,
++    static_libs: ["PcWaylandCore"],
++    required: ["privapp-permissions-pcwaylandicons.xml"],
++    optimize: {
++        enabled: false,
++    },
++}
++
++prebuilt_etc {
++    name: "privapp-permissions-pcwaylandicons.xml",
++    src: "etc/privapp-permissions-pcwaylandicons.xml",
++    sub_dir: "permissions",
++    system_ext_specific: true,
++}
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -11,9 +11,14 @@
+     <!-- The shortcuts follow installs in the containers: more updates than ShortcutManager's daily
+          limit for background apps. -->
+     <uses-permission android:name="android.permission.UNLIMITED_SHORTCUTS_API_CALLS" />
+-    <!-- The icon overlay (L59): a fabricated overlay on this package carries each Linux app's own icon
+-         behind the resource id its launcher entry names (IconOverlay.kt). Platform-signed, as the app is. -->
+-    <uses-permission android:name="android.permission.CHANGE_OVERLAY_PACKAGES" />
++    <!-- The icon overlay (L59): an overlay on this package carries each Linux app's own icon behind the
++         resource id its launcher entry names. This app (system uid, domain system_app) cannot commit it
++         (it may not read a staged file): PcWaylandIcons does, and this permission lets IconOverlay.kt
++         bind that package's service. -->
++    <uses-permission android:name="org.lineageos.pcwaylandicons.permission.FILL" />
++    <queries>
++        <package android:name="org.lineageos.pcwaylandicons" />
++    </queries>
+ 
+     <!-- The clipboard is shared with the Linux apps: Android's clip is read while an Android app has the
+          focus, and the "pasted from clipboard" toast is not shown for it. -->
+diff --git a/core/src/org/lineageos/pcwayland/core/IconTransfer.kt b/core/src/org/lineageos/pcwayland/core/IconTransfer.kt
+new file mode 100644
+--- /dev/null
++++ b/core/src/org/lineageos/pcwayland/core/IconTransfer.kt
+@@ -0,0 +1,46 @@
++package org.lineageos.pcwayland.core
++
++/**
++ * The hand-over of the launcher entries' icons from the compositor to the icons package (L59).
++ *
++ * The compositor runs as the system uid (SELinux domain system_app): a descriptor of a file it stages
++ * itself is refused to the overlay daemon and to it alike (console 156ea02, avc denied read
++ * apk_tmp_file), so it commits no overlay. PcWaylandIcons, a platform-signed package with a uid of its
++ * own (domain platform_app), stages the files and commits the overlay. The compositor sends the PNG
++ * bytes over a Messenger, one message per slot and one commit message at the end (no allow rule, no
++ * descriptor crosses): both sides read this object, so the wire cannot drift.
++ */
++object IconTransfer {
++    /** The package that commits the overlay, and its service. */
++    const val SERVICE_PACKAGE = "org.lineageos.pcwaylandicons"
++    const val SERVICE_CLASS = "org.lineageos.pcwaylandicons.IconService"
++
++    /** The signature permission that guards the service. */
++    const val PERMISSION = "org.lineageos.pcwaylandicons.permission.FILL"
++
++    /** The package whose slot resources the overlay replaces. */
++    const val TARGET_PACKAGE = "org.lineageos.pcwayland"
++
++    /** One icon: arg1 is the slot, the bundle [KEY_PNG] holds the PNG bytes. */
++    const val MSG_PUT = 1
++
++    /** The end of a batch: arg1 is the number of icons sent; the reply [MSG_RESULT] carries arg1 1 (done) or 0. */
++    const val MSG_COMMIT = 2
++    const val MSG_RESULT = 3
++    const val KEY_PNG = "png"
++
++    /** A launcher icon is a few tens of KiB; a Binder transaction carries 1 MiB at most for every call in flight. */
++    const val MAX_ICON_BYTES = 256 * 1024
++
++    /** Far above the slot resources the APK ships (600), far below an allocation that matters. */
++    const val MAX_SLOT = 4096
++
++    private val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
++
++    /** True when [png] at [slot] is an icon the service takes: a PNG inside the size bound, a slot in range. */
++    fun acceptable(slot: Int, png: ByteArray?): Boolean {
++        if (slot !in 0 until MAX_SLOT || png == null) return false
++        if (png.size <= PNG_SIGNATURE.size || png.size > MAX_ICON_BYTES) return false
++        return PNG_SIGNATURE.indices.all { png[it] == PNG_SIGNATURE[it] }
++    }
++}
+diff --git a/core/tests/org/lineageos/pcwayland/core/IconTransferTest.kt b/core/tests/org/lineageos/pcwayland/core/IconTransferTest.kt
+new file mode 100644
+--- /dev/null
++++ b/core/tests/org/lineageos/pcwayland/core/IconTransferTest.kt
+@@ -0,0 +1,37 @@
++package org.lineageos.pcwayland.core
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class IconTransferTest {
++    private fun png(size: Int): ByteArray {
++        val bytes = ByteArray(size)
++        byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A).copyInto(bytes)
++        return bytes
++    }
++
++    @Test
++    fun aPngInsideTheBoundsIsAccepted() {
++        assertTrue(IconTransfer.acceptable(0, png(64)))
++        assertTrue(IconTransfer.acceptable(IconTransfer.MAX_SLOT - 1, png(IconTransfer.MAX_ICON_BYTES)))
++    }
++
++    @Test
++    fun anIconBeyondTheBoundIsRefused() {
++        assertFalse(IconTransfer.acceptable(0, png(IconTransfer.MAX_ICON_BYTES + 1)))
++        assertFalse(IconTransfer.acceptable(0, png(8)))
++        assertFalse(IconTransfer.acceptable(0, null))
++    }
++
++    @Test
++    fun aSlotOutOfRangeIsRefused() {
++        assertFalse(IconTransfer.acceptable(-1, png(64)))
++        assertFalse(IconTransfer.acceptable(IconTransfer.MAX_SLOT, png(64)))
++    }
++
++    @Test
++    fun somethingThatIsNotAPngIsRefused() {
++        assertFalse(IconTransfer.acceptable(0, ByteArray(64)))
++    }
++}
+diff --git a/etc/privapp-permissions-pcwaylandicons.xml b/etc/privapp-permissions-pcwaylandicons.xml
+new file mode 100644
+--- /dev/null
++++ b/etc/privapp-permissions-pcwaylandicons.xml
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Privileged permissions of PcWaylandIcons (platform-signed system_ext priv-app, own uid): the ones its
++     manifest requests whose protectionLevel includes privileged. Without an entry here
++     PermissionService.onSystemReady throws in system_server and the device loops in boot. -->
++<permissions>
++    <privapp-permissions package="org.lineageos.pcwaylandicons">
++        <permission name="android.permission.CHANGE_OVERLAY_PACKAGES" />
++    </privapp-permissions>
++</permissions>
+diff --git a/etc/privapp-permissions-pcwayland.xml b/etc/privapp-permissions-pcwayland.xml
+--- a/etc/privapp-permissions-pcwayland.xml
++++ b/etc/privapp-permissions-pcwayland.xml
+@@ -4,7 +4,6 @@
+      PermissionService.onSystemReady throws in system_server and the device loops in boot. -->
+ <permissions>
+     <privapp-permissions package="org.lineageos.pcwayland">
+-        <permission name="android.permission.CHANGE_OVERLAY_PACKAGES" />
+         <permission name="android.permission.SUBSTITUTE_NOTIFICATION_APP_NAME" />
+     </privapp-permissions>
+ </permissions>
+diff --git a/icons/AndroidManifest.xml b/icons/AndroidManifest.xml
+new file mode 100644
+--- /dev/null
++++ b/icons/AndroidManifest.xml
+@@ -0,0 +1,29 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- PcWaylandIcons (L59): commits the overlay that gives each Linux app launcher entry its own icon.
++     The compositor (PcWayland) has the system uid and the SELinux domain system_app, which may not read a
++     file of a package-installer session, so it cannot hand the overlay service an image (console 156ea02,
++     avc denied read apk_tmp_file). This package has a uid of its own: platform-signed, it runs in the
++     platform_app domain the overlay daemon may read files of, stages the images itself and commits the
++     overlay. It shares no uid on purpose: the system uid would bring back the domain that fails. No
++     activity, no icon in any launcher. -->
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++    package="org.lineageos.pcwaylandicons">
++
++    <uses-permission android:name="android.permission.CHANGE_OVERLAY_PACKAGES" />
++
++    <!-- Held by the compositor (same platform signature), by nothing else. -->
++    <permission
++        android:name="org.lineageos.pcwaylandicons.permission.FILL"
++        android:protectionLevel="signature" />
++
++    <application
++        android:label="PcWaylandIcons"
++        android:allowBackup="false"
++        android:persistent="false">
++
++        <service
++            android:name=".IconService"
++            android:exported="true"
++            android:permission="org.lineageos.pcwaylandicons.permission.FILL" />
++    </application>
++</manifest>
+diff --git a/icons/src/org/lineageos/pcwaylandicons/IconService.kt b/icons/src/org/lineageos/pcwaylandicons/IconService.kt
+new file mode 100644
+--- /dev/null
++++ b/icons/src/org/lineageos/pcwaylandicons/IconService.kt
+@@ -0,0 +1,84 @@
++package org.lineageos.pcwaylandicons
++
++import android.app.Service
++import android.content.Intent
++import android.os.Handler
++import android.os.HandlerThread
++import android.os.IBinder
++import android.os.Message
++import android.os.Messenger
++import android.util.Log
++import org.lineageos.pcwayland.core.IconTransfer
++
++/**
++ * Receives the icons of the Linux app launcher entries from the compositor and commits the overlay
++ * that carries them (README, "Launcher entries"). Messages arrive in order on one thread: a
++ * [IconTransfer.MSG_PUT] stages one icon, a [IconTransfer.MSG_COMMIT] applies the batch and answers.
++ * Only a holder of [IconTransfer.PERMISSION] can bind (the manifest), and every icon is checked anyway.
++ */
++class IconService : Service() {
++    private lateinit var thread: HandlerThread
++    private lateinit var messenger: Messenger
++    private var staging: IconStaging? = null
++
++    override fun onCreate() {
++        thread = HandlerThread("icons").also { it.start() }
++        messenger = Messenger(Handler(thread.looper) { handle(it) })
++    }
++
++    override fun onBind(intent: Intent): IBinder = messenger.binder
++
++    override fun onDestroy() {
++        // Quit on the thread that owns the staging: nothing is left in a session.
++        Handler(thread.looper).post { discard() }
++        thread.quitSafely()
++    }
++
++    private fun handle(message: Message): Boolean {
++        when (message.what) {
++            IconTransfer.MSG_PUT -> put(message)
++            IconTransfer.MSG_COMMIT -> commit(message)
++            else -> Log.w(TAG, "unknown message ${message.what}")
++        }
++        return true
++    }
++
++    private fun put(message: Message) {
++        val slot = message.arg1
++        val png = message.data?.getByteArray(IconTransfer.KEY_PNG)
++        if (!IconTransfer.acceptable(slot, png)) {
++            Log.w(TAG, "icon for slot $slot refused")
++            failed = true
++            return
++        }
++        runCatching { (staging ?: IconStaging(this).also { staging = it }).put(slot, png!!) }
++            .onFailure {
++                Log.w(TAG, "icon for slot $slot: ${it.message}", it)
++                failed = true
++            }
++    }
++
++    private fun commit(message: Message) {
++        val done = !failed && runCatching { (staging ?: IconStaging(this)).commit(message.arg1) }
++            .onFailure { Log.w(TAG, "icon overlay: ${it.message}", it) }
++            .isSuccess
++        discard()
++        message.replyTo?.let { reply ->
++            runCatching { reply.send(Message.obtain(null, IconTransfer.MSG_RESULT, if (done) 1 else 0, 0)) }
++                .onFailure { Log.w(TAG, "no one to answer: ${it.message}") }
++        }
++    }
++
++    // A batch ends, done or not: its session and descriptors go, the next batch starts clean.
++    private fun discard() {
++        staging?.discard()
++        staging = null
++        failed = false
++    }
++
++    private var failed = false
++
++    companion object {
++        private const val TAG = "PcWaylandIcons"
++    }
++}
+diff --git a/icons/src/org/lineageos/pcwaylandicons/IconStaging.kt b/icons/src/org/lineageos/pcwaylandicons/IconStaging.kt
+new file mode 100644
+--- /dev/null
++++ b/icons/src/org/lineageos/pcwaylandicons/IconStaging.kt
+@@ -0,0 +1,90 @@
++package org.lineageos.pcwaylandicons
++
++import android.content.Context
++import android.content.om.FabricatedOverlay
++import android.content.om.OverlayIdentifier
++import android.content.om.OverlayManager
++import android.content.om.OverlayManagerTransaction
++import android.content.pm.PackageInstaller
++import android.os.ParcelFileDescriptor
++import org.lineageos.pcwayland.core.IconSlots
++import org.lineageos.pcwayland.core.IconTransfer
++import java.io.FileInputStream
++import java.util.TreeMap
++
++/**
++ * One batch of icons (L59): each icon is written into the staging directory of a package-installer
++ * session, a type the overlay daemon reads (apk_tmp_file, system/sepolicy/private/idmap.te), by this
++ * package, so the file is its own. The descriptors of those files go to a fabricated overlay on the
++ * compositor's package, whose slot resources they replace. The session is abandoned as soon as the
++ * overlay is committed (the overlay keeps its own copy). Nothing is installed.
++ */
++class IconStaging(private val context: Context) {
++    private val installer = context.packageManager.packageInstaller
++    private var id = -1
++    private var session: PackageInstaller.Session? = null
++    private val descriptors = TreeMap<Int, ParcelFileDescriptor>()
++
++    /** Stages the icon of [slot]. */
++    fun put(slot: Int, png: ByteArray) {
++        check(slot !in descriptors) { "slot $slot sent twice" }
++        val session = this.session ?: begin()
++        val name = "slot$slot.png"
++        session.openWrite(name, 0, png.size.toLong()).use { out ->
++            out.write(png)
++            session.fsync(out)
++        }
++        // openRead wraps the descriptor of the staged file: dup it, the file keeps its type.
++        val reader = session.openRead(name)
++        descriptors[slot] = ParcelFileDescriptor.dup((reader as FileInputStream).fd)
++        reader.close()
++    }
++
++    /** Makes the overlay hold exactly the [expected] icons put (none: the overlay goes). */
++    fun commit(expected: Int) {
++        check(descriptors.size == expected) { "${descriptors.size} icons arrived, $expected sent" }
++        val manager = context.getSystemService(OverlayManager::class.java)
++        if (expected == 0) {
++            val transaction = OverlayManagerTransaction.Builder()
++                .unregisterFabricatedOverlay(OverlayIdentifier(context.packageName, OVERLAY_NAME))
++                .build()
++            manager.commit(transaction)
++            return
++        }
++        val overlay = FabricatedOverlay(OVERLAY_NAME, IconTransfer.TARGET_PACKAGE)
++        overlay.setOwningPackage(context.packageName)
++        for ((slot, descriptor) in descriptors) {
++            overlay.setResourceValue(
++                "${IconTransfer.TARGET_PACKAGE}:${IconSlots.RESOURCE_TYPE}/${IconSlots.resourceName(slot)}",
++                descriptor,
++                null,
++            )
++        }
++        val transaction = OverlayManagerTransaction.Builder()
++            .registerFabricatedOverlay(overlay)
++            .setEnabled(overlay.identifier, true)
++            .build()
++        manager.commit(transaction)
++    }
++
++    /** Closes the descriptors and abandons the session. */
++    fun discard() {
++        descriptors.values.forEach { runCatching { it.close() } }
++        descriptors.clear()
++        session?.let { runCatching { it.close() } }
++        session = null
++        if (id >= 0) runCatching { installer.abandonSession(id) }
++        id = -1
++    }
++
++    private fun begin(): PackageInstaller.Session {
++        // A session a crashed pass left behind holds staged files for nothing.
++        installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
++        id = installer.createSession(PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL))
++        return installer.openSession(id).also { session = it }
++    }
++
++    companion object {
++        private const val OVERLAY_NAME = "linux_app_icons"
++    }
++}
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -293,10 +293,15 @@
+ (L59): the APK ships 600 placeholder slots (`drawable/linux_app_icon_<n>`, the count is
+ `integer/linux_app_icon_slots`); `IconSlots` gives every published app a slot that it keeps
+ (the extras key `icon_slot` carries it) and `IconOverlay` fills each used slot with the app's
+-own icon through a fabricated overlay on this package, committed before the shortcuts that
+-name the slots are published. The icons reach the overlay service through the staging
+-directory of a package-installer session (nothing is installed), the one file type its daemon
+-may read. An app with no drawable icon shows the tile of its name; an app for which the
++own icon through an overlay on this package, committed before the shortcuts that
++name the slots are published. The compositor (system uid, domain system_app) may not read a
++file a package-installer session stages, so it commits nothing itself: `IconOverlay` sends the
++PNG bytes of each slot to PcWaylandIcons (`icons/`, a platform-signed package with a uid of its
++own, domain platform_app, no sharedUserId, holder of `CHANGE_OVERLAY_PACKAGES`) over a bound
++service guarded by a signature permission (`IconTransfer` fixes the wire and the bounds), and
++PcWaylandIcons stages the files in the directory of a package-installer session (nothing is
++installed), the one file type the overlay daemon may read, and commits the overlay. No SELinux
++rule is added. An app with no drawable icon shows the tile of its name; an app for which the
+ overlay cannot be committed is not published, it never lists with a placeholder. The
+ framework patch of the modules reads the slot and gives the entry the resource id.
+ Running windows show in the taskbar and
+diff --git a/src/org/lineageos/pcwayland/IconOverlay.kt b/src/org/lineageos/pcwayland/IconOverlay.kt
+--- a/src/org/lineageos/pcwayland/IconOverlay.kt
++++ b/src/org/lineageos/pcwayland/IconOverlay.kt
+@@ -1,103 +1,123 @@
+ package org.lineageos.pcwayland
+ 
++import android.content.ComponentName
+ import android.content.Context
+-import android.content.om.FabricatedOverlay
+-import android.content.om.OverlayIdentifier
+-import android.content.om.OverlayManager
+-import android.content.om.OverlayManagerTransaction
+-import android.content.pm.PackageInstaller
+-import android.os.ParcelFileDescriptor
++import android.content.Intent
++import android.content.ServiceConnection
++import android.os.Bundle
++import android.os.Handler
++import android.os.IBinder
++import android.os.Looper
++import android.os.Message
++import android.os.Messenger
+ import android.util.Log
+-import org.lineageos.pcwayland.core.IconSlots
++import org.lineageos.pcwayland.core.IconTransfer
+ import java.io.File
+-import java.io.FileInputStream
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
+ 
+ /**
+- * Fills the icon slots of the launcher entries (L59, README "Launcher entries"): a fabricated overlay
+- * on this package replaces the slot resource `drawable/linux_app_icon_<n>` of every app with the app's
+- * own icon file, so any launcher that reads the icon from the resource id of the entry finds the real
+- * one. The overlay is applied before the shortcut that names the slot is published.
++ * Fills the icon slots of the launcher entries (L59, README "Launcher entries"): an overlay on this
++ * package replaces the slot resource `drawable/linux_app_icon_<n>` of every app with the app's own icon
++ * file, so any launcher that reads the icon from the resource id of the entry finds the real one. The
++ * overlay is applied before the shortcut that names the slot is published.
+  *
+- * The overlay service reads the image through a file descriptor, and its daemon may read only the
+- * files of some types (system/sepolicy/private/idmap.te): the icons are written into the staging
+- * directory of a package-installer session, a type the daemon reads (apk_tmp_file), and handed over
+- * as descriptors of that session; the session is abandoned as soon as the overlay is committed (the
+- * overlay keeps its own copy). Nothing is installed.
++ * This package does not commit the overlay: it has the system uid (domain system_app), which may not
++ * read a file a package-installer session stages, so the overlay daemon refused the descriptor and the
++ * transaction died (console 156ea02, avc denied read apk_tmp_file). PcWaylandIcons, a platform-signed
++ * package with a uid of its own, stages the files and commits the overlay; this class sends it the PNG
++ * bytes of each slot over a bound service ([IconTransfer]) and waits for its answer.
+  */
+ class IconOverlay(private val context: Context) {
+     private val keyFile get() = File(context.filesDir, KEY_FILE)
+ 
+     /**
+      * Makes the overlay hold exactly [icons] (slot to icon file, PNG). True when it does on return;
+-     * false (and a log line) when the overlay could not be committed, the caller then publishes
+-     * nothing new: an entry without its overlay would show the placeholder.
++     * false (and a log line) when the icons package could not commit it, the caller then publishes
++     * nothing new: an entry without its overlay would show the placeholder. Blocking.
+      */
+     fun apply(icons: Map<Int, File>): Boolean {
+         val key = keyOf(icons)
+         if (runCatching { keyFile.readText() }.getOrNull() == key) return true
+-        val done = runCatching { if (icons.isEmpty()) unregister() else register(icons) }
++        val done = runCatching { send(icons) }
+             .onFailure { Log.w(TAG, "icon overlay: ${it.message}", it) }
+-            .isSuccess
++            .getOrDefault(false)
+         if (done) runCatching { keyFile.writeText(key) }.onFailure { Log.w(TAG, "icon overlay key: ${it.message}") }
+         return done
+     }
+ 
+-    private fun register(icons: Map<Int, File>) {
+-        val installer = context.packageManager.packageInstaller
+-        // A session a crashed pass left behind holds staged files for nothing.
+-        installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
+-        val id = installer.createSession(PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL))
+-        val descriptors = ArrayList<ParcelFileDescriptor>()
++    private fun send(icons: Map<Int, File>): Boolean {
++        val connection = Connection()
++        val intent = Intent().setComponent(ComponentName(IconTransfer.SERVICE_PACKAGE, IconTransfer.SERVICE_CLASS))
++        if (!context.bindService(intent, connection, Context.BIND_AUTO_CREATE)) {
++            Log.w(TAG, "icon overlay: the icons package cannot be bound")
++            return false
++        }
+         try {
+-            installer.openSession(id).use { session ->
+-                val overlay = FabricatedOverlay(OVERLAY_NAME, context.packageName)
+-                overlay.setOwningPackage(context.packageName)
+-                for ((slot, icon) in icons.toSortedMap()) {
+-                    val name = "slot$slot.png"
+-                    icon.inputStream().use { input ->
+-                        session.openWrite(name, 0, icon.length()).use { out ->
+-                            input.copyTo(out)
+-                            session.fsync(out)
+-                        }
+-                    }
+-                    // openRead wraps the descriptor of the staged file: dup it, the file keeps its type.
+-                    val reader = session.openRead(name)
+-                    val descriptor = ParcelFileDescriptor.dup((reader as FileInputStream).fd)
+-                    reader.close()
+-                    descriptors.add(descriptor)
+-                    overlay.setResourceValue(
+-                        "${context.packageName}:${IconSlots.RESOURCE_TYPE}/${IconSlots.resourceName(slot)}",
+-                        descriptor,
+-                        null,
+-                    )
+-                }
+-                val transaction = OverlayManagerTransaction.Builder()
+-                    .registerFabricatedOverlay(overlay)
+-                    .setEnabled(overlay.identifier, true)
+-                    .build()
+-                context.getSystemService(OverlayManager::class.java).commit(transaction)
++            val service = connection.await() ?: return false
++            val batch = icons.toSortedMap()
++            for ((slot, file) in batch) {
++                val png = file.readBytes()
++                require(IconTransfer.acceptable(slot, png)) { "the icon of slot $slot is not an icon the service takes" }
++                val put = Message.obtain(null, IconTransfer.MSG_PUT, slot, 0)
++                put.data = Bundle().apply { putByteArray(IconTransfer.KEY_PNG, png) }
++                service.send(put)
+             }
++            val answer = Answer()
++            val commit = Message.obtain(null, IconTransfer.MSG_COMMIT, batch.size, 0)
++            commit.replyTo = answer.messenger
++            service.send(commit)
++            return answer.await()
+         } finally {
+-            descriptors.forEach { runCatching { it.close() } }
+-            runCatching { installer.abandonSession(id) }
++            context.unbindService(connection)
+         }
+     }
+ 
+-    // No Linux app is published: the overlay goes too, the slots are placeholders again.
+-    private fun unregister() {
+-        val transaction = OverlayManagerTransaction.Builder()
+-            .unregisterFabricatedOverlay(OverlayIdentifier(context.packageName, OVERLAY_NAME))
+-            .build()
+-        context.getSystemService(OverlayManager::class.java).commit(transaction)
+-    }
+-
+     // What the overlay holds: a slot, and the file that fills it as it is now.
+     private fun keyOf(icons: Map<Int, File>): String =
+         icons.toSortedMap().entries.joinToString(";") { (slot, file) -> "$slot:${file.name}:${file.length()}:${file.lastModified()}" }
+ 
++    // The service's Messenger, once the system has bound it (delivered on the main thread, awaited off it).
++    private class Connection : ServiceConnection {
++        private val bound = CountDownLatch(1)
++        @Volatile private var service: Messenger? = null
++
++        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
++            service = Messenger(binder)
++            bound.countDown()
++        }
++
++        override fun onServiceDisconnected(name: ComponentName) {
++            service = null
++        }
++
++        fun await(): Messenger? {
++            if (!bound.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) Log.w(TAG, "icon overlay: the icons package did not answer the bind")
++            return service
++        }
++    }
++
++    // The service's answer to the commit: 1 when the overlay holds the batch.
++    private class Answer {
++        private val answered = CountDownLatch(1)
++        @Volatile private var done = false
++        val messenger = Messenger(Handler(Looper.getMainLooper()) { message ->
++            if (message.what == IconTransfer.MSG_RESULT) {
++                done = message.arg1 == 1
++                answered.countDown()
++            }
++            true
++        })
++
++        fun await(): Boolean {
++            if (!answered.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) Log.w(TAG, "icon overlay: the icons package did not answer the commit")
++            return done
++        }
++    }
++
+     companion object {
+         private const val TAG = "PcWayland"
+         private const val KEY_FILE = "icon-overlay.key"
+-        private const val OVERLAY_NAME = "linux_app_icons"
++        private const val TIMEOUT_SECONDS = 30L
+     }
+ }
