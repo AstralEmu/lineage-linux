@@ -231,3 +231,14 @@ throws in system_server and the device loops in boot (PcWayland and `CHANGE_OVER
 ships its own file upstream; the PcWayland patch `0017-pcwayland-privapp-permissions.patch` adds
 `etc/privapp-permissions-pcwayland.xml` (system_ext, the app's `required`). `tests/l71/test.sh` reads each pinned app with
 the patch set applied and the protection levels of the pinned `frameworks/base` manifest, and proves each check bites.
+
+The launcher entry icons (L59) reach their overlay through a second priv-app, PcWaylandIcons (PcWayland patch
+`0019-pcwayland-icons-package.patch`, `icons/` of the pin, its own allowlist `etc/privapp-permissions-pcwaylandicons.xml`).
+The compositor has the system uid, so it runs in the `system_app` domain, which may not read the
+`apk_tmp_file` a package-installer session stages, and the first attempt died in system_server
+(`avc: denied { read } ... apk_tmp_file`, then `DeadSystemException`, console 156ea02). PcWaylandIcons is platform-signed with a
+uid of its own (no `sharedUserId`, domain `platform_app`), holds `CHANGE_OVERLAY_PACKAGES` (moved out of PcWayland and its
+allowlist) and stages the images itself; the compositor only sends it the PNG bytes over a bound service behind a
+signature permission (`IconTransfer`: one message per slot, at most 256 KiB each, PNG only). The split adds no SELinux
+rule: `tests/l59/test.sh` refuses a patch 0019 that touches policy, `tests/l71/test.sh` keeps both allowlists exact, and
+`tests/l59-compile-all/test.sh` compiles the package against the tree and runs `IconTransferTest`.

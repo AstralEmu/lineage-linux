@@ -207,9 +207,10 @@ red holder-menu-back holder-no-refresh-button 's/^\(.*finish()\)/fun onCreateOpt
 red holder-string-back holder-no-refresh-string 's|</resources>|<string name="apps_refresh">Refresh</string></resources>|' res/values/strings.xml
 
 # No SELinux change: the split needs no allow rule, so the patch set touches no policy file.
-if grep -hE '^(diff --git|\+\+\+) .*(\.te|file_contexts|seapp_contexts|sepolicy)' "${setdir}"/0019-*.patch; then
+icons_patch=("${setdir}"/0019-*.patch)
+[ -f "${icons_patch[0]}" ] || die "no PcWayland patch 0019 (the icons package)"
+if grep -hE '^(diff --git|\+\+\+) .*(\.te|file_contexts|seapp_contexts|sepolicy)' "${icons_patch[0]}"; then
     die "the icons package patch changes SELinux policy: it must need no rule"
 fi
-[ -f "$(ls "${setdir}"/0019-*.patch | head -n 1)" ] || die "no PcWayland patch 0019 (the icons package)"
 
 echo 'l59 tests passed'
