@@ -94,8 +94,57 @@ stage() { # copies of the build inputs: every check and mutation reads a staged
     cp "$root/apk-repo/turnip-kgsl/APKBUILD" "$dir/apk-repo/turnip-kgsl/APKBUILD" 2>/dev/null || :
     cp "$root/apk-repo/turnip-kgsl/banners-patches.list" "$dir/apk-repo/turnip-kgsl/banners-patches.list" 2>/dev/null || :
     cp "$root/apk-repo/turnip-kgsl/turnip-zink.sh" "$dir/apk-repo/turnip-kgsl/turnip-zink.sh" 2>/dev/null || :
+    cp "$root/apk-repo/turnip-kgsl/kgsl-pwr-max.patch" "$dir/apk-repo/turnip-kgsl/kgsl-pwr-max.patch" 2>/dev/null || :
     cp "$root/image/build-image.sh" "$dir/image/build-image.sh" 2>/dev/null || :
     cp "$root/tests/test_apk_repo.py" "$dir/test_apk_repo.py" 2>/dev/null || :
+}
+
+gpu_tuning_ok() { # <staged turnip-kgsl recipe directory>: S11
+    local recipe=$1 patch helper sums
+    patch=$recipe/kgsl-pwr-max.patch
+    [ -f "$patch" ] || return 1
+    # the recipe applies it and pins its hash
+    grep -Fq 'kgsl-pwr-max.patch' "$recipe/APKBUILD" || return 1
+    sums=$(sha512sum "$patch" | cut -d' ' -f1)
+    grep -Fq "$sums  kgsl-pwr-max.patch" "$recipe/APKBUILD" || return 1
+    # opt-in and gated: the constraint is requested only for a GPU id that the
+    # environment names, through the kernel's own constraint structure
+    grep -Fq '+   if (tu_kgsl_gpu_id_listed(debug_get_option("TU_KGSL_PWR_MAX", NULL),' "$patch" || return 1
+    grep -Fq 'fd_dev_gpu_id(&dev->physical_device->dev_id)' "$patch" || return 1
+    grep -Fq 'KGSL_PROP_PWR_CONSTRAINT' "$patch" || return 1
+    # the barrier fix stays on the reviewed list, with its hash
+    grep -Eq '^[0-9a-f]{64}  patches/common/barrier_waves_late\.py$' "$recipe/banners-patches.list" || return 1
+    # nothing that forces a value on every device is in the list
+    ! grep -Eq '^[0-9a-f]{64}  .*(force_sysmem|mtr_gmem|mtr_pwr)' "$recipe/banners-patches.list" || return 1
+    # the gate itself is compiled and run: nominal, edge, error
+    helper=$work/gpu-list.c
+    {
+        printf '%s\n' '#include <errno.h>' '#include <stdbool.h>' '#include <stdint.h>' '#include <stdlib.h>' '#include <stdio.h>'
+        sed -n '/l55:gpu-list begin/,/l55:gpu-list end/{ s/^+//; p; }' "$patch"
+        cat <<'C'
+int main(void)
+{
+   int bad = 0;
+#define T(list, id, want) do { if (tu_kgsl_gpu_id_listed(list, id) != (want)) { printf("gate %s %u\n", list ? list : "NULL", id); bad = 1; } } while (0)
+   T("740", 740, true);
+   T("630,740,750", 740, true);
+   T(" 650 , 740", 740, true);
+   T("740,", 740, true);
+   T("630,650", 740, false);
+   T(NULL, 740, false);
+   T("", 740, false);
+   T("7400", 740, false);
+   T("74", 740, false);
+   T("74x", 74, false);
+   T("x,740", 740, true);
+   T("-740", 740, false);
+   T("99999999999999999999", 740, false);
+   T("all", 740, false);
+   return bad;
+}
+C
+    } > "$helper"
+    "$cc_bin" -O1 -g -Wall -Wextra -Werror -std=gnu11 -o "$work/gpu-list" "$helper" && "$work/gpu-list"
 }
 
 checks() { # <terminal pinned checkout> <sepolicy pinned checkout> <staged inputs>
@@ -188,8 +237,14 @@ checks() { # <terminal pinned checkout> <sepolicy pinned checkout> <staged input
         printf "FAIL S10 an already provisioned container gets no driver, or its script suite fails\n"
         failed=1
     fi
+    if gpu_tuning_ok "$apk/turnip-kgsl"; then
+        printf "%s\n" "ok S11 the performance patches are gated on the GPU id: opt-in power constraint, the ir3 barrier fix neutral, nothing forced on every device"
+    else
+        printf "FAIL S11 the performance patches are not gated on the GPU id or their gate fails its suite\n"
+        failed=1
+    fi
     [ "$failed" = 0 ] || return 1
-    printf "%s\n" "10 checks, 0 failed"
+    printf "%s\n" "11 checks, 0 failed"
 }
 
 prepare "$work/patched" "$checkout" "$root/modules/linux/patches/PcTerminal"
@@ -197,7 +252,7 @@ prepare "$work/sepolicy" "$sepolicy_checkout" "$root/modules/linux/platform-patc
 stage "$work/staged"
 out=$(checks "$work/patched" "$work/sepolicy" "$work/staged") \
     || { printf "%s\n" "$out" >&2; die "a check fails on the patched pins"; }
-grep -Eq "^10 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
+grep -Eq "^11 checks, 0 failed$" <<< "$out" || die "unexpected summary: $out"
 printf "%s\n" "$out"
 printf "pin: PcTerminal %s, sepolicy %s\n" "$terminal_pin" "$sepolicy_pin"
 
@@ -235,6 +290,9 @@ red no-build-entry S4 apk-repo/build.sh '/turnip-kgsl pc-auth; do/s/ turnip-kgsl
 red no-apk-driver S5 apk-repo/turnip-kgsl/APKBUILD '/-Dfreedreno-kmds=msm,kgsl/d'
 red no-patch-list S5 apk-repo/turnip-kgsl/banners-patches.list '/kgsl-drm-node.patch/d'
 red no-zink-profile S5 apk-repo/turnip-kgsl/turnip-zink.sh '/MESA_LOADER_DRIVER_OVERRIDE=zink/d'
+red no-gpu-gate S11 apk-repo/turnip-kgsl/kgsl-pwr-max.patch 's/tu_kgsl_gpu_id_listed(debug_get_option/tu_kgsl_gpu_id_listed(debug_get_optionx/'
+red gate-accepts-all S11 apk-repo/turnip-kgsl/kgsl-pwr-max.patch 's/if (id == gpu_id \&\& /if (/'
+red no-barrier-fix S11 apk-repo/turnip-kgsl/banners-patches.list '/barrier_waves_late/d'
 red no-resolver S6 apk-repo/apkrepo.py '/def resolve_turnip/ { s/def resolve_turnip/def resolve_xturnip/; }'
 red no-image-vulkan S7 image/build-image.sh '/packages_graphics/d'
 red no-recipe-test S8 test_apk_repo.py '/"steam", "turnip-kgsl"/s/, "turnip-kgsl"//'

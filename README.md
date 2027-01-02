@@ -300,9 +300,12 @@ time by `apk-repo/apkrepo.py` (no version pinned; the package version is the bas
 built). The only patch source is the public Banners-Turnip repository, through the reviewed
 allow list `apk-repo/turnip-kgsl/banners-patches.list`: each file is fetched at build time,
 refused if its SHA-256 is not the reviewed one, and none of its shell scripts runs. The list
-holds the per-patch table of the GPUs touched and the kept or dropped verdict (one patch kept,
-`kgsl-drm-node.patch`; the others force values on every device, are unverified, or rewrite the
-A8xx table). OpenGL goes through Zink: the daemon sets
+holds the per-patch table of the GPUs touched and the kept or dropped verdict (two kept,
+`kgsl-drm-node.patch` and the ir3 `barrier_waves_late.py`, neutral for every GPU; the others force
+values on every device, are unverified, or rewrite the A8xx table). The power request of the
+dropped `apply_mtr_pwr_max.py` is replaced by our own `kgsl-pwr-max.patch`: opt-in with
+`TU_KGSL_PWR_MAX=<gpu id>[,<gpu id>...]`, requested only for a GPU whose id is listed, so the default
+changes nothing on any device. OpenGL goes through Zink: the daemon sets
 `MESA_LOADER_DRIVER_OVERRIDE=zink` in the environment of every program it starts (a terminal, an app
 started from the Android launcher, the session helpers) when the host exposes `/dev/kgsl-3d0` and the
 container holds the driver's ICD file (`0028-containerd-opengl-through-zink.patch`); without the driver

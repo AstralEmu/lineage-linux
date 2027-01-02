@@ -1,0 +1,83 @@
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index dcd675a..cddc712 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -8,6 +8,7 @@
+ #include <linux/dma-heap.h>
+ #include <poll.h>
+ #include <stdint.h>
++#include <stdlib.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+ 
+@@ -47,6 +48,59 @@ safe_ioctl(int fd, unsigned long request, void *arg)
+    return ret;
+ }
+ 
++/* l55:gpu-list begin */
++/* True when gpu_id is one of the decimal ids of a comma separated list. */
++static bool
++tu_kgsl_gpu_id_listed(const char *list, uint32_t gpu_id)
++{
++   if (!list)
++      return false;
++
++   const char *p = list;
++   while (*p) {
++      while (*p == ',' || *p == ' ')
++         p++;
++      char *end = NULL;
++      errno = 0;
++      unsigned long id = strtoul(p, &end, 10);
++      bool whole = end != p && errno == 0 &&
++                   (*end == '\0' || *end == ',' || *end == ' ');
++      if (id == gpu_id && whole)
++         return true;
++      while (*p && *p != ',')
++         p++;
++   }
++   return false;
++}
++/* l55:gpu-list end */
++
++/* Opt-in (TU_KGSL_PWR_MAX=<gpu id>[,<gpu id>...]): ask the kernel to hold the
++ * context at the GPU's highest power level. Nothing is requested for a GPU
++ * that the list does not name.
++ */
++static void
++kgsl_pwr_max(struct tu_device *dev, uint32_t ctx_id)
++{
++   struct kgsl_device_constraint_pwrlevel pwr = {
++      .level = KGSL_CONSTRAINT_PWR_MAX,
++   };
++   struct kgsl_device_constraint constraint = {
++      .type = KGSL_CONSTRAINT_PWRLEVEL,
++      .context_id = ctx_id,
++      .data = &pwr,
++      .size = sizeof(pwr),
++   };
++   struct kgsl_device_getproperty prop = {
++      .type = KGSL_PROP_PWR_CONSTRAINT,
++      .value = &constraint,
++      .sizebytes = sizeof(constraint),
++   };
++
++   if (safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_SETPROPERTY, &prop))
++      mesa_logw("TU_KGSL_PWR_MAX: the kernel refused the constraint: %s",
++                strerror(errno));
++}
++
+ static int
+ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
+ {
+@@ -62,6 +116,10 @@ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
+ 
+    queue->msm_queue_id = req.drawctxt_id;
+ 
++   if (tu_kgsl_gpu_id_listed(debug_get_option("TU_KGSL_PWR_MAX", NULL),
++                             fd_dev_gpu_id(&dev->physical_device->dev_id)))
++      kgsl_pwr_max(dev, req.drawctxt_id);
++
+    return 0;
+ }
+ 
