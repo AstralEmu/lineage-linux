@@ -1,0 +1,70 @@
+diff --git a/core/src/org/lineageos/pcwayland/core/SystemBarInsets.kt b/core/src/org/lineageos/pcwayland/core/SystemBarInsets.kt
+new file mode 100644
+--- /dev/null
++++ b/core/src/org/lineageos/pcwayland/core/SystemBarInsets.kt
+@@ -0,0 +1,25 @@
++package org.lineageos.pcwayland.core
++
++/**
++ * How far a Linux window's content stays from the edges of its Activity so that no system bar covers it.
++ * The Activity is laid out edge-to-edge (it targets the current SDK): Android reports the bars that are
++ * shown as insets, and a bar that is hidden reports none, so a window in full screen keeps the whole
++ * panel. Plain Kotlin, so that the host tests run it.
++ */
++object SystemBarInsets {
++    /** Pixels kept free on each side. */
++    data class Padding(val left: Int, val top: Int, val right: Int, val bottom: Int)
++
++    val NONE = Padding(0, 0, 0, 0)
++
++    /**
++     * The padding that clears every one of [insets]: the largest of each side, as the insets overlap
++     * (a cutout lies inside the status bar), never a negative one.
++     */
++    fun padding(vararg insets: Padding): Padding = Padding(
++        insets.fold(0) { acc, p -> maxOf(acc, p.left) },
++        insets.fold(0) { acc, p -> maxOf(acc, p.top) },
++        insets.fold(0) { acc, p -> maxOf(acc, p.right) },
++        insets.fold(0) { acc, p -> maxOf(acc, p.bottom) },
++    )
++}
+diff --git a/src/org/lineageos/pcwayland/WindowActivity.kt b/src/org/lineageos/pcwayland/WindowActivity.kt
+--- a/src/org/lineageos/pcwayland/WindowActivity.kt
++++ b/src/org/lineageos/pcwayland/WindowActivity.kt
+@@ -14,6 +14,7 @@
+ import android.view.WindowInsetsController
+ import org.lineageos.pcwayland.core.Bounds
+ import org.lineageos.pcwayland.core.KeymapTable
++import org.lineageos.pcwayland.core.SystemBarInsets
+ import org.lineageos.pcwayland.core.WindowPlacement
+ import org.lineageos.pcwayland.core.WindowRequest
+ 
+@@ -41,10 +42,28 @@
+             return
+         }
+         view = WaylandView(this, window).also { setContentView(it) }
++        keepContentBelowBars()
+         hub.attach(window, this)
+         updateTaskDescription()
+     }
+ 
++    // The window is edge-to-edge: nothing of the Activity's own makes room for the status bar, the taskbar or
++    // the cutout, and they were drawn over the client's pixels (its header, its search field). The content
++    // the client's view sits in is padded by the bars that are shown; a hidden bar reports no inset, so the
++    // full screen case and the swipe that brings the bars back for a moment keep the whole panel.
++    private fun keepContentBelowBars() {
++        findViewById<View>(android.R.id.content).setOnApplyWindowInsetsListener { content, insets ->
++            val bars = insets.getInsets(WindowInsets.Type.systemBars())
++            val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
++            val pad = SystemBarInsets.padding(
++                SystemBarInsets.Padding(bars.left, bars.top, bars.right, bars.bottom),
++                SystemBarInsets.Padding(cutout.left, cutout.top, cutout.right, cutout.bottom),
++            )
++            content.setPadding(pad.left, pad.top, pad.right, pad.bottom)
++            insets
++        }
++    }
++
+     override fun onStart() {
+         super.onStart()
+         isStopped = false

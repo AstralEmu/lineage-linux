@@ -51,3 +51,4 @@ gate-lint-java gate-tests-java:
 
 gate-lint-kotlin gate-tests-kotlin:
 	bash modules/linux/tests/l9/test.sh
+	bash modules/linux/tests/l71-bars/test.sh

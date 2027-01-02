@@ -96,6 +96,8 @@ jobs:
         run: L70_CACHE="$RUNNER_TEMP/l70-pins" bash modules/linux/tests/l70/test.sh
       - name: every priv-app names its privileged permissions in an allowlist (L71)
         run: L71_CACHE="$RUNNER_TEMP/l71-pins" bash modules/linux/tests/l71/test.sh
+      - name: a Linux window never sits under the Android status bar (L71 window bars)
+        run: L71B_CACHE="$RUNNER_TEMP/l71b-pins" bash modules/linux/tests/l71-bars/test.sh
       - name: the container gets the Adreno GPU (L55)
         run: L55_CACHE="$RUNNER_TEMP/l55-pins" bash modules/linux/tests/l55/test.sh
       - name: the touch gestures of Termius (L58)
