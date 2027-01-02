@@ -47,7 +47,7 @@ packages_appstore() { # L60: the app store slice; discover and its native apk ba
 	# apk-first filter (image/apk-first-filter.sh) keeps the apk source ahead where both serve.
 	# No PackageKit: no packagekit* is served by pmOS v26.12 or Alpine v3.25 (grepped 2026-12-22);
 	# discover-backend-apk reads apk directly. Steam stays out of the image.
-	printf "discover,discover-backend-apk,flatpak,flatpak-lang,discover-backend-flatpak"
+	printf "discover,discover-backend-apk,flatpak,flatpak-lang,discover-backend-flatpak,plasma-integration"
 }
 packages=$(packages_postmarketos),$(packages_appstore),$(packages_graphics)
 flatpak_remote_url=https://dl.flathub.org/repo/flathub.flatpakrepo # the Flathub fallback (L60); empty skips the remote and the filter

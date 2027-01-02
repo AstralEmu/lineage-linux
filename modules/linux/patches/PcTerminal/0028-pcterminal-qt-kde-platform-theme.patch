@@ -1,0 +1,84 @@
+From: Ethiquema
+Subject: [PATCH] pcterminal: Qt programs load the kde platform theme, plasma-integration is a base package (L73)
+
+Qt reads Android's colors from kdeglobals (written by PcWayland's pc-portal) only through the
+"kde" platform theme of plasma-integration. pc-containerd forced "gtk3", so Qt and KDE apps
+ignored the palette. The environment default is now kde (a request's own value still wins);
+plasma-integration joins the optional base packages of the distributions whose package name is
+known (postmarketos, alpine, archlinux, cachyos), so a missing package never fails the install.
+
+---
+--- a/containerd/src/runtime.c
++++ b/containerd/src/runtime.c
+@@ -99,7 +99,7 @@
+ 		 * and Python's webbrowser fall back to $BROWSER, the bundle's xdg-open (PcWayland/x11). */
+ 		{ "BROWSER", "/run/pc-x11/bin/xdg-open" },
+ 		/* Android's settings (README, "Android's settings"): the desktop's name, the bundle's and Flatpak's data
+-		 * after the distro's, X11 cursors as large as Android's pointer, Qt following GTK's dark mode. */
++		 * after the distro's, X11 cursors as large as Android's pointer, Qt reading Android's colors and dark mode (the kde platform theme: plasma-integration, kdeglobals). */
+ 		{ "XDG_CURRENT_DESKTOP", "CapivaOS" },
+ 		{ "XDG_DATA_DIRS", "/usr/local/share:/usr/share:/var/lib/flatpak-user/exports/share:/var/lib/flatpak/exports/share:/run/pc-x11/share" },
+ 		/* The distro's xdg-desktop-portal takes its backends and portals.conf from the bundle only: PcWayland's
+@@ -109,7 +109,7 @@
+ 		 * xdg-open and the portal send paths of this folder to Android. */
+ 		{ "PC_STORAGE", in->storage && *in->storage ? in->storage : in->home },
+ 		{ "XCURSOR_SIZE", cursor_size },
+-		{ "QT_QPA_PLATFORMTHEME", "gtk3" },
++		{ "QT_QPA_PLATFORMTHEME", "kde" },
+ 	};
+ 	int failed = 0;
+ 	for (size_t i = 0; i < sizeof DEFAULTS / sizeof *DEFAULTS; i++)
+--- a/containerd/src/basepkgs.c
++++ b/containerd/src/basepkgs.c
+@@ -55,7 +55,7 @@
+ 	"pacman -S --needed --noconfirm",
+ 	"pipewire pipewire-pulse wireplumber",
+ 	"pipewire-alsa libpulse mesa vulkan-intel vulkan-radeon vulkan-nouveau vulkan-swrast vulkan-virtio "
+-	"intel-media-driver libva-intel-driver",
++	"intel-media-driver libva-intel-driver plasma-integration",
+ };
+ 
+ /* The rootfs image of our repository (L36) is postmarketOS/Alpine with systemd: apk with the
+@@ -70,7 +70,7 @@
+ 	"pipewire pipewire-pulse wireplumber podman bubblewrap",
+ 	"pipewire-alsa libpulse mesa-dri-gallium mesa-egl mesa-gbm mesa-gl wayland-libs-egl mesa-vulkan-intel "
+ 	"mesa-vulkan-ati mesa-vulkan-nouveau mesa-vulkan-swrast mesa-vulkan-virtio mesa-va-gallium intel-media-driver "
+-	"libva-intel-driver vulkan-loader vulkan-tools turnip-kgsl",
++	"libva-intel-driver vulkan-loader vulkan-tools turnip-kgsl plasma-integration",
+ };
+ 
+ static const struct base_profile APK = {
+@@ -80,7 +80,7 @@
+ 	"pipewire pipewire-pulse wireplumber",
+ 	"pipewire-alsa libpulse mesa-dri-gallium mesa-egl mesa-gbm mesa-gl wayland-libs-egl mesa-vulkan-intel "
+ 	"mesa-vulkan-ati mesa-vulkan-nouveau mesa-vulkan-swrast mesa-vulkan-virtio mesa-va-gallium intel-media-driver "
+-	"libva-intel-driver",
++	"libva-intel-driver plasma-integration",
+ };
+ 
+ static const struct base_profile ZYPPER = {
+--- a/containerd/tests/test_runtime.c
++++ b/containerd/tests/test_runtime.c
+@@ -34,7 +34,7 @@
+ 	CHECK_STR(e.vars[18], "XDG_DESKTOP_PORTAL_DIR=/run/pc-x11/share/xdg-desktop-portal/portals");
+ 	CHECK_STR(e.vars[19], "PC_STORAGE=/home/mateus");
+ 	CHECK_STR(e.vars[20], "XCURSOR_SIZE=24");
+-	CHECK_STR(e.vars[21], "QT_QPA_PLATFORMTHEME=gtk3");
++	CHECK_STR(e.vars[21], "QT_QPA_PLATFORMTHEME=kde");
+ 	CHECK_STR(e.vars[22], "TERM=xterm-256color");
+ 	CHECK(e.vars[23] == NULL);
+ 	const char *bad[] = { "A=B" }, *v[] = { "x" };
+--- a/README.md
++++ b/README.md
+@@ -257,8 +257,9 @@
+   (`prefer-dark` or `default`), `accent-color` (the GNOME accent nearest to Android's `system_accent1_500`, by
+   hue; slate for a gray), and `gtk-theme` `Adwaita-dark`/`Adwaita` only when it is one of those two (a theme the
+   person chose stays). GTK 4, libadwaita and GTK 3 apps follow at once through dconf; without dconf GSettings keeps
+-  nothing and this does nothing. Qt apps get `QT_QPA_PLATFORMTHEME=gtk3` (with the distro's Qt GTK 3 platform
+-  theme, they follow GTK's theme; without it Qt ignores the variable). KDE's `kdeglobals` is not written.
++  nothing and this does nothing. Qt apps get `QT_QPA_PLATFORMTHEME=kde` (plasma-integration, installed with the base packages where the
++  distro's package name is known): they read the colors PcWayland's portal writes to `kdeglobals`; without the
++  plugin Qt falls back to its own default theme.
+ - **Pointer.** `XCURSOR_SIZE` (24 times Android's pointer scale) for later programs, and `cursor-size` in
+   GSettings for GTK. The cursor theme stays the distro's.
+ - **Fonts.** Android's `/system/fonts` and `/product/fonts` are bound read-only at `/run/pc-fonts/system` and
