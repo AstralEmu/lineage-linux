@@ -97,32 +97,104 @@ CHECKS = (
     (
         "overlay-own-package",
         "the overlay targets the publisher's own package",
-        "src/org/lineageos/pcwayland/IconOverlay.kt",
-        "FabricatedOverlay(OVERLAY_NAME, context.packageName)",
+        "icons/src/org/lineageos/pcwaylandicons/IconStaging.kt",
+        "FabricatedOverlay(OVERLAY_NAME, IconTransfer.TARGET_PACKAGE)",
     ),
     (
         "overlay-slot-resource",
         "each used slot resource is replaced by the app's icon file",
-        "src/org/lineageos/pcwayland/IconOverlay.kt",
+        "icons/src/org/lineageos/pcwaylandicons/IconStaging.kt",
         'IconSlots.RESOURCE_TYPE}/${IconSlots.resourceName(slot)}"',
     ),
     (
         "overlay-session-fd",
         "the image descriptor comes from a type the overlay daemon reads: a session staging file",
-        "src/org/lineageos/pcwayland/IconOverlay.kt",
+        "icons/src/org/lineageos/pcwaylandicons/IconStaging.kt",
         "val reader = session.openRead(name)",
     ),
     (
         "overlay-session-abandoned",
         "the session is abandoned, nothing is installed",
-        "src/org/lineageos/pcwayland/IconOverlay.kt",
+        "icons/src/org/lineageos/pcwaylandicons/IconStaging.kt",
         "runCatching { installer.abandonSession(id) }",
     ),
     (
         "overlay-permission",
-        "the app may commit an overlay",
-        "AndroidManifest.xml",
+        "the icons package, not the compositor, may commit an overlay",
+        "icons/AndroidManifest.xml",
         "android.permission.CHANGE_OVERLAY_PACKAGES",
+    ),
+    (
+        "icons-package",
+        "the icons package is a module of its own, platform-signed, in the pin's Android.bp",
+        "Android.bp",
+        'name: "PcWaylandIcons",',
+    ),
+    (
+        "icons-manifest",
+        "the icons package has its own manifest and its own package name",
+        "Android.bp",
+        'manifest: "icons/AndroidManifest.xml",',
+    ),
+    (
+        "icons-no-compositor-resources",
+        "the icons package ships none of the compositor's resources (the default res/ would)",
+        "Android.bp",
+        "resource_dirs: [],",
+    ),
+    (
+        "icons-package-name",
+        "the icons package is org.lineageos.pcwaylandicons",
+        "icons/AndroidManifest.xml",
+        'package="org.lineageos.pcwaylandicons"',
+    ),
+    (
+        "icons-permission-signature",
+        "the permission that guards the icons service is signature level",
+        "icons/AndroidManifest.xml",
+        'android:protectionLevel="signature"',
+    ),
+    (
+        "icons-service-guarded",
+        "the icons service is reachable only behind that permission",
+        "icons/AndroidManifest.xml",
+        'android:permission="org.lineageos.pcwaylandicons.permission.FILL"',
+    ),
+    (
+        "icons-validates",
+        "the service accepts an icon only inside the bounds the transfer rule sets",
+        "icons/src/org/lineageos/pcwaylandicons/IconService.kt",
+        "IconTransfer.acceptable(",
+    ),
+    (
+        "icons-count-checked",
+        "the commit applies only when every icon of the batch arrived",
+        "icons/src/org/lineageos/pcwaylandicons/IconStaging.kt",
+        "check(descriptors.size == expected)",
+    ),
+    (
+        "transfer-unit-test",
+        "the transfer bounds are judged by a unit test of the core",
+        "core/tests/org/lineageos/pcwayland/core/IconTransferTest.kt",
+        "fun anIconBeyondTheBoundIsRefused()",
+    ),
+    (
+        "client-binds",
+        "the compositor hands its icons to the icons package through a bound service",
+        "src/org/lineageos/pcwayland/IconOverlay.kt",
+        "context.bindService(",
+    ),
+    (
+        "client-permission",
+        "the compositor holds the permission that guards the icons service",
+        "AndroidManifest.xml",
+        "org.lineageos.pcwaylandicons.permission.FILL",
+    ),
+    (
+        "icons-readme",
+        "the pin README states the icons package",
+        "README.md",
+        "PcWaylandIcons",
     ),
     (
         "overlay-failed-unpublished",
@@ -187,6 +259,35 @@ HOLDER_ABSENT = (
         "the refresh button label is gone",
         "res/values/strings.xml",
         "apps_refresh",
+    ),
+)
+# What the compositor (android.uid.system, domain system_app) must no longer do or hold: an
+# overlay commit from it sends a descriptor of a type it may not read (console 156ea02, avc denied
+# read apk_tmp_file) and takes system_server down with it.
+ABSENT = (
+    (
+        "client-no-overlay",
+        "the compositor builds no overlay: no FabricatedOverlay in its icon client",
+        "src/org/lineageos/pcwayland/IconOverlay.kt",
+        "FabricatedOverlay",
+    ),
+    (
+        "client-no-session",
+        "the compositor stages nothing in a package-installer session",
+        "src/org/lineageos/pcwayland/IconOverlay.kt",
+        "PackageInstaller",
+    ),
+    (
+        "client-permission-moved",
+        "the compositor no longer requests CHANGE_OVERLAY_PACKAGES",
+        "AndroidManifest.xml",
+        "android.permission.CHANGE_OVERLAY_PACKAGES",
+    ),
+    (
+        "icons-own-uid",
+        "the icons package has a uid of its own (platform_app), not the system uid",
+        "icons/AndroidManifest.xml",
+        "sharedUserId",
     ),
 )
 HOLDER_FILES_GONE = ("res/layout/activity_apps.xml", "res/layout/item_app.xml")
@@ -284,6 +385,12 @@ def main():
             failed += 1
             continue
         print(f"ok {ident}: {label}")
+    for ident, label, relative, mark in ABSENT:
+        if mark in read(root / relative):
+            print(f"FAIL {ident}: {label}: {mark!r} is still in {relative}")
+            failed += 1
+            continue
+        print(f"ok {ident}: {label}")
     for relative in HOLDER_FILES_GONE:
         ident = "holder-layout-gone:" + relative
         if (root / relative).exists():
@@ -300,6 +407,7 @@ def main():
         + len(ORDERED)
         + len(HOLDER_PRESENT)
         + len(HOLDER_ABSENT)
+        + len(ABSENT)
         + len(HOLDER_FILES_GONE)
     )
     print(f"{total} checks, {failed} failed")
